@@ -26,6 +26,7 @@ jobs:
       - name: Checkout trusted default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Validate completion and both gates
         id: gates
@@ -35,6 +36,7 @@ jobs:
 
   readiness:
     needs: [gates]
+    if: ${{ needs.gates.outputs.source_sha != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
@@ -89,11 +91,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ needs.gates.outputs.source_sha }}
-        run: |
-          python3 scripts/ci/release_eligibility.py --claim
-          echo "Eligible exact source SHA: $SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+        run: python3 scripts/ci/release_eligibility.py --claim
       - name: Read final version from the exact candidate
         id: version
+        if: ${{ steps.claim.outputs.candidate_id != '' }}
         env:
           SOURCE_SHA: ${{ needs.gates.outputs.source_sha }}
         run: |

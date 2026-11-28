@@ -25,18 +25,27 @@ def require(condition: bool, message: str) -> None:
         raise ValueError(message)
 
 
+PENDING_RUN_STATUSES = {"requested", "queued", "pending", "waiting", "in_progress"}
+
+
+class GatesPending(ValueError):
+    """An otherwise valid exact-SHA gate is still running or queued."""
+
+
 def verify_gates(sha: str, *, require_push: bool = False, trigger: tuple[str, int, int] | None = None,
-                 check_run_ids: list[int] | None = None) -> str:
+                 check_run_ids: list[int] | None = None, allow_pending: bool = False) -> str:
     """Verify latest source-SHA gates and optionally require latest push attempts.
 
     Returns the repository API root. If supplied, check_run_ids is replaced by
-    the exact validated IDs only after every required attempt passes.
+    the exact validated IDs only after every required attempt passes. With
+    allow_pending, raise GatesPending only after validating the other gates.
     """
     repo = os.environ["GITHUB_REPOSITORY"]
     require(bool(re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)), "invalid repository")
     root = f"repos/{repo}"
     repository_id = api(root)["id"]
     verified_ids = []
+    pending = []
     for workflow, gate in (("main-ci.yml", "main-gate"), ("security.yml", "security-gate")):
         pages = api(f"{root}/actions/workflows/{workflow}/runs?head_sha={sha}&per_page=100", True)
         runs = [run for page in pages for run in page["workflow_runs"] if run["head_sha"] == sha]
@@ -48,7 +57,10 @@ def verify_gates(sha: str, *, require_push: bool = False, trigger: tuple[str, in
             attempt = api(f"{root}/actions/runs/{listed['id']}/attempts/{number}")
             require(attempt["id"] == listed["id"] and attempt["run_attempt"] == number
                     and attempt["head_sha"] == sha, f"{workflow} attempt identity mismatch")
-            started = datetime.strptime(attempt["run_started_at"], "%Y-%m-%dT%H:%M:%SZ")
+            started_at = attempt["run_started_at"]
+            if allow_pending and started_at is None and attempt["status"] in PENDING_RUN_STATUSES:
+                started_at = attempt["created_at"]
+            started = datetime.strptime(started_at, "%Y-%m-%dT%H:%M:%SZ")
             attempts.append((started, attempt))
         def latest_run(options: list, workflow: str = workflow) -> dict:
             require(bool(options), f"missing eligible {workflow} workflow attempt")
@@ -70,6 +82,9 @@ def verify_gates(sha: str, *, require_push: bool = False, trigger: tuple[str, in
                     and run["event"] in (("push", "workflow_dispatch") if workflow == "main-ci.yml" else ("push", "schedule", "workflow_dispatch"))
                     and run["repository"]["id"] == repository_id
                     and run["head_repository"]["id"] == repository_id, f"{workflow} source identity mismatch")
+            if allow_pending and run["status"] in PENDING_RUN_STATUSES and run["conclusion"] is None:
+                pending.append(workflow)
+                continue
             require(run["status"] == "completed" and run["conclusion"] == "success", f"latest {workflow} run did not succeed")
             attempt = run["run_attempt"]
             require(type(attempt) is int and attempt > 0, "invalid workflow attempt")
@@ -88,6 +103,8 @@ def verify_gates(sha: str, *, require_push: bool = False, trigger: tuple[str, in
                     f"{gate} check identity mismatch")
             if check_id not in verified_ids:
                 verified_ids.append(check_id)
+    if pending:
+        raise GatesPending(f"waiting for exact-SHA gates: {', '.join(sorted(set(pending)))}")
     if check_run_ids is not None:
         check_run_ids[:] = verified_ids
     print("PASS  exact-SHA latest workflow attempts and GitHub Actions checks")

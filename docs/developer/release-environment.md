@@ -155,7 +155,10 @@ workflow is disabled unless repository variable `RELEASE_PIPELINE_ENABLED` is
 `true`. It checks both latest successful push gates on the completion event's
 exact SHA, runs the aggregate readiness check on that checkout without signing
 secrets, and rechecks the gates before atomically claiming the candidate in the
-`release-state` branch. Both the latest run and the latest push run must pass;
+`release-state` branch. An evaluation with a gate still in progress skips
+preparation; the other push gate's successful completion can evaluate again.
+Once both pass, a version already marked published in the validated ledger is
+skipped before readiness. Both the latest run and the latest push run must pass;
 a newer failed or unfinished scheduled or manual scan blocks eligibility. A
 successful rerun clears that failure, but does not trigger preparation: a later
 successful push completion must re-evaluate it.

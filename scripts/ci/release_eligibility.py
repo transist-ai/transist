@@ -34,11 +34,29 @@ def completion(event: dict[str, Any], repository: str, repository_id: int) -> tu
     return sha, (workflow, run["id"], run["run_attempt"])
 
 
-def validate(event: dict[str, Any], repository: str, repository_id: int) -> str:
+def validate(event: dict[str, Any], repository: str, repository_id: int, *, allow_pending: bool = False) -> str:
     """Verify the trigger and latest successful push gates; return the exact source SHA."""
     sha, trigger = completion(event, repository, repository_id)
     policy.require(policy.api(f"repos/{repository}")["id"] == repository_id, "API repository mismatch")
-    policy.verify_gates(sha, require_push=True, trigger=trigger)
+    if allow_pending:
+        policy.verify_gates(sha, require_push=True, trigger=trigger, allow_pending=True)
+    else:
+        policy.verify_gates(sha, require_push=True, trigger=trigger)
+    return sha
+
+
+def version_at(sha: str) -> str:
+    """Read the workspace version from the exact candidate commit."""
+    manifest = subprocess.check_output(["git", "show", f"{sha}:Cargo.toml"])
+    return tomllib.loads(manifest.decode("utf-8"))["workspace"]["package"]["version"]
+
+
+def precheck(event: dict[str, Any], repository: str, repository_id: int, api: candidates.StateAPI) -> str:
+    """Return an eligible SHA, or raise a typed exception for a no-op evaluation."""
+    sha = validate(event, repository, repository_id, allow_pending=True)
+    version = version_at(sha)
+    if candidates.Candidates(api, repository_id).is_version_published(version):
+        raise candidates.VersionAlreadyPublished(f"version {version} already published")
     return sha
 
 
@@ -54,8 +72,7 @@ def claim(event: dict[str, Any], repository: str, repository_id: int, token: str
     policy.require(sha == expected_sha, "readiness source mismatch")
     policy.require(bool(token), "GitHub token is required")
     tree = subprocess.check_output(["git", "rev-parse", "--verify", f"{sha}^{{tree}}"], text=True).strip()
-    manifest = subprocess.check_output(["git", "show", f"{sha}:Cargo.toml"])
-    version = tomllib.loads(manifest.decode("utf-8"))["workspace"]["package"]["version"]
+    version = version_at(sha)
     ident = candidates.identity(repository_id, version, sha, tree, "release-eligibility.yml", run_id, attempt)
     return candidates.Candidates(api, repository_id).claim(ident)
 
@@ -66,14 +83,14 @@ if __name__ == "__main__":
             payload = json.load(file)
         repository = os.environ["GITHUB_REPOSITORY"]
         repository_id = int(os.environ["GITHUB_REPOSITORY_ID"])
+        token = os.environ["GH_TOKEN"]
+        api = candidates.GitHubStateAPI(repository, repository_id, token)
         if sys.argv[1:] == ["--claim"]:
-            token = os.environ["GH_TOKEN"]
-            api = candidates.GitHubStateAPI(repository, repository_id, token)
             record = claim(payload, repository, repository_id, token, int(os.environ["GITHUB_RUN_ID"]),
                            int(os.environ["GITHUB_RUN_ATTEMPT"]), api, os.environ["SOURCE_SHA"])
             source = record["identity"]["source_sha"]
         elif not sys.argv[1:]:
-            source = validate(payload, repository, repository_id)
+            source = precheck(payload, repository, repository_id, api)
             record = None
         else:
             raise ValueError("expected no arguments or --claim")
@@ -83,6 +100,11 @@ if __name__ == "__main__":
                 file.write(f"candidate_id={record['identity']['candidate_id']}\n")
                 file.write(f"candidate_state={record['state']}\n")
         print(f"PASS  eligibility gates for {source}")
+    except (policy.GatesPending, candidates.VersionAlreadyPublished) as exc:
+        print(f"SKIP  release eligibility: {exc}")
+        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(summary, "a", encoding="utf-8") as output:
+                output.write(f"Release eligibility skipped: {exc}\n")
     except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f"FAIL  release eligibility: {exc}", file=sys.stderr)
         sys.exit(1)
