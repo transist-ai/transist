@@ -10,7 +10,7 @@ use crate::fault_injection::{
     FAULT_WRITE_REPLACE_FILE, check_fault, run_after_temp_create_hook,
 };
 use anyhow::{Context, Result, bail};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -116,19 +116,22 @@ impl Drop for DirectoryLock {
 }
 
 fn unique_temp_path(parent: &Path, target: &Path) -> PathBuf {
-    let file_name = target
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("transist-tmp");
     let counter = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|value| value.as_nanos())
         .unwrap_or(0);
+    temp_path_with_suffix(parent, target, timestamp, counter)
+}
+
+fn temp_path_with_suffix(parent: &Path, target: &Path, timestamp: u128, counter: u64) -> PathBuf {
+    let file_name = target
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("transist-tmp");
     parent.join(format!(
-        ".{file_name}.{}.{}.tmp",
-        std::process::id(),
-        timestamp ^ u128::from(counter)
+        ".{file_name}.{}.{timestamp}.{counter}.tmp",
+        std::process::id()
     ))
 }
 
@@ -367,9 +370,9 @@ pub fn write_new_file(path: &Path, payload: &[u8]) -> Result<()> {
                 ),
             )
         })?;
-        let result = (|| -> Result<()> {
-            let mut file = create_temp_anchored(&parent_dir, temp_name)
-                .with_context(|| format!("failed creating temp file: {}", temp_path.display()))?;
+        let file = create_temp_anchored(&parent_dir, temp_name)
+            .with_context(|| format!("failed creating temp file: {}", temp_path.display()))?;
+        let result = (|mut file: File| -> Result<()> {
             file.write_all(payload)
                 .with_context(|| format!("failed writing temp file: {}", temp_path.display()))?;
             check_fault(FAULT_AFTER_WRITE)?;
@@ -400,7 +403,7 @@ pub fn write_new_file(path: &Path, payload: &[u8]) -> Result<()> {
             })?;
             crate::fault_injection::run_durable_publication_pause(path)?;
             check_fault(FAULT_AFTER_DIRECTORY_SYNC)
-        })();
+        })(file);
         if result.is_ok() {
             cleanup_temp_anchored(&parent_dir, temp_name)?;
         } else {
@@ -410,12 +413,12 @@ pub fn write_new_file(path: &Path, payload: &[u8]) -> Result<()> {
     }
     #[cfg(not(unix))]
     {
-        let result = (|| -> Result<()> {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp_path)
-                .with_context(|| format!("failed creating temp file: {}", temp_path.display()))?;
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+            .with_context(|| format!("failed creating temp file: {}", temp_path.display()))?;
+        let result = (|mut file: File| -> Result<()> {
             set_mode(&temp_path, 0o600)?;
             file.write_all(payload)
                 .with_context(|| format!("failed writing temp file: {}", temp_path.display()))?;
@@ -437,7 +440,7 @@ pub fn write_new_file(path: &Path, payload: &[u8]) -> Result<()> {
             })?;
             check_fault(FAULT_AFTER_LINK)?;
             sync_directory(parent)
-        })();
+        })(file);
         let _ = unlink_temp_no_follow(parent, &temp_path);
         result
     }
@@ -476,9 +479,9 @@ pub fn write_new_file_if_identical(path: &Path, payload: &[u8]) -> Result<()> {
                 ),
             )
         })?;
-        let result = (|| -> Result<()> {
-            let mut file = create_temp_anchored(&parent_dir, temp_name)
-                .with_context(|| format!("failed creating temp file: {}", temp_path.display()))?;
+        let file = create_temp_anchored(&parent_dir, temp_name)
+            .with_context(|| format!("failed creating temp file: {}", temp_path.display()))?;
+        let result = (|mut file: File| -> Result<()> {
             file.write_all(payload)
                 .with_context(|| format!("failed writing temp file: {}", temp_path.display()))?;
             check_fault(FAULT_AFTER_WRITE)?;
@@ -531,7 +534,7 @@ pub fn write_new_file_if_identical(path: &Path, payload: &[u8]) -> Result<()> {
                 }
             }
             Ok(())
-        })();
+        })(file);
         if result.is_ok() {
             cleanup_temp_anchored(&parent_dir, temp_name)?;
         } else {
@@ -541,12 +544,12 @@ pub fn write_new_file_if_identical(path: &Path, payload: &[u8]) -> Result<()> {
     }
     #[cfg(not(unix))]
     {
-        let result = (|| -> Result<()> {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp_path)
-                .with_context(|| format!("failed creating temp file: {}", temp_path.display()))?;
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+            .with_context(|| format!("failed creating temp file: {}", temp_path.display()))?;
+        let result = (|mut file: File| -> Result<()> {
             set_mode(&temp_path, 0o600)?;
             file.write_all(payload)
                 .with_context(|| format!("failed writing temp file: {}", temp_path.display()))?;
@@ -580,7 +583,7 @@ pub fn write_new_file_if_identical(path: &Path, payload: &[u8]) -> Result<()> {
                 }
             }
             Ok(())
-        })();
+        })(file);
         let _ = unlink_temp_no_follow(parent, &temp_path);
         result
     }
@@ -753,9 +756,9 @@ pub fn write_replace_file(path: &Path, payload: &[u8]) -> Result<()> {
                 ),
             )
         })?;
-        let result = (|| -> Result<()> {
-            let mut file = create_temp_anchored(&parent_dir, temp_name)
-                .with_context(|| format!("failed creating temp file: {}", temp_path.display()))?;
+        let file = create_temp_anchored(&parent_dir, temp_name)
+            .with_context(|| format!("failed creating temp file: {}", temp_path.display()))?;
+        let result = (|mut file: File| -> Result<()> {
             file.write_all(payload)
                 .with_context(|| format!("failed writing temp file: {}", temp_path.display()))?;
             check_fault(FAULT_AFTER_WRITE)?;
@@ -786,7 +789,7 @@ pub fn write_replace_file(path: &Path, payload: &[u8]) -> Result<()> {
                 format!("failed syncing parent directory: {}", parent.display())
             })?;
             check_fault(FAULT_AFTER_DIRECTORY_SYNC)
-        })();
+        })(file);
         if result.is_err() {
             let _ = cleanup_temp_anchored(&parent_dir, temp_name);
         }
@@ -794,12 +797,12 @@ pub fn write_replace_file(path: &Path, payload: &[u8]) -> Result<()> {
     }
     #[cfg(not(unix))]
     {
-        let result = (|| -> Result<()> {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp_path)
-                .with_context(|| format!("failed creating temp file: {}", temp_path.display()))?;
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+            .with_context(|| format!("failed creating temp file: {}", temp_path.display()))?;
+        let result = (|mut file: File| -> Result<()> {
             set_mode(&temp_path, 0o600)?;
             file.write_all(payload)
                 .with_context(|| format!("failed writing temp file: {}", temp_path.display()))?;
@@ -819,7 +822,7 @@ pub fn write_replace_file(path: &Path, payload: &[u8]) -> Result<()> {
             })?;
             check_fault(FAULT_AFTER_RENAME)?;
             sync_directory(parent)
-        })();
+        })(file);
 
         if result.is_err() {
             let _ = fs::remove_file(&temp_path);
@@ -1986,6 +1989,16 @@ pub fn remove_file_anchored(path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn temp_path_keeps_timestamp_and_counter_distinct() {
+        let parent = std::path::Path::new("home");
+        let path = parent.join("installation.json");
+        let name =
+            |timestamp, counter| super::temp_path_with_suffix(parent, &path, timestamp, counter);
+        assert_ne!(name(100, 0), name(100, 1));
+        // These inputs both produced 100 when combined with XOR.
+        assert_ne!(name(100, 0), name(101, 1));
+    }
     use super::{
         AnchoredDir, create_dir_all_durable, descriptor_anchor_link, descriptor_anchor_rename_at,
         read_jsonl_records, remove_file_anchored, repair_jsonl_tail, write_new_file,
