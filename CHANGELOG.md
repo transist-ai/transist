@@ -4,6 +4,7 @@
 
 ## [0.1.5] — Concurrent Initialization Fix
 
+- Update `curve25519-dalek` to 5.1.0 for RUSTSEC-2026-0620.
 - Fix a temporary-file collision during concurrent initialization of the same Transist home.
 - Keep dynamic Linux sandbox setup details out of launcher stderr while retaining diagnostic exit categories.
 - Show only supported options in `transist workflows install --help`.
