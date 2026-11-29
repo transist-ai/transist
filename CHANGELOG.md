@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.1.5] — Concurrent Initialization Fix
+
+- Fix a temporary-file collision during concurrent initialization of the same Transist home.
+- Keep dynamic Linux sandbox setup details out of launcher stderr while retaining diagnostic exit categories.
+- Show only supported options in `transist workflows install --help`.
+- Document the governed quickstart using the signed release archive.
+
+Runtime, admin, and server use `0.1.5`; bundled packages and exact catalog pins
+remain `0.1.0`. See the [release notes](docs/public/releases/0.1.5.md).
+
 ## [0.1.4] — Nested Run Inspection
 
 - Navigate nested runs, gate history, and pinned review documents from the
