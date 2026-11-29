@@ -529,6 +529,45 @@ class EligibilityTests(unittest.TestCase):
             do_claim(self.sha, 22)
         self.assertEqual(state.writes, 1)
 
+    def test_precheck_defers_pending_push_and_accepts_later_completion(self):
+        state = FakeAPI()
+        self.security.update(status="queued", conclusion=None, run_started_at=None,
+                             created_at="2026-01-01T11:00:00Z")
+        with patch.dict("os.environ", {"GITHUB_REPOSITORY": "owner/repo"}), \
+             patch.object(policy, "api", side_effect=self.api), \
+             patch.object(eligibility, "version_at", return_value="1.2.3") as version:
+            with self.assertRaises(policy.GatesPending):
+                eligibility.precheck(self.event, "owner/repo", 10, state)
+            version.assert_not_called()
+            self.security.update(status="completed", conclusion="failure", run_started_at="2026-01-01T11:00:00Z")
+            with self.assertRaisesRegex(ValueError, "security.yml run did not succeed"):
+                eligibility.precheck(self.event, "owner/repo", 10, state)
+            self.security["conclusion"] = "success"
+            self.event["workflow_run"] = copy.deepcopy(self.security)
+            self.assertEqual(eligibility.precheck(self.event, "owner/repo", 10, state), self.sha)
+        self.assertEqual(state.writes, 0)
+
+    def test_published_version_skips_precheck_and_blocks_claim_without_writes(self):
+        state = FakeAPI()
+        ledger = eligibility.candidates.Candidates(state, 10)
+        old = candidate("a")
+        ledger.claim(old)
+        ledger.bind_release(old["candidate_id"], 7)
+        evidence = receipt(old, 7)
+        ledger.ready(old["candidate_id"], evidence)
+        ledger.reserve(old["candidate_id"], evidence)
+        ledger.published(old["candidate_id"], evidence)
+        writes = state.writes
+        with patch.dict("os.environ", {"GITHUB_REPOSITORY": "owner/repo"}), \
+             patch.object(policy, "api", side_effect=self.api), \
+             patch.object(eligibility, "version_at", return_value=old["version"]) as version:
+            with self.assertRaises(eligibility.candidates.VersionAlreadyPublished):
+                eligibility.precheck(self.event, "owner/repo", 10, state)
+            version.assert_called_once_with(self.sha)
+        with self.assertRaises(eligibility.candidates.VersionAlreadyPublished):
+            ledger.claim(candidate("b", run=2))
+        self.assertEqual(state.writes, writes)
+
     def test_workflow_contract(self):
         workflow = Path(".github/workflows/release-eligibility.yml").read_text()
         security = Path(".github/workflows/security.yml").read_text()
@@ -546,6 +585,7 @@ class EligibilityTests(unittest.TestCase):
         self.assertNotIn("secrets.", workflow.split("  publish:\n", 1)[1])
         self.assertEqual(workflow.count("secrets."), 1)
         readiness = workflow.split("  readiness:", 1)[1].split("  eligible:", 1)[0]
+        self.assertIn("if: ${{ needs.gates.outputs.source_sha != '' }}", readiness)
         self.assertNotIn("contents: write", readiness)
         self.assertNotIn("GH_TOKEN", readiness)
         self.assertIn("  push:\n    branches:\n      - main", security)

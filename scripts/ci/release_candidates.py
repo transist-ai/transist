@@ -25,6 +25,10 @@ class CandidateError(ValueError):
     """An invalid identity, receipt, or lifecycle transition."""
 
 
+class VersionAlreadyPublished(CandidateError):
+    """The claim would reuse a version already published in this repository."""
+
+
 class ConflictError(RuntimeError):
     """The state blob changed during a compare-and-swap update."""
 
@@ -264,6 +268,17 @@ class Candidates:
         if any(r["identity"]["version"] in published_versions and r["state"] in ("ready", "publishing") for r in state["candidates"].values()):
             raise CandidateError("active candidate for published version")
 
+    def is_version_published(self, version: str) -> bool:
+        """Read validated repository state without claiming or modifying a candidate."""
+        state, _ = self.api.read()
+        self._validate_state(state)
+        return self._is_version_published(state, version)
+
+    @staticmethod
+    def _is_version_published(state: dict[str, Any], version: str) -> bool:
+        return any(r["state"] == "published" and r["identity"]["version"] == version
+                   for r in state["candidates"].values())
+
     def claim(self, candidate: dict[str, Any], *, recovery: bool = False) -> dict[str, Any]:
         """Claim a source, reusing an active candidate or explicitly recovering failure."""
         _validate_identity(candidate)
@@ -271,8 +286,8 @@ class Candidates:
             raise CandidateError("repository mismatch or invalid recovery flag")
         def apply(state: dict[str, Any]) -> dict[str, Any]:
             records = state["candidates"]
-            if any(r["state"] == "published" and r["identity"]["version"] == candidate["version"] for r in records.values()):
-                raise CandidateError("version already published")
+            if self._is_version_published(state, candidate["version"]):
+                raise VersionAlreadyPublished("version already published")
             same = [r for r in records.values() if r["identity"]["source_sha"] == candidate["source_sha"]]
             for r in same:
                 if any(r["identity"][k] != candidate[k] for k in ("repository_id", "version", "tree_sha")):
