@@ -1,0 +1,47 @@
+name: Release SBOM Check
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/release.yml
+      - .github/workflows/release-sbom-check.yml
+      - rust-toolchain.toml
+      - scripts/ci/install_ci_tools.sh
+      - scripts/ci/tool-versions.env
+      - scripts/ci/normalize_and_validate_sbom.py
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  staging-sbom:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: rust:1.88.0-bookworm@sha256:af306cfa71d987911a781c37b59d7d67d934f49684058f96cf72079c3626bfe0
+    env:
+      RUSTUP_TOOLCHAIN: '1.88.0'
+      RUSTUP_AUTO_INSTALL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install release staging tools
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          bash scripts/ci/install_debian_tools.sh curl git jq pip3 python3 unzip
+          rustup toolchain install 1.88.0 --profile minimal --no-self-update
+          rustup default 1.88.0
+          bash scripts/ci/install_ci_tools.sh staging
+      - name: Generate and validate release SBOM
+        run: |
+          cargo cyclonedx --all --format json --spec-version 1.5
+          shopt -s failglob
+          for doc in *.cdx.json; do
+            python3 scripts/ci/normalize_and_validate_sbom.py "$doc" "$RUNNER_TEMP/$doc"
+          done

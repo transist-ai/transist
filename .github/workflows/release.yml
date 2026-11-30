@@ -426,6 +426,10 @@ jobs:
     # Environment secrets take precedence over the explicitly mapped caller
     # secret. Keep the key in release-build, never at repository scope.
     env:
+      # Use the installed toolchain for cargo-cyclonedx and its Cargo subprocesses.
+      # Staging does not use the optional lint components in rust-toolchain.toml.
+      RUSTUP_TOOLCHAIN: '1.88.0'
+      RUSTUP_AUTO_INSTALL: '0'
       RELEASE_TAG: ${{ inputs.release_tag }}
       CANDIDATE_ID: ${{ inputs.candidate_id }}
       SOURCE_SHA: ${{ inputs.source_sha }}
