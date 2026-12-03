@@ -33,15 +33,16 @@ INVENTORY = ROOT / "scripts/ci/release-archive-inventory.json"
 
 
 def github(path: str, method: str = "GET", data: dict[str, Any] | None = None,
-           paginate: bool = False) -> Any:
-    """Call the authenticated gh API; propagate all API and decoding failures."""
+           paginate: bool = False, *, token: str | None = None) -> Any:
+    """Call gh, optionally overriding the token only for this API subprocess."""
     command = ["gh", "api", path, "--method", method]
     if paginate:
         command += ["--paginate", "--slurp"]
     if data is not None:
         command += ["--input", "-"]
     return json.loads(subprocess.check_output(
-        command, input=None if data is None else json.dumps(data), text=True))
+        command, input=None if data is None else json.dumps(data), text=True,
+        env=None if token is None else {**os.environ, "GH_TOKEN": token}))
 
 
 def write_evidence(path: Path, value: dict[str, Any]) -> None:

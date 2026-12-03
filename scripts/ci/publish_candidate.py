@@ -135,11 +135,13 @@ class Publication(prep.Preparation):
         if assets.validate_listing(self.listing(record["release_id"]), set(listing)) != listing:
             raise ValueError("publication asset listing changed")
 
-    def final_tag(self, record: dict[str, Any], create: bool = False) -> None:
+    def final_tag(self, record: dict[str, Any], create: bool = False,
+                  *, tag_token: str | None = None) -> None:
         """Create an annotated final ref once; accept only an exact annotated commit tag.
 
         Read absence with the matching-refs API so authentication/server failures
         cannot masquerade as a missing tag. Ref creation is never forced.
+        When supplied, the App token authenticates only the two creation calls.
         """
         ident = record["identity"]
         root, tag = f"repos/{self.repository}", ident["final_tag"]
@@ -156,9 +158,10 @@ class Publication(prep.Preparation):
             obj = prep.github(f"{root}/git/tags", "POST", {
                 "tag": tag, "message": f"Transist {tag}\nCandidate {ident['candidate_id']}\n"
                 f"Manifest SHA-256 {record['receipt']['manifest_digest']}\n",
-                "object": ident["source_sha"], "type": "commit"})
+                "object": ident["source_sha"], "type": "commit"}, token=tag_token)
             try:
-                prep.github(f"{root}/git/refs", "POST", {"ref": f"refs/tags/{tag}", "sha": obj["sha"]})
+                prep.github(f"{root}/git/refs", "POST", {"ref": f"refs/tags/{tag}", "sha": obj["sha"]},
+                            token=tag_token)
             except subprocess.CalledProcessError:
                 # A competing same-candidate publisher or lost response may
                 # have created it. Validate actual state; never move the ref.
@@ -172,7 +175,7 @@ class Publication(prep.Preparation):
                 or obj["object"]["type"] != "commit" or obj["object"]["sha"] != ident["source_sha"]):
             raise ValueError("annotated final tag target mismatch")
 
-    def publish(self, candidate_id: str) -> None:
+    def publish(self, candidate_id: str, *, tag_token: str | None = None) -> None:
         """Publish after fresh approval, reserving before any tag/release side effects.
 
         Failures retain the publication reservation. Retrying an already public
@@ -201,7 +204,7 @@ class Publication(prep.Preparation):
             if did_publish and not was_draft:
                 raise ValueError("public release became a draft during recovery")
             if did_publish:
-                self.final_tag(record, create=True)
+                self.final_tag(record, create=True, tag_token=tag_token)
                 self.check_assets(record, listing)
                 if release["tag_name"] != record["identity"]["final_tag"]:
                     prep.github(f"{self.endpoint}/{record['release_id']}", "PATCH", {
@@ -238,7 +241,14 @@ def main() -> None:
     repo, rid = os.environ["GITHUB_REPOSITORY"], int(os.environ["GITHUB_REPOSITORY_ID"])
     state = rc.Candidates(rc.GitHubStateAPI(repo, rid, os.environ["GH_TOKEN"]), rid)
     helper = Publication(repo, rid, state, args.source_directory.resolve())
-    getattr(helper, args.command)(args.candidate_id)
+    # Keep the tagging credential out of verification, ledger and release subprocesses.
+    tag_token = os.environ.pop("RELEASE_TAG_TOKEN", "") or None
+    if args.command == "publish":
+        if os.environ.get("RELEASE_APP_CLIENT_ID") and tag_token is None:
+            raise ValueError("configured release App did not provide a tagging token")
+        helper.publish(args.candidate_id, tag_token=tag_token)
+    else:
+        helper.summary(args.candidate_id)
 
 
 if __name__ == "__main__":

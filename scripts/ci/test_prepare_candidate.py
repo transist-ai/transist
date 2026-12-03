@@ -956,6 +956,17 @@ class PreparationTests(unittest.TestCase):
             GITHUB_TRANSPORT("repos/owner/repo/releases/42/assets?per_page=100", paginate=True)
             self.assertEqual(call.call_args.args[0][-2:], ["--paginate", "--slurp"])
 
+    def test_api_transport_overrides_auth_only_for_selected_subprocess(self):
+        token = "fixture-app-token"
+        with patch.dict(os.environ, {"GH_TOKEN": "fixture-job-token"}), \
+                patch.object(subprocess, "check_output", return_value="{}") as call:
+            GITHUB_TRANSPORT("repos/owner/repo/git/refs", "POST", {}, token=token)
+            self.assertEqual(call.call_args.kwargs["env"]["GH_TOKEN"], token)
+            self.assertNotIn(token, call.call_args.args[0])
+            self.assertEqual(os.environ["GH_TOKEN"], "fixture-job-token")
+            GITHUB_TRANSPORT("repos/owner/repo/releases/42")
+            self.assertIsNone(call.call_args.kwargs["env"])
+
 
 class RealPayloadTests(unittest.TestCase):
     @classmethod

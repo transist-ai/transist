@@ -43,7 +43,7 @@ class PublicationTests(unittest.TestCase):
         patch.object(pub.policy, "verify_gates").start()
         patch.object(self.helper, "verify_payload").start()
 
-    def github(self, path, method="GET", data=None, paginate=False):
+    def github(self, path, method="GET", data=None, paginate=False, *, token=None):
         self.calls.append((path, method, copy.deepcopy(data)))
         effect = None
         if method != "GET":
@@ -101,6 +101,31 @@ class PublicationTests(unittest.TestCase):
         self.effects.clear()
         self.publish()
         self.assertEqual(self.effects, [])
+
+    def test_app_token_authenticates_only_final_tag_creation(self):
+        token = "fixture-app-token"
+        with patch.object(prep, "github", side_effect=self.github) as github:
+            self.helper.publish(self.cid, tag_token=token)
+            app_calls = [(call.args[0], call.args[1], call.kwargs["token"])
+                         for call in github.call_args_list if call.kwargs.get("token")]
+        self.assertEqual(app_calls, [
+            ("repos/owner/repo/git/tags", "POST", token),
+            ("repos/owner/repo/git/refs", "POST", token),
+        ])
+        self.assertEqual(self.f.record()["state"], "published")
+        with patch.object(prep, "github", side_effect=self.github) as github:
+            self.helper.publish(self.cid, tag_token=token)
+            self.assertFalse(any(call.kwargs.get("token") for call in github.call_args_list))
+
+    def test_configured_app_without_token_fails_before_publication(self):
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_REPOSITORY_ID": "10",
+                                     "GH_TOKEN": "fixture-job-token", "RELEASE_APP_CLIENT_ID": "fixture-client",
+                                     "RELEASE_TAG_TOKEN": ""}), \
+                patch.object(pub.sys, "argv", ["publish_candidate.py", "publish", "--candidate-id", self.cid]), \
+                patch.object(pub.Publication, "publish") as publish:
+            with self.assertRaisesRegex(ValueError, "configured release App"):
+                pub.main()
+            publish.assert_not_called()
 
     def test_ready_draft_summary_and_publication_share_final_text(self):
         metadata = release_metadata.render(self.f.root, "owner/repo", "1.2.3")

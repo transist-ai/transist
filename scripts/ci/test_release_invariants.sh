@@ -862,8 +862,19 @@ def validate(text: str, recovery: str, caller: str) -> None:
     assert "ref: ${{ inputs.source_sha }}" in publish
     assert "publish_candidate.py publish" in publish
     assert "--source-directory candidate-source" in publish
+    assert "RELEASE_TAG_TOKEN" not in summary
+    _, credential_and_effect = publish.split("      - name: Mint release tagging token\n", 1)
+    mint, effect = credential_and_effect.split(
+        "      - name: Revalidate, reserve, verify unchanged bytes, tag and publish\n", 1)
+    assert "id: release-app" in mint and "actions/create-github-app-token@" in mint
+    assert "if: ${{ vars.RELEASE_APP_CLIENT_ID != '' }}" in mint
+    assert "permission-contents: write" in mint
+    app_secret = "private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}"
+    assert app_secret in mint and text.count(app_secret) == 1
+    assert "RELEASE_TAG_TOKEN: ${{ steps.release-app.outputs.token }}" in effect
+    assert "GH_TOKEN: ${{ github.token }}" in effect
     for forbidden in ("secrets.", "id-token:", "attestations: write", "upload-artifact", "cargo ", "minisign -S"):
-        assert forbidden not in text
+        assert forbidden not in text.replace(app_secret, "", 1)
     dispatch = recovery.split("permissions:", 1)[0]
     assert "workflow_dispatch:" in dispatch and "candidate_id:" in dispatch
     assert "source_sha:" not in dispatch and "release_tag:" not in dispatch and "operation:" not in dispatch
@@ -884,6 +895,10 @@ mutations = [
     (text.replace("      contents: write\n", "      contents: read\n", 1), recovery, caller),
     (text.replace("environment: release-publish", "environment: release-build"), recovery, caller),
     (text.replace("attestations: read", "attestations: write"), recovery, caller),
+    (text.replace("      - name: Mint release tagging token", "      - name: Unapproved mint"), recovery, caller),
+    (text.replace("private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
+                  "private-key: ${{ secrets.MINISIGN_SECRET_KEY }}"), recovery, caller),
+    (text.replace("RELEASE_TAG_TOKEN: ${{ steps.release-app.outputs.token }}", "RELEASE_TAG_TOKEN: ''"), recovery, caller),
     (text.replace("ref: ${{ inputs.source_sha }}", "ref: main"), recovery, caller),
     (text.replace("group: release-publication-effects", "group: candidate-${{ inputs.candidate_id }}"), recovery, caller),
     (text, recovery.replace("github.ref == 'refs/heads/main'", "true"), caller),
