@@ -138,6 +138,39 @@ tag is accepted only when it is an annotated tag with the correct name pointing
 directly to that commit. Lightweight, nested and wrong-target tags fail closed;
 no tag is moved or deleted.
 
+### App-only final tag creation
+
+The normal and recovery paths share `release-publication.yml`. With
+`RELEASE_APP_CLIENT_ID` configured, the approved `release-publish` job mints a
+short-lived installation token scoped to the current repository and Contents:
+write. Only creation of the annotated tag object and its ref uses that token.
+Release, state, and verification operations still use `GITHUB_TOKEN`.
+
+1. Before merging the workflow on a repository with an Actions allowlist,
+   allow the exact `actions/create-github-app-token` SHA pinned in the workflow.
+2. In a disposable public repository, install a dedicated test App with Contents:
+   write. Mirror the protected `release-publish` environment and the existing
+   tag update/deletion rules. Store the App client ID as the environment variable
+   `RELEASE_APP_CLIENT_ID` and its private key as the environment secret
+   `RELEASE_APP_PRIVATE_KEY`. Do not grant the App access to production signing keys.
+3. Add a separate active tag ruleset for `refs/tags/v*` with only the creation
+   rule. Its sole bypass actor is the dedicated App, using the App's numeric ID
+   (not the client ID or installation ID). Leave `v-tag-protection` unchanged.
+4. With a disposable draft and synthetic asset, verify there's no final tag
+   before approval; a direct tag creation with maintainer credentials or
+   `GITHUB_TOKEN` is rejected; the approved App creates the annotated tag on the
+   expected commit; and the same draft publishes with the asset intact. Confirm
+   the App cannot update or delete a matching tag. Mirror immutable release
+   settings and confirm publication marks the release immutable.
+5. After that test passes, install the production release App on `transist` only,
+   provision the environment credential, then activate the creation ruleset. An
+   unset client ID retains the current `GITHUB_TOKEN` path before rollout. A
+   configured client ID without a working credential fails instead of falling
+   back. To roll back, disable the creation ruleset before removing the client ID.
+
+The creation rule does not restrict publication against an existing tag. Keep
+Write, Maintain and Admin access limited to trusted release maintainers.
+
 Preflight verifies the latest started workflow attempt for each required gate
 on the exact candidate SHA, including reruns of older workflow runs. It binds
 the gate job and check run to the expected workflow and GitHub Actions identity

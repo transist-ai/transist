@@ -69,8 +69,18 @@ jobs:
           persist-credentials: false
       - name: Install pinned verification tools
         run: bash scripts/ci/install_ci_tools.sh verification
+      - name: Mint release tagging token
+        id: release-app
+        if: ${{ vars.RELEASE_APP_CLIENT_ID != '' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
       - name: Revalidate, reserve, verify unchanged bytes, tag and publish
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_APP_CLIENT_ID: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          RELEASE_TAG_TOKEN: ${{ steps.release-app.outputs.token }}
           CANDIDATE_ID: ${{ inputs.candidate_id }}
         run: python3 scripts/ci/publish_candidate.py publish --candidate-id "$CANDIDATE_ID" --source-directory candidate-source
