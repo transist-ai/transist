@@ -333,6 +333,102 @@ def run_workspace_alias_case(runtime: str, base: Path) -> None:
     print("OK: full workspace TMPDIR alias denied during real APP read", flush=True)
 
 
+def run_shell_review_case(runtime: str, base: Path) -> None:
+    """Prove installed Shell forwards reviewed revisions through a detached resume."""
+    root = base / "shell-review"
+    workspace = root / "workspace"
+    workspace.mkdir(parents=True)
+    home = root / "home"
+    plugin = root / "shell-package"
+    shutil.copytree(SUITE.parents[3] / "plugins/shell", plugin)
+    source = root / "source"
+    source.mkdir()
+    for name in ("shell-review.workflow.yaml", "shell-review-probe.py"):
+        shutil.copyfile(SUITE / name, source / name)
+    prefix = [runtime, "--home", str(home)]
+    command(prefix + ["home", "init", "--mode", "standalone"], workspace)
+    command(
+        prefix + ["plugins", "install", "--path", str(plugin / "plugin.yaml")],
+        workspace,
+    )
+    # Runtime dispatch must use the installed selected payload alone.
+    shutil.rmtree(plugin)
+    command(
+        prefix
+        + [
+            "workflows", "install", "--path",
+            str(source / "shell-review.workflow.yaml"), "--approve",
+        ],
+        workspace,
+    )
+    command(
+        prefix
+        + [
+            "workflows", "run", "shell.review.fixture@0.1.0", "--run-ref",
+            "review", "--input", f"workspace_path={workspace}", "--ui", "plain",
+        ],
+        workspace,
+    )
+    state_file = home / "runs/run_review/state.json"
+
+    def settled(expected: str, draft_count: int) -> dict:
+        """Wait for the requested state and for the detached runner to exit."""
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if state_file.exists():
+                state = read_json(state_file)
+                if state["status"] == "failed":
+                    raise AssertionError(json.dumps(state, indent=2))
+                if (
+                    state["status"] == expected
+                    and state["steps"]["draft"]["executions"] == draft_count
+                ):
+                    wait_for_runners(base)
+                    return read_json(state_file)
+            time.sleep(0.1)
+        raise TimeoutError(
+            f"review run did not reach {expected}: {state_file.read_text()}"
+        )
+
+    first = settled("blocked", 1)
+    assert first["steps"]["implement"]["executions"] == 0
+    request = first["steps"]["review"]["last_result"]["output"]["review_request"]
+    assert request["review_documents"][0]["document"] == "draft"
+    command(
+        prefix
+        + [
+            "runs", "gate", "request-changes", "review", "plan-review", "--actor",
+            "Fixture Reviewer", "--reason", "R2 synthetic feedback",
+        ],
+        workspace,
+    )
+    second = settled("blocked", 2)
+    assert second["steps"]["implement"]["executions"] == 0
+    received = second["steps"]["draft"]["last_result"]["output"]["received_decision"]
+    assert received["reason"] == "R2 synthetic feedback"
+    assert received["review_request"] == request
+    r2 = second["steps"]["review"]["last_result"]["output"]["review_request"]
+    assert (
+        r2["review_documents"][0]["revision_id"]
+        != request["review_documents"][0]["revision_id"]
+    )
+    command(
+        prefix
+        + [
+            "runs", "gate", "approve", "review", "plan-review", "--actor",
+            "Fixture Reviewer", "--reason", "R2 approved",
+        ],
+        workspace,
+    )
+    final = settled("success", 2)
+    assert final["steps"]["implement"]["executions"] == 1
+    assert final["steps"]["implement"]["last_result"]["output"]["files"] == {
+        name: "R2 synthetic feedback\n"
+        for name in ("overview.md", "design.md", "tasks.md")
+    }
+    print("OK: installed bundled Shell review feedback and exact approved R2", flush=True)
+
+
 def runner_pids(base: Path) -> list[int]:
     """Identify only detached runtime processes using this unique fixture root."""
     listing = subprocess.run(
@@ -393,6 +489,7 @@ def main() -> None:
             for mode in ["standalone", "governed"]:
                 run_case(runtime, admin, base, mode)
             run_workspace_alias_case(runtime, base)
+            run_shell_review_case(runtime, base)
         finally:
             stop_runners(base)
     print("PASS: managed-documents", flush=True)

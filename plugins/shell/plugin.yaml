@@ -12,6 +12,7 @@ package:
     - process_lifecycle.py
     - process_runner.py
     - schemas/exec.input.schema.json
+    - schemas/gate-decision.schema.json
     - schemas/exec.output.schema.json
     - schemas/exec_with_secret_env.input.schema.json
     - schemas/exec_with_secret_env.output.schema.json

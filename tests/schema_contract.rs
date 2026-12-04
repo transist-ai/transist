@@ -1709,6 +1709,54 @@ fn document_review_request_and_decision_schema_require_exact_revision_metadata()
     };
     let value = serde_json::to_value(decision).unwrap();
     assert_valid(&schema, &value, "document review decision");
+    let shell_dir = repo_root().join("plugins/shell/schemas");
+    println!(
+        "bundled shell plugin_dir_sha256: {}",
+        transist_plugins::plugin_dir_sha256(shell_dir.parent().unwrap()).unwrap()
+    );
+    let bundle = load_json(&shell_dir.join("gate-decision.schema.json"));
+    let runtime = load_json(&schema_dir().join("runtime/gate-review.v1.schema.json"));
+    let documents = load_json(&schema_dir().join("runtime/managed-documents.v1.schema.json"));
+    let mut expected = runtime["$defs"].clone();
+    for name in ["revision", "blob", "digest"] {
+        expected[name] = documents["$defs"][name].clone();
+    }
+    expected["request"]["properties"]["review_documents"]["items"]["$ref"] =
+        "#/$defs/revision".into();
+    assert_eq!(bundle["$defs"], expected);
+    let input = load_json(&shell_dir.join("exec.input.schema.json"));
+    assert_eq!(
+        input["properties"]["gate_decision"]["$ref"],
+        "gate-decision.schema.json"
+    );
+    let shell_dir = shell_dir.parent().unwrap();
+    let manifest = transist_plugins::load_manifest(shell_dir).unwrap();
+    let action = manifest
+        .actions
+        .iter()
+        .find(|action| action.name == "exec")
+        .unwrap();
+    let validate =
+        |value: &Value| transist_plugins::validate_action_input(shell_dir, action, value);
+    validate(&serde_json::json!({"command":"true"})).unwrap();
+    let mut ordinary = value.clone();
+    ordinary.as_object_mut().unwrap().remove("review_request");
+    validate(&serde_json::json!({"command":"true", "gate_decision":ordinary})).unwrap();
+    validate(&serde_json::json!({"command":"true", "gate_decision":value})).unwrap();
+    let mut missing_timestamp = ordinary.clone();
+    missing_timestamp
+        .as_object_mut()
+        .unwrap()
+        .remove("decided_at_ms");
+    let mut unknown = value.clone();
+    unknown["unexpected"] = true.into();
+    let mut empty = value.clone();
+    empty["review_request"]["review_documents"] = serde_json::json!([]);
+    let mut malformed = value.clone();
+    malformed["review_request"]["review_documents"][0]["blob"]["sha256"] = "bad".into();
+    for bad in [missing_timestamp, unknown, empty, malformed] {
+        assert!(validate(&serde_json::json!({"command":"true", "gate_decision":bad})).is_err());
+    }
     for field in [
         "review_documents",
         "execution",

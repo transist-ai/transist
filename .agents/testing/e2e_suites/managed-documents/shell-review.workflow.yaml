@@ -1,0 +1,32 @@
+schema: transist.flow.v1
+id: shell.review.fixture
+version: 0.1.0
+plugins: {shell: 0.1.0}
+inputs:
+  workspace_path: {type: string, required: true}
+workspace: {path: "{{inputs.workspace_path}}", access: read_only}
+network: {mode: none}
+documents:
+  draft: {kind: tree, max_files: 3, max_bytes: 4096}
+steps:
+  - id: plan_loop
+    control: control.noop
+    loop:
+      body: [{ref: draft}, {ref: review}]
+      until: 'steps.review.out.decision == "approved"'
+      max_iters: 6
+  - id: draft
+    uses: process:shell/exec
+    gate_decision: {step: review}
+    with:
+      command: python3
+      args: [source://shell-review-probe.py, draft, {$document: draft, access: write}]
+  - id: review
+    control: control.gate.manual
+    with: {gate_id: plan-review, review_documents: [draft]}
+  - id: implement
+    uses: process:shell/exec
+    with:
+      command: python3
+      args: [source://shell-review-probe.py, consume, {$document: draft, access: read, reviewed_by: review}]
+  - {id: finish, control: control.finish}
