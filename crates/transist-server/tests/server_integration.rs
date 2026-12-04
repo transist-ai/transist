@@ -324,6 +324,36 @@ async fn run_detail_reports_the_actual_latest_event_id() {
 }
 
 #[tokio::test]
+async fn inspect_event_pagination_preserves_filter_bounds_and_display_order() {
+    let fixture = Fixture::new();
+    let base = "/inspect/runs/inspect-run?tab=events&order=asc&limit=1&before=3";
+    for (suffix, event_id, older, newer) in [
+        ("&after=", 1, None, Some(1)),
+        ("&newer=1", 2, Some(2), None),
+        ("&older=2", 1, None, Some(1)),
+    ] {
+        let response = fixture
+            .request("GET", &format!("{base}{suffix}"), Body::empty())
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let html = read_text(response).await.replace("&#38;", "&amp;");
+        assert!(html.contains("value=\"asc\" selected"));
+        assert!(html.contains("max=\"500\" value=\"1\""));
+        assert!(html.contains("id=\"filter-before\" value=\"3\""));
+        assert!(html.contains(&format!("Events #{event_id}–#{event_id}")));
+        for (name, boundary) in [("older", older), ("newer", newer)] {
+            if let Some(boundary) = boundary {
+                assert!(html.contains(&format!(
+                    "&amp;limit=1&amp;before=3&amp;{name}={boundary}#run-tabs"
+                )));
+            } else {
+                assert!(!html.contains(&format!("&amp;{name}=")));
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn legacy_run_summary_counts_are_derived_without_rewriting_the_sidecar() {
     let fixture = Fixture::new();
     let summary_path = fixture.home_dir.join("runs/run_inspect-run/summary.json");
@@ -1568,9 +1598,9 @@ async fn inspect_step_detail_shows_child_run_overview_for_subflow_step() {
             "/inspect/runs/subflow-run__plan_loop?tab={tab}#run-tabs"
         )));
     }
-    assert!(!body.contains("<h2>Workflow files</h2>"));
-    assert!(!body.contains("<h2>Artifacts</h2>"));
-    assert!(!body.contains("<h2>Evidence</h2>"));
+    assert!(!body.contains("id=\"step-files\""));
+    assert!(!body.contains("id=\"step-artifacts\""));
+    assert!(!body.contains("id=\"step-evidence\""));
 }
 
 #[tokio::test]
@@ -1598,6 +1628,9 @@ async fn inspect_artifact_detail_links_to_existing_content_endpoint() {
     .await;
     let content_url = format!("/api/v1/runs/inspect-run/artifacts/{artifact_id}/content");
     assert!(body.contains(&content_url), "missing content url link");
+    assert!(body.contains(
+        "/inspect/runs/inspect-run/steps/collect?execution=1&#38;iteration=1#step-artifacts"
+    ));
     let content_response = fixture.request("GET", &content_url, Body::empty()).await;
     assert_eq!(content_response.status(), StatusCode::OK);
 }

@@ -1,0 +1,7 @@
+<div class="empty-state">
+  {% if has_unfiltered_files && iteration_scope != "all" %}
+  <p>No {{ output_name }} in this iteration. <a href="?tab={{ tab }}&amp;iteration=all#run-tabs">Show all iterations</a>.</p>
+  {% else %}
+  <p>No {{ output_name }} on this run.{% if headline.children_count > 0 %} Outputs from nested runs are listed on those runs. <a href="?tab=children#run-tabs">View child runs</a>.{% endif %}</p>
+  {% endif %}
+</div>

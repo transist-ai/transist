@@ -4,8 +4,8 @@
 
 use super::child_outline::ChildOutline;
 use super::{
-    BlobDetailTemplate, BlobDetailTemplateData, BlobKind, BlobRow, ChildRunOverview, EventRow,
-    FailureRow, GateGuidanceView, GateRow, LinkRef, OperatorSummary, OverviewEvidenceExportView,
+    BlobDetailTemplate, BlobDetailTemplateData, BlobKind, BlobRow, ChildRunOverview, FailureRow,
+    GateGuidanceView, GateRow, LinkRef, OperatorSummary, OverviewEvidenceExportView,
     OverviewExternalTransferRow, OverviewLocalityStepRow, OverviewLocalityView, OverviewMetrics,
     OverviewTrustPluginRow, OverviewTrustView, OverviewView, PaginationView, RunDetailTemplate,
     RunHeadline, RunsListFilters, RunsListRow, RunsListTemplate, StatusOption, StepDetailTemplate,
@@ -244,6 +244,12 @@ pub(crate) async fn runs_list(
         .map(|run| {
             let metrics = metrics_map.get(&run.run_id);
             RunsListRow {
+                run_url: format!("/inspect/runs/{}", url_encode(&run.run_id)),
+                short_id: if run.run_id.chars().count() > 12 {
+                    format!("{}…", run.run_id.chars().take(8).collect::<String>())
+                } else {
+                    run.run_id.clone()
+                },
                 run_id: run.run_id.clone(),
                 status: run.status,
                 workflow_id: run.workflow_id,
@@ -391,6 +397,22 @@ fn format_duration_ms(ms: u64) -> String {
         format!("{:.1}s", ms as f64 / 1000.0)
     } else {
         let total_seconds = ms / 1000;
+        if total_seconds >= 86_400 {
+            return format!(
+                "{}d {}h {}m",
+                total_seconds / 86_400,
+                total_seconds / 3600 % 24,
+                total_seconds / 60 % 60
+            );
+        }
+        if total_seconds >= 3600 {
+            return format!(
+                "{}h {}m {}s",
+                total_seconds / 3600,
+                total_seconds / 60 % 60,
+                total_seconds % 60
+            );
+        }
         let minutes = total_seconds / 60;
         let seconds = total_seconds % 60;
         format!("{minutes}m {seconds}s")
@@ -441,6 +463,8 @@ pub(crate) struct RunDetailParams {
     pub before: Option<String>,
     pub after: Option<String>,
     pub order: Option<String>,
+    pub older: Option<u64>,
+    pub newer: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -649,30 +673,26 @@ pub(crate) async fn run_detail(
 
     let events = if tab == "events" {
         let events_query = match parse_events_query(EventsQueryParams {
-            limit: params.limit.clone(),
-            before: params.before.clone(),
-            after: params.after.clone(),
+            limit: params.limit.filter(|value| !value.is_empty()),
+            before: params.before.filter(|value| !value.is_empty()),
+            after: params.after.filter(|value| !value.is_empty()),
             order: params.order.clone(),
         }) {
             Ok(q) => q,
             Err(problem) => return render_api_problem(problem),
         };
-        match state.inspection.list_events(&run_id, &events_query) {
-            Ok(p) => p
-                .data
-                .into_iter()
-                .map(|e| EventRow {
-                    event_id: e.event_id,
-                    timestamp: e.timestamp,
-                    event_type: e.event_type,
-                    step_id: e.step_id,
-                    summary_short: short_json(&e.summary, 200),
-                })
-                .collect(),
+        match super::events::load(
+            &state.inspection,
+            &run_id,
+            events_query,
+            params.older,
+            params.newer,
+        ) {
+            Ok(events) => events,
             Err(problem) => return render_api_problem(problem),
         }
     } else {
-        Vec::new()
+        super::events::EventsView::default()
     };
 
     let gates = if tab == "gates" {
@@ -856,11 +876,12 @@ pub(crate) async fn run_detail(
         Vec::new()
     };
 
+    let has_unfiltered_files = !available_iterations.is_empty();
     available_iterations.extend(current_execution.filter(|execution| *execution > 0));
     available_iterations.sort_unstable();
     available_iterations.dedup();
-    let child_outline = (tab == "children" || (tab == "overview" && run.run_id == run.root_run_id))
-        .then(|| ChildOutline::new(&run.run_id, &run.contained_runs));
+    let child_outline =
+        (tab == "children").then(|| ChildOutline::new(&run.run_id, &run.contained_runs));
 
     render(&RunDetailTemplate {
         headline,
@@ -879,6 +900,7 @@ pub(crate) async fn run_detail(
         overview,
         steps,
         events,
+        has_unfiltered_files,
         gates,
         failures,
         artifacts,
@@ -1211,11 +1233,7 @@ fn build_status_banner(
             s.output_summary
                 .artifact_refs
                 .iter()
-                .find(|a| {
-                    a.name.eq_ignore_ascii_case("stderr.txt")
-                        || a.name.ends_with("_stderr.txt")
-                        || a.name == "stderr"
-                })
+                .find(|a| is_stderr(&a.name))
                 .map(|a| LinkRef {
                     label: a.name.clone(),
                     href: format!("/inspect/runs/{}/artifacts/{}", run.run_id, a.artifact_id),
@@ -1704,6 +1722,10 @@ fn build_overview(run: &RunDetail, metrics: Option<&transist::RunMetricsSummary>
     }
 }
 
+fn is_stderr(name: &str) -> bool {
+    name.eq_ignore_ascii_case("stderr.txt") || name.ends_with("_stderr.txt") || name == "stderr"
+}
+
 fn artifact_to_row(run_id: &str, a: ArtifactMetadata) -> BlobRow {
     BlobRow {
         detail_url: format!("/inspect/runs/{run_id}/artifacts/{}", a.artifact_id),
@@ -1755,10 +1777,14 @@ fn pretty_json(value: &serde_json::Value) -> Result<String, serde_json::Error> {
     serde_json::to_string_pretty(value)
 }
 
-fn short_json(value: &serde_json::Value, max: usize) -> String {
+pub(super) fn short_json(value: &serde_json::Value, max: usize) -> String {
     let s = value.to_string();
     if s.len() > max {
-        format!("{}…", &s[..max.min(s.len())])
+        let mut end = max;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}…", &s[..end])
     } else {
         s
     }
@@ -1860,6 +1886,19 @@ pub(crate) async fn step_detail(
     }
 
     let has_direct_blob_history = !all_artifacts.is_empty() || !all_evidence.is_empty();
+    let stderr_link = (step.output.status == "failed")
+        .then(|| {
+            step.output.execution.and_then(|execution| {
+                all_artifacts
+                    .iter()
+                    .find(|row| row.execution == execution && is_stderr(&row.name))
+            })
+        })
+        .flatten()
+        .map(|row| LinkRef {
+            href: row.detail_url.clone(),
+            label: row.name.clone(),
+        });
     let artifacts = filter_blob_rows_by_iteration(all_artifacts, iteration_scope, latest_execution);
     let evidence = filter_blob_rows_by_iteration(all_evidence, iteration_scope, latest_execution);
 
@@ -2164,6 +2203,7 @@ pub(crate) async fn step_detail(
 
     render(&StepDetailTemplate {
         data: StepDetailTemplateData {
+            stderr_link,
             output: super::step_outputs::present_output(step.output.value.as_ref()),
             output_execution: step.output.execution,
             output_status: step.output.status.clone(),
@@ -2386,15 +2426,34 @@ fn render_blob(
         }
     }
     let kind_label = kind.label();
+    let run_url = format!("/inspect/runs/{}", url_encode(&run_id));
+    let producing_step = producing_step_id
+        .filter(|step_id| !step_id.is_empty())
+        .map(|step_id| {
+            let mut href = format!("{run_url}/steps/{}", url_encode(&step_id));
+            if let Some(execution) = execution.filter(|execution| *execution > 0) {
+                href.push_str(&format!("?execution={execution}&iteration={execution}"));
+            }
+            href.push_str(match kind {
+                BlobKind::Artifact => "#step-artifacts",
+                BlobKind::Evidence => "#step-evidence",
+                BlobKind::WorkflowFile => "#step-files",
+            });
+            LinkRef {
+                label: step_id,
+                href,
+            }
+        });
     render(&BlobDetailTemplate {
         data: BlobDetailTemplateData {
             run_id,
+            run_url,
             kind_label,
             blob_id,
             name,
             size,
             media_type: media_type_str,
-            producing_step_id,
+            producing_step,
             execution,
             field_name,
             path,

@@ -11,6 +11,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 
 mod child_outline;
+mod events;
 mod helpers;
 mod review;
 mod run_detail;
@@ -110,6 +111,8 @@ pub(crate) struct WorkflowOption {
 #[derive(Debug)]
 pub(crate) struct RunsListRow {
     pub run_id: String,
+    pub run_url: String,
+    pub short_id: String,
     pub status: String,
     pub workflow_id: String,
     pub workflow_version: String,
@@ -411,7 +414,8 @@ pub(crate) struct RunDetailTemplate {
     pub tabs: Vec<TabLink>,
     pub overview: Option<OverviewView>,
     pub steps: Vec<StepRow>,
-    pub events: Vec<EventRow>,
+    events: events::EventsView,
+    pub has_unfiltered_files: bool,
     pub gates: Vec<GateRow>,
     pub failures: Vec<FailureRow>,
     pub artifacts: Vec<BlobRow>,
@@ -455,6 +459,7 @@ pub(crate) struct ChildRunOverview {
 
 #[derive(Debug)]
 pub(crate) struct StepDetailTemplateData {
+    pub stderr_link: Option<LinkRef>,
     pub output: step_outputs::OutputView,
     pub output_execution: Option<u32>,
     pub output_status: String,
@@ -558,12 +563,13 @@ pub(crate) enum PreviewMode {
 #[derive(Debug)]
 pub(crate) struct BlobDetailTemplateData {
     pub run_id: String,
+    pub run_url: String,
     pub kind_label: &'static str,
     pub blob_id: String,
     pub name: String,
     pub size: u64,
     pub media_type: String,
-    pub producing_step_id: Option<String>,
+    pub producing_step: Option<LinkRef>,
     pub execution: Option<u32>,
     pub field_name: Option<String>,
     pub path: Option<String>,

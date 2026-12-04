@@ -41,6 +41,7 @@ pub(super) struct ChildRunRow {
     pub(super) current_step: Option<LinkRef>,
     pub(super) artifact_count: usize,
     pub(super) evidence_count: usize,
+    pub(super) iteration: Option<u32>,
 }
 
 impl ChildOutline {
@@ -111,6 +112,12 @@ impl ChildRunRow {
             status: run.status.clone(),
             artifact_count: run.artifact_count,
             evidence_count: run.evidence_count,
+            // Repeated child runs use the runtime's __rNNN suffix. Do not
+            // infer an iteration for other child identifiers.
+            iteration: run
+                .run_id
+                .rsplit_once("__r")
+                .and_then(|(_, suffix)| suffix.parse().ok()),
         }
     }
 }

@@ -196,6 +196,11 @@ iteration filter preserves the output selection. Workflow-file links continue
 to reflect the latest step snapshot. These controls work without JavaScript,
 and inspection GET requests never dispatch work or rewrite run data.
 
+For a failed step, use **View stderr** when that execution has a stderr
+artifact. Artifact previews link back to the producing step and execution.
+On the run's **Events** tab, use **Newer events** and **Older events** to page
+through the current filters without entering event IDs manually.
+
 ## A Read-Only Boundary
 
 It is critical to understand that the companion server **cannot change anything**. It will **not**:

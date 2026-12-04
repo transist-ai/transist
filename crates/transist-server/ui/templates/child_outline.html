@@ -1,7 +1,9 @@
 {% macro run_summary(run) %}
   <a href="{{ run.run_link.href }}">{{ run.run_link.label }}</a>
   <span class="status-badge status-{{ run.status }}">{{ run.status }}</span>
-  <span class="muted">Run <code>{{ run.run_id }}</code> · Artifacts: {{ run.artifact_count }} · Evidence: {{ run.evidence_count }}</span>
+  {% if let Some(iteration) = run.iteration %}<span>· Iteration {{ iteration }}</span>{% endif %}
+  <span class="muted">· Artifacts: {{ run.artifact_count }} · Evidence: {{ run.evidence_count }}</span>
+  <button type="button" class="copy-id" data-copy="{{ run.run_id }}" title="{{ run.run_id }}" aria-label="Copy run ID {{ run.run_id }}">copy ID</button>
   {% match run.current_step %}{% when Some with (step) %}
   <span>· Current step: <a class="mono" href="{{ step.href }}">{{ step.label }}</a></span>
   {% when None %}{% endmatch %}

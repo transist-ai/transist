@@ -5,6 +5,7 @@
 {% if workflows.is_empty() %}
 <div class="empty-state">No workflows discovered in this workspace.</div>
 {% else %}
+<div class="table-scroll" tabindex="0" role="region" aria-label="Workflows">
 <table>
   <thead>
     <tr><th>Workflow</th><th>Title</th><th>Source</th><th>Steps</th><th>Runnable</th><th>Compiled</th></tr>
@@ -22,5 +23,6 @@
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 {% endblock %}

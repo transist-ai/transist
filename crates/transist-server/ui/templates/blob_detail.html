@@ -3,18 +3,19 @@
 {% block breadcrumb %}
 <nav class="breadcrumb" aria-label="Breadcrumb">
   <a href="/inspect/runs">Runs</a><span class="sep">›</span>
-  <a class="mono" href="/inspect/runs/{{ data.run_id }}">{{ data.run_id }}</a><span class="sep">›</span>
-  <span>{{ data.kind_label }}</span>
+  <a href="{{ data.run_url }}">Run</a><span class="sep">›</span>
+  {% if let Some(step) = data.producing_step %}<a href="{{ step.href }}">Step: <code>{{ step.label }}</code></a><span class="sep">›</span>{% endif %}
+  <span aria-current="page">{{ data.name }}</span>
 </nav>
 {% endblock %}
 {% block content %}
 <h1>{{ data.kind_label }} <span class="mono">{{ data.name }}</span></h1>
 <dl class="kv-grid">
-  <dt>Run</dt><dd><a class="mono" href="/inspect/runs/{{ data.run_id }}">{{ data.run_id }}</a></dd>
+  <dt>Run</dt><dd><a class="mono" href="{{ data.run_url }}">{{ data.run_id }}</a><button type="button" class="copy-id" data-copy="{{ data.run_id }}" aria-label="Copy run ID">copy</button></dd>
   <dt>ID</dt><dd class="mono">{{ data.blob_id }}<button type="button" class="copy-id" data-copy="{{ data.blob_id }}">copy</button></dd>
   <dt>Size</dt><dd>{{ data.size }} bytes</dd>
   <dt>Type</dt><dd>{{ data.media_type }}</dd>
-  {% match data.producing_step_id %}{% when Some with (s) %}<dt>Step</dt><dd class="mono">{{ s }}</dd>{% when None %}{% endmatch %}
+  {% if let Some(step) = data.producing_step %}<dt>Step</dt><dd><a class="mono" href="{{ step.href }}">{{ step.label }}</a></dd>{% endif %}
   {% match data.execution %}{% when Some with (e) %}<dt>Execution</dt><dd>{{ e }}</dd>{% when None %}{% endmatch %}
   {% match data.field_name %}{% when Some with (f) %}<dt>Field</dt><dd>{{ f }}</dd>{% when None %}{% endmatch %}
   {% match data.path %}{% when Some with (p) %}<dt>Path</dt><dd class="mono">{{ p }}</dd>{% when None %}{% endmatch %}

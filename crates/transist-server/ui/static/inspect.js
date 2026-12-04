@@ -2,6 +2,19 @@
 (function () {
   "use strict";
 
+  var workflowFilter = document.querySelector(".filter-workflows-dropdown");
+  if (workflowFilter) {
+    document.addEventListener("click", function (event) {
+      if (!workflowFilter.contains(event.target)) workflowFilter.open = false;
+    });
+    workflowFilter.addEventListener("keydown", function (event) {
+      if (event.key !== "Escape" || !workflowFilter.open) return;
+      event.preventDefault();
+      workflowFilter.open = false;
+      workflowFilter.querySelector("summary").focus();
+    });
+  }
+
   // Copy-to-clipboard for any element with [data-copy].
   document.addEventListener("click", function (event) {
     var trigger = event.target.closest("[data-copy]");

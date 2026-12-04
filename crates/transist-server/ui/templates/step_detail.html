@@ -12,6 +12,11 @@
   <span class="status-badge status-{{ data.status }}">{{ data.status }}</span>
   Step <span class="mono">{{ data.step_id }}</span>
 </h1>
+<nav class="section-links" aria-label="Step sections">
+  <a href="#step-outputs-heading">Outputs</a>
+  {% if data.child_run_id.is_none() || !data.artifacts.is_empty() %}<a href="#step-artifacts">Artifacts</a>{% endif %}
+  {% if data.child_run_id.is_none() || !data.evidence.is_empty() %}<a href="#step-evidence">Evidence</a>{% endif %}
+</nav>
 {% if !data.preflight_blockers.is_empty() %}
 <aside class="status-banner status-banner-failed" role="status">
   <div class="status-banner-headline">
@@ -40,7 +45,7 @@
   {% when None %}{% endmatch %}
   {% for f in data.summary_fields %}
   <dt>{{ f.label }}</dt>
-  <dd{% if f.mono %} class="mono"{% endif %}>{{ f.value }}</dd>
+  <dd{% if f.mono %} class="mono"{% endif %}>{{ f.value }}{% if f.label == "Error" && data.output_execution == data.execution %}{% if let Some(stderr) = data.stderr_link %} · <a href="{{ stderr.href }}">View stderr</a>{% endif %}{% endif %}</dd>
   {% endfor %}
 </dl>
 
@@ -129,6 +134,7 @@
 <p>Selected output execution: {% match data.output_execution %}{% when Some with (e) %}{{ e }}{% when None %}none{% endmatch %}
   · Status: <span class="status-badge status-{{ data.output_status }}">{{ data.output_status }}</span>
   · Source: <code>{{ data.output_source }}</code></p>
+{% if data.output_execution != data.execution %}{% if let Some(stderr) = data.stderr_link %}<p><a href="{{ stderr.href }}">View stderr for this execution</a></p>{% endif %}{% endif %}
 {% if !data.output_result_present %}
 <p class="empty-state">No persisted result for this execution.</p>
 {% else %}
@@ -179,62 +185,65 @@
 {% endif %}
 
 {% if data.child_run_id.is_none() || !data.workflow_files.is_empty() %}
-<h2>Workflow files</h2>
+<h2 id="step-files">Workflow files</h2>
 {% if data.workflow_files.is_empty() %}<div class="empty-state">None.</div>{% else %}
+<div class="table-scroll" tabindex="0" role="region" aria-label="Workflow files">
 <table>
-  <thead><tr><th>Field</th><th>Name</th><th>Path</th><th>Size</th><th></th></tr></thead>
+  <thead><tr><th>Field</th><th>Name</th><th>Path</th><th>Size</th></tr></thead>
   <tbody>
   {% for w in data.workflow_files %}
     <tr>
       <td>{{ w.field_name }}</td>
-      <td class="mono">{{ w.name }}</td>
+      <td class="mono">{% if let Some(url) = w.detail_url %}<a href="{{ url }}">{{ w.name }}</a>{% else %}{{ w.name }} <span class="muted">(unavailable)</span>{% endif %}</td>
       <td class="mono">{{ w.path }}</td>
       <td>{{ w.size }}</td>
-      <td>{% match w.detail_url %}{% when Some with (url) %}<a href="{{ url }}">view</a>{% when None %}unavailable{% endmatch %}</td>
     </tr>
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 {% endif %}
 
 {% if data.child_run_id.is_none() || !data.artifacts.is_empty() %}
-<h2>Artifacts</h2>
+<h2 id="step-artifacts">Artifacts</h2>
 {% if data.artifacts.is_empty() %}<div class="empty-state">None.</div>{% else %}
+<div class="table-scroll" tabindex="0" role="region" aria-label="Step artifacts">
 <table>
-  <thead><tr><th>Name</th><th>Size</th><th>Type</th><th>Exec</th><th></th></tr></thead>
+  <thead><tr><th>Name</th><th>Size</th><th>Type</th><th>Exec</th></tr></thead>
   <tbody>
   {% for a in data.artifacts %}
     <tr>
-      <td class="mono">{{ a.name }}</td>
+      <td><a class="mono" href="{{ a.detail_url }}">{{ a.name }}</a></td>
       <td>{{ a.size }}</td>
       <td>{{ a.media_type }}</td>
       <td>{{ a.execution }}</td>
-      <td><a href="{{ a.detail_url }}">view</a></td>
     </tr>
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 {% endif %}
 
 {% if data.child_run_id.is_none() || !data.evidence.is_empty() %}
-<h2>Evidence</h2>
+<h2 id="step-evidence">Evidence</h2>
 {% if data.evidence.is_empty() %}<div class="empty-state">None.</div>{% else %}
+<div class="table-scroll" tabindex="0" role="region" aria-label="Step evidence">
 <table>
-  <thead><tr><th>Name</th><th>Size</th><th>Type</th><th>Exec</th><th></th></tr></thead>
+  <thead><tr><th>Name</th><th>Size</th><th>Type</th><th>Exec</th></tr></thead>
   <tbody>
   {% for a in data.evidence %}
     <tr>
-      <td class="mono">{{ a.name }}</td>
+      <td><a class="mono" href="{{ a.detail_url }}">{{ a.name }}</a></td>
       <td>{{ a.size }}</td>
       <td>{{ a.media_type }}</td>
       <td>{{ a.execution }}</td>
-      <td><a href="{{ a.detail_url }}">view</a></td>
     </tr>
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 {% endif %}
 

@@ -59,11 +59,30 @@
 <div class="headline-strip">
   <h1>
     <span class="status-badge status-{{ headline.status }}">{{ headline.status }}</span>
-    Run <span class="mono">{{ headline.run_id }}</span>
-    <button type="button" class="copy-id" data-copy="{{ headline.run_id }}" aria-label="copy id">copy</button>
+    Run <a class="mono" href="{{ headline.workflow_link.href }}">{{ headline.workflow_link.label }}</a>
   </h1>
+</div>
+
+{% match review_panel %}{% when Some with (review) %}
+{% let show_review_step = true %}
+{% include "review_panel.html" %}
+{% when None %}{% endmatch %}
+
+<nav id="run-tabs" class="tabs" aria-label="Run tabs">
+  {% for t in tabs %}
+  <a href="{{ t.href }}#run-tabs"{% if t.active %} class="active" aria-current="page"{% endif %}>{{ t.label }}</a>
+  {% endfor %}
+</nav>
+
+{% if headline.auto_refresh_eligible %}
+<p><label><input type="checkbox" id="auto-refresh-toggle"> Auto-refresh every 5s</label></p>
+{% endif %}
+
+{% if tab == "overview" %}
+<details class="headline-strip">
+  <summary>Run details</summary>
   <dl>
-    <div><dt>Workflow</dt><dd><a class="mono" href="{{ headline.workflow_link.href }}">{{ headline.workflow_link.label }}</a></dd></div>
+    <div><dt>Run ID</dt><dd><code>{{ headline.run_id }}</code> <button type="button" class="copy-id" data-copy="{{ headline.run_id }}" aria-label="Copy run ID">copy</button></dd></div>
     <div><dt>Created</dt><dd class="mono">{{ headline.created_at }}</dd></div>
     <div><dt>Updated</dt><dd class="mono">{{ headline.updated_at }}</dd></div>
     {% match headline.started_at %}{% when Some with (s) %}<div><dt>Started</dt><dd class="mono">{{ s }}</dd></div>{% when None %}{% endmatch %}
@@ -73,16 +92,11 @@
     {% match headline.parent_link %}{% when Some with (p) %}<div><dt>Parent</dt><dd><a class="mono" href="{{ p.href }}">{{ p.label }}</a></dd></div>{% when None %}{% endmatch %}
     <div><dt>Children</dt><dd>{{ headline.children_count }}</dd></div>
   </dl>
-  {% if headline.auto_refresh_eligible %}
-  <p style="margin-top:8px;font-size:12px;">
-    <label><input type="checkbox" id="auto-refresh-toggle"> auto-refresh every 5s</label>
-  </p>
-  {% endif %}
-</div>
+</details>
 
 <h2>Operator summary</h2>
 <dl class="kv-grid">
-  <dt>Action required</dt><dd>{% if operator_summary.action_required %}yes{% else %}no{% endif %}</dd>
+  <dt>Decision pending</dt><dd>{% if operator_summary.action_required %}yes{% else %}no{% endif %}</dd>
   <dt>Run status</dt><dd><span class="status-badge status-{{ headline.status }}">{{ headline.status }}</span></dd>
   <dt>Current step</dt><dd class="mono">{{ operator_summary.current_step_id.as_deref().unwrap_or("—") }}</dd>
   <dt>Blocked gates</dt><dd>{{ operator_summary.blocked_gate_count }}</dd>
@@ -96,17 +110,10 @@
   </dd>
   {% endif %}
 </dl>
-
-{% match review_panel %}{% when Some with (review) %}
-{% let show_review_step = true %}
-{% include "review_panel.html" %}
-{% when None %}{% endmatch %}
-
-<nav id="run-tabs" class="tabs" aria-label="Run tabs">
-  {% for t in tabs %}
-  <a href="{{ t.href }}#run-tabs"{% if t.active %} class="active" aria-current="page"{% endif %}>{{ t.label }}</a>
-  {% endfor %}
-</nav>
+{% if headline.children_count > 0 %}
+<p><a href="?tab=children#run-tabs">View child runs ({{ headline.children_count }})</a></p>
+{% endif %}
+{% endif %}
 
 {% match child_outline %}{% when Some with (outline) %}
 {% include "child_outline.html" %}
@@ -147,6 +154,7 @@
 {% if o.trust.plugins.is_empty() %}
 <p class="muted">No plugin trust metadata recorded.</p>
 {% else %}
+<div class="table-scroll" tabindex="0" role="region" aria-label="Plugin trust">
 <table>
   <thead><tr><th>Plugin</th><th>Version</th><th>Digest</th><th>Signature</th><th>Signer</th></tr></thead>
   <tbody>
@@ -161,6 +169,7 @@
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 {% else %}
 <p class="muted">Trusted execution was not enabled for this run.</p>
@@ -170,6 +179,7 @@
 {% if o.locality.steps.is_empty() %}
 <p class="muted">No provider/model locality rows were recorded for this run.</p>
 {% else %}
+<div class="table-scroll" tabindex="0" role="region" aria-label="Data locality">
 <table>
   <thead><tr><th>Step</th><th>Provider</th><th>Model</th><th>Provider kind</th></tr></thead>
   <tbody>
@@ -183,19 +193,21 @@
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 
 <h3>External Transfers</h3>
 {% if o.locality.external_transfers.is_empty() %}
 <p class="muted"><code>external_transfers: []</code></p>
 {% else %}
+<div class="table-scroll" tabindex="0" role="region" aria-label="External transfers">
 <table>
   <thead><tr><th>Step</th><th>Time</th><th>Destination</th><th>Provider</th><th>Kind</th><th>Policy mode</th></tr></thead>
   <tbody>
   {% for t in o.locality.external_transfers %}
     <tr>
       <td class="mono">{{ t.step_id }}</td>
-      <td class="mono">{{ t.timestamp }}</td>
+      <td class="mono cell-nowrap">{{ t.timestamp }}</td>
       <td>{{ t.destination }}</td>
       <td>{{ t.provider }}</td>
       <td>{{ t.provider_kind }}</td>
@@ -204,6 +216,7 @@
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 
 <h2>Evidence Export</h2>
@@ -226,16 +239,17 @@
 {% if steps.is_empty() %}
 <div class="empty-state">No steps recorded yet.</div>
 {% else %}
+<div class="table-scroll" tabindex="0" role="region" aria-label="Run steps">
 <table>
   <thead><tr><th>Step</th><th>Kind</th><th>Status</th><th>Started</th><th>Finished</th><th>Art</th><th>Ev</th><th>Subflow</th></tr></thead>
   <tbody>
   {% for s in steps %}
     <tr>
       <td><a class="mono" href="/inspect/runs/{{ headline.run_id }}/steps/{{ s.step_id }}">{{ s.step_id }}</a></td>
-      <td>{{ s.step_kind }}</td>
+      <td class="cell-nowrap">{{ s.step_kind }}</td>
       <td><span class="status-badge status-{{ s.status }}">{{ s.status }}</span></td>
-      <td class="mono">{{ s.started_at.as_deref().unwrap_or("—") }}</td>
-      <td class="mono">{{ s.finished_at.as_deref().unwrap_or("—") }}</td>
+      <td class="mono cell-nowrap">{{ s.started_at.as_deref().unwrap_or("—") }}</td>
+      <td class="mono cell-nowrap">{{ s.finished_at.as_deref().unwrap_or("—") }}</td>
       <td>{{ s.artifact_count }}</td>
       <td>{{ s.evidence_count }}</td>
       <td>{% match s.child_run_id %}{% when Some with (c) %}<a class="mono" href="/inspect/runs/{{ c }}">{{ c }}</a>{% when None %}—{% endmatch %}</td>
@@ -258,34 +272,37 @@
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 
 {% else if tab == "events" %}
-<form class="filters" method="get" action="/inspect/runs/{{ headline.run_id }}">
+<form class="filters" method="get" action="#run-tabs">
   <input type="hidden" name="tab" value="events">
   <label>Order
     <select name="order" id="filter-order">
-      <option value="desc">desc</option>
-      <option value="asc">asc</option>
+      <option value="desc"{% if !events.ascending %} selected{% endif %}>Newest first</option>
+      <option value="asc"{% if events.ascending %} selected{% endif %}>Oldest first</option>
     </select>
   </label>
   <label>Limit
-    <input type="number" name="limit" id="filter-events-limit" min="1" max="500">
+    <input type="number" name="limit" id="filter-events-limit" min="1" max="500" value="{{ events.limit }}">
   </label>
-  <label>Before (event id)<input type="text" name="before" id="filter-before"></label>
-  <label>After (event id)<input type="text" name="after" id="filter-after"></label>
+  <label>Before (event ID)<input type="text" inputmode="numeric" name="before" id="filter-before" value="{{ events.before }}"></label>
+  <label>After (event ID)<input type="text" inputmode="numeric" name="after" id="filter-after" value="{{ events.after }}"></label>
   <button type="submit">Apply</button>
 </form>
-{% if events.is_empty() %}
-<div class="empty-state">No events recorded yet.</div>
+{% if events.rows.is_empty() %}
+<div class="empty-state">No events on this page. <a href="{{ events.first_url }}">First page</a> · <a href="?tab=events#run-tabs">Clear filters</a></div>
 {% else %}
+{% include "event_pagination.html" %}
+<div class="table-scroll" tabindex="0" role="region" aria-label="Run events">
 <table>
   <thead><tr><th>ID</th><th>Time</th><th>Type</th><th>Step</th><th>Summary</th></tr></thead>
   <tbody>
-  {% for e in events %}
+  {% for e in events.rows %}
     <tr>
       <td class="mono">{{ e.event_id }}</td>
-      <td class="mono">{{ e.timestamp }}</td>
+      <td class="mono cell-nowrap">{{ e.timestamp }}</td>
       <td>{{ e.event_type }}</td>
       <td class="mono">{{ e.step_id.as_deref().unwrap_or("—") }}</td>
       <td class="mono">{{ e.summary_short }}</td>
@@ -293,28 +310,31 @@
   {% endfor %}
   </tbody>
 </table>
+</div>
+{% include "event_pagination.html" %}
 {% endif %}
 
 {% else if tab == "gates" %}
 {% if gates.is_empty() %}
 <div class="empty-state">No gates recorded in this run or its nested runs.</div>
 {% else %}
+<div class="table-scroll" tabindex="0" role="region" aria-label="Run gates">
 <table>
   <thead><tr><th>Run</th><th>Gate</th><th>Status</th><th>Step</th><th>Created</th><th>Expected from user</th><th>Decision options</th><th>Decision</th><th>Actor</th><th>Reason</th><th>At</th></tr></thead>
   <tbody>
   {% for g in gates %}
     <tr>
-      <td><a href="{{ g.owner.href }}">{{ g.owner.label }}</a></td>
-      <td class="mono">{% if let Some(url) = g.review_url %}<a href="{{ url }}">{{ g.gate_id }}</a>{% else %}{{ g.gate_id }}{% endif %}</td>
+      <td class="cell-readable"><a href="{{ g.owner.href }}">{{ g.owner.label }}</a></td>
+      <td class="mono cell-readable">{% if let Some(url) = g.review_url %}<a href="{{ url }}">{{ g.gate_id }}</a>{% else %}{{ g.gate_id }}{% endif %}</td>
       <td><span class="status-badge status-{{ g.status }}">{{ g.status }}</span></td>
-      <td class="mono">{{ g.step_id }}</td>
-      <td class="mono">{{ g.created_at.as_deref().unwrap_or("—") }}</td>
+      <td class="mono cell-readable">{{ g.step_id }}</td>
+      <td class="mono cell-nowrap">{{ g.created_at.as_deref().unwrap_or("—") }}</td>
       <td>{{ g.guidance.expected_response.as_deref().or(g.guidance.prompt.as_deref()).or(g.guidance.summary.as_deref()).unwrap_or("—") }}</td>
       <td>{% if g.guidance.options.is_empty() %}—{% else %}{% for option in g.guidance.options %}<code>{{ option }}</code>{% if !loop.last %}, {% endif %}{% endfor %}{% endif %}</td>
-      <td>{{ g.decision_state.as_deref().unwrap_or("—") }}</td>
-      <td class="mono">{{ g.decision_actor.as_deref().unwrap_or("—") }}</td>
+      <td class="cell-nowrap">{{ g.decision_state.as_deref().unwrap_or("—") }}</td>
+      <td class="mono cell-readable">{{ g.decision_actor.as_deref().unwrap_or("—") }}</td>
       <td>{{ g.decision_reason.as_deref().unwrap_or("—") }}</td>
-      <td class="mono">{{ g.decision_at.as_deref().unwrap_or("—") }}</td>
+      <td class="mono cell-nowrap">{{ g.decision_at.as_deref().unwrap_or("—") }}</td>
     </tr>
     {% if !g.decision_history.is_empty() %}
     <tr><td colspan="11"><details open><summary>Decision history ({{ g.decision_history.len() }})</summary>
@@ -346,12 +366,14 @@
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 
 {% else if tab == "failures" %}
 {% if failures.is_empty() %}
 <div class="empty-state">No classified failures recorded on this run.</div>
 {% else %}
+<div class="table-scroll" tabindex="0" role="region" aria-label="Run failures">
 <table>
   <thead><tr><th>Failure</th><th>Step</th><th>Exec</th><th>Class</th><th>Error</th><th>Adapter</th><th>Tool</th><th>Retryable</th><th>Safe</th><th>Manual</th><th>Mutation</th><th>Message</th><th>Last seen</th></tr></thead>
   <tbody>
@@ -368,12 +390,13 @@
       <td>{% if f.safe_to_retry %}yes{% else %}no{% endif %}</td>
       <td>{% if f.requires_manual_attention %}yes{% else %}no{% endif %}</td>
       <td>{% if f.state_mutation_detected %}yes{% else %}no{% endif %}</td>
-      <td>{{ f.message_redacted }}</td>
-      <td class="mono">{{ f.last_seen_at }}</td>
+      <td class="cell-readable">{{ f.message_redacted }}</td>
+      <td class="mono cell-nowrap">{{ f.last_seen_at }}</td>
     </tr>
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 
 {% else if tab == "artifacts" %}
@@ -389,22 +412,23 @@
   </select>
   <button type="submit">Apply</button>
 </form>
-{% if artifacts.is_empty() %}<div class="empty-state">No artifacts.</div>{% else %}
+{% if artifacts.is_empty() %}{% let output_name = "artifacts" %}{% include "run_output_empty.html" %}{% else %}
+<div class="table-scroll" tabindex="0" role="region" aria-label="Run artifacts">
 <table>
-  <thead><tr><th>Name</th><th>Size</th><th>Type</th><th>Step</th><th>Exec</th><th></th></tr></thead>
+  <thead><tr><th>Name</th><th>Size</th><th>Type</th><th>Step</th><th>Exec</th></tr></thead>
   <tbody>
   {% for a in artifacts %}
     <tr>
-      <td class="mono">{{ a.name }}</td>
+      <td><a class="mono" href="{{ a.detail_url }}">{{ a.name }}</a></td>
       <td>{{ a.size }}</td>
       <td>{{ a.media_type }}</td>
       <td class="mono">{{ a.producing_step_id }}</td>
       <td>{{ a.execution }}</td>
-      <td><a href="{{ a.detail_url }}">view</a></td>
     </tr>
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 
 {% else if tab == "evidence" %}
@@ -420,22 +444,23 @@
   </select>
   <button type="submit">Apply</button>
 </form>
-{% if evidence.is_empty() %}<div class="empty-state">No evidence.</div>{% else %}
+{% if evidence.is_empty() %}{% let output_name = "evidence files" %}{% include "run_output_empty.html" %}{% else %}
+<div class="table-scroll" tabindex="0" role="region" aria-label="Run evidence">
 <table>
-  <thead><tr><th>Name</th><th>Size</th><th>Type</th><th>Step</th><th>Exec</th><th></th></tr></thead>
+  <thead><tr><th>Name</th><th>Size</th><th>Type</th><th>Step</th><th>Exec</th></tr></thead>
   <tbody>
   {% for a in evidence %}
     <tr>
-      <td class="mono">{{ a.name }}</td>
+      <td><a class="mono" href="{{ a.detail_url }}">{{ a.name }}</a></td>
       <td>{{ a.size }}</td>
       <td>{{ a.media_type }}</td>
       <td class="mono">{{ a.producing_step_id }}</td>
       <td>{{ a.execution }}</td>
-      <td><a href="{{ a.detail_url }}">view</a></td>
     </tr>
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 
 {% else if tab == "workflow-files" %}
@@ -451,23 +476,24 @@
   </select>
   <button type="submit">Apply</button>
 </form>
-{% if workflow_files.is_empty() %}<div class="empty-state">No workflow files.</div>{% else %}
+{% if workflow_files.is_empty() %}{% let output_name = "workflow files" %}{% include "run_output_empty.html" %}{% else %}
+<div class="table-scroll" tabindex="0" role="region" aria-label="Workflow files">
 <table>
-  <thead><tr><th>Field</th><th>Name</th><th>Path</th><th>Size</th><th>Step</th><th>Exec</th><th></th></tr></thead>
+  <thead><tr><th>Field</th><th>Name</th><th>Path</th><th>Size</th><th>Step</th><th>Exec</th></tr></thead>
   <tbody>
   {% for w in workflow_files %}
     <tr>
       <td>{{ w.field_name }}</td>
-      <td class="mono">{{ w.name }}</td>
+      <td class="mono">{% if let Some(url) = w.detail_url %}<a href="{{ url }}">{{ w.name }}</a>{% else %}{{ w.name }} <span class="muted">(unavailable)</span>{% endif %}</td>
       <td class="mono">{{ w.path }}</td>
       <td>{{ w.size }}</td>
       <td class="mono">{{ w.producing_step_id }}</td>
       <td>{{ w.execution }}</td>
-      <td>{% match w.detail_url %}{% when Some with (url) %}<a href="{{ url }}">view</a>{% when None %}unavailable{% endmatch %}</td>
     </tr>
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 
 {% else if tab != "children" %}
