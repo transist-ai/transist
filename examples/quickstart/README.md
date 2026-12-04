@@ -30,8 +30,8 @@ inside every release archive. Its contents are used by two documented paths:
 - `trust/quickstart-demo.pub` — a `transist.trust_root.v1` public key required
   for the governed trusted path only. It is the only trust material shipped in
   the archive. The matching private key is never committed or shipped; the
-  current demo-only signing key was generated in an isolated temporary admin
-  directory and destroyed after signing.
+  demo-only private key was discarded after signing; only the public key and
+  detached signatures are distributed.
 
 The bundled `plugins/shell.sig` (next to `plugins/shell/`) is the matching
 detached signature over the shipped `shell` plugin payload: `plugin.yaml` plus

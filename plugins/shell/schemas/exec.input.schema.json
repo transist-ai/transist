@@ -9,20 +9,8 @@
       "items": { "type": ["string", "number", "boolean"] }
     },
     "gate_decision": {
-      "type": "object",
-      "required": ["schema", "run_id", "gate_id", "step_id", "decision", "decided_at_ms"],
-      "properties": {
-        "schema": { "const": "transist.gate_decision.v1" },
-        "run_id": { "type": "string", "minLength": 1 },
-        "gate_id": { "type": "string", "minLength": 1 },
-        "step_id": { "type": "string", "minLength": 1 },
-        "decision": { "enum": ["approved", "rejected", "request_changes"] },
-        "actor": { "type": "string" },
-        "actor_source": { "type": "string" },
-        "reason": { "type": "string" },
-        "decided_at_ms": { "type": "integer", "minimum": 0 }
-      },
-      "additionalProperties": false
+      "$ref": "gate-decision.schema.json",
+      "required": ["decided_at_ms"]
     },
     "repo_path": {
       "type": "string",

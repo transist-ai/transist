@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Fix bundled Shell `exec` rejecting document-review decisions when a reviewer
+  requests changes. The complete decision is forwarded to the drafting command.
+- Rotate the quickstart demo trust root; import the new public root in demo homes
+  before installing the refreshed Shell and quickstart signatures.
+
 ## [0.1.5] — Concurrent Initialization Fix
 
 - Update `curve25519-dalek` to 5.1.0 for RUSTSEC-2026-0620.
