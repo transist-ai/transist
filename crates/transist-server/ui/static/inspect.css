@@ -72,6 +72,7 @@ main {
   max-width: 1200px;
   margin: 0 auto;
   padding: 24px;
+  overflow-wrap: anywhere;
 }
 footer.site-footer {
   border-top: 1px solid var(--border);
@@ -93,6 +94,11 @@ nav.breadcrumb .mono { word-break: break-all; }
 h1 { font-size: 22px; margin: 0 0 12px; }
 h2 { font-size: 16px; margin: 24px 0 8px; border-bottom: 1px solid var(--border); padding-bottom: 4px; }
 h3 { font-size: 14px; margin: 16px 0 6px; }
+/* Scroll the container rather than changing the table's display or shrinking its headers. */
+.table-scroll { overflow-x: auto; }
+.table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.section-links { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.workflow-steps td.cell-readable { min-width: 10rem; }
 table {
   border-collapse: collapse;
   width: 100%;
@@ -103,11 +109,10 @@ th, td {
   padding: 6px 10px;
   border-bottom: 1px solid var(--border);
   vertical-align: top;
-  overflow-wrap: anywhere;
-  word-break: break-word;
 }
-td.mono, td .mono { word-break: break-all; }
-th { background: var(--bg-alt); font-weight: 600; }
+th { background: var(--bg-alt); font-weight: 600; overflow-wrap: normal; }
+td.cell-nowrap { white-space: nowrap; }
+td.cell-readable { min-width: 8rem; }
 tbody tr:hover { background: var(--bg-alt); }
 code, pre, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace; font-size: 12px; }
 pre {
@@ -362,7 +367,9 @@ form.filters .filter-actions { display: flex; gap: 8px; align-items: center; }
   display: flex;
   gap: 8px;
   justify-content: flex-end;
-  margin-top: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 12px 0;
   font-size: 13px;
 }
 .pagination a, .pagination .disabled {
@@ -382,11 +389,13 @@ ul.tree li.root { padding-left: 0; }
 .preview-iframe { width: 100%; height: 480px; border: 1px solid var(--border); }
 @media (max-width: 700px) {
   main { padding: 12px; }
-  table { display: block; overflow-x: auto; }
   header.site-header { flex-direction: column; align-items: flex-start; gap: 6px; padding: 12px; }
 }
 @media print {
   header.site-header, footer.site-footer, form.filters, .pagination, .copy-id { display: none; }
+  .table-scroll { overflow: visible; }
+  th, td.cell-nowrap { white-space: normal; overflow-wrap: anywhere; }
+  td.cell-readable, .workflow-steps td.cell-readable { min-width: 0; }
   body { background: #fff; color: #000; }
   pre { background: #f5f5f5; }
 }

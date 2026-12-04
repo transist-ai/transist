@@ -1,0 +1,5 @@
+<nav class="pagination" aria-label="Event pages">
+  <span>{{ events.range }}</span>
+  {% if let Some(url) = events.newer_url %}<a href="{{ url }}" rel="nofollow">Newer events</a>{% else %}<span class="disabled">Newer events</span>{% endif %}
+  {% if let Some(url) = events.older_url %}<a href="{{ url }}" rel="nofollow">Older events</a>{% else %}<span class="disabled">Older events</span>{% endif %}
+</nav>

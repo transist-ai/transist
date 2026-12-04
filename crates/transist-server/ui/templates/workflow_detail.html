@@ -34,6 +34,7 @@
 
 {% if tab == "plugins" %}
 {% if plugins.is_empty() %}<div class="empty-state">No plugins used by this workflow.</div>{% else %}
+<div class="table-scroll" tabindex="0" role="region" aria-label="Workflow plugins">
 <table>
   <thead><tr><th>Plugin</th><th>Adapter</th><th>Actions</th><th>Steps</th></tr></thead>
   <tbody>
@@ -47,10 +48,12 @@
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 
 {% else if tab == "inputs" %}
 {% if inputs.is_empty() %}<div class="empty-state">No declared inputs.</div>{% else %}
+<div class="table-scroll" tabindex="0" role="region" aria-label="Workflow inputs">
 <table>
   <thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Default</th><th>Description</th></tr></thead>
   <tbody>
@@ -65,22 +68,24 @@
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 
 {% else %}
 {% if step_groups.is_empty() %}<div class="empty-state">No steps.</div>{% else %}
-<table>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Workflow steps">
+<table class="workflow-steps">
   <thead><tr><th>Step</th><th>Kind</th><th>Adapter</th><th>Plugin</th><th>Action</th><th>Inputs</th><th>Edges</th><th>Children</th></tr></thead>
   <tbody>
   {% for group in step_groups %}
   <tr>
-    <td class="mono">{{ group.root.step_id }}</td>
-    <td>{{ group.root.kind }}</td>
-    <td>{{ group.root.adapter.as_deref().unwrap_or("—") }}</td>
+    <td class="mono cell-readable">{{ group.root.step_id }}</td>
+    <td class="cell-nowrap">{{ group.root.kind }}</td>
+    <td class="cell-nowrap">{{ group.root.adapter.as_deref().unwrap_or("—") }}</td>
     <td>{{ group.root.plugin.as_deref().unwrap_or("—") }}</td>
     <td>{{ group.root.action.as_deref().unwrap_or("—") }}</td>
-    <td class="mono">{% if group.root.workflow_input_refs.is_empty() %}—{% else %}{{ group.root.workflow_input_refs.join(", ") }}{% endif %}</td>
-    <td class="mono">{% if group.root.edges.is_empty() %}—{% else %}{{ group.root.edges.join(", ") }}{% endif %}</td>
+    <td class="mono{% if !group.root.workflow_input_refs.is_empty() %} cell-readable{% endif %}">{% if group.root.workflow_input_refs.is_empty() %}—{% else %}{{ group.root.workflow_input_refs.join(", ") }}{% endif %}</td>
+    <td class="mono{% if !group.root.edges.is_empty() %} cell-readable{% endif %}">{% if group.root.edges.is_empty() %}—{% else %}{{ group.root.edges.join(", ") }}{% endif %}</td>
     <td>{% if group.descendants.is_empty() %}—{% else %}{{ group.root.child_step_ids.len() }} direct / {{ group.descendants.len() }} total{% endif %}</td>
   </tr>
   {% if !group.descendants.is_empty() %}
@@ -93,13 +98,13 @@
           <tbody>
           {% for step in group.descendants %}
           <tr>
-            <td><span class="mono workflow-step-indent" style="padding-left: {{ step.depth }}em;">{{ step.step_id }}</span></td>
-            <td>{{ step.kind }}</td>
-            <td>{{ step.adapter.as_deref().unwrap_or("—") }}</td>
+            <td class="cell-readable"><span class="mono workflow-step-indent" style="padding-left: {{ step.depth }}em;">{{ step.step_id }}</span></td>
+            <td class="cell-nowrap">{{ step.kind }}</td>
+            <td class="cell-nowrap">{{ step.adapter.as_deref().unwrap_or("—") }}</td>
             <td>{{ step.plugin.as_deref().unwrap_or("—") }}</td>
             <td>{{ step.action.as_deref().unwrap_or("—") }}</td>
-            <td class="mono">{% if step.workflow_input_refs.is_empty() %}—{% else %}{{ step.workflow_input_refs.join(", ") }}{% endif %}</td>
-            <td class="mono">{% if step.edges.is_empty() %}—{% else %}{{ step.edges.join(", ") }}{% endif %}</td>
+            <td class="mono{% if !step.workflow_input_refs.is_empty() %} cell-readable{% endif %}">{% if step.workflow_input_refs.is_empty() %}—{% else %}{{ step.workflow_input_refs.join(", ") }}{% endif %}</td>
+            <td class="mono{% if !step.edges.is_empty() %} cell-readable{% endif %}">{% if step.edges.is_empty() %}—{% else %}{{ step.edges.join(", ") }}{% endif %}</td>
             <td>{% if step.child_step_ids.is_empty() %}—{% else %}{{ step.child_step_ids.len() }}{% endif %}</td>
           </tr>
           {% endfor %}
@@ -112,6 +117,7 @@
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 {% endif %}
 {% endblock %}

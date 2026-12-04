@@ -40,16 +40,22 @@
 
 {% if runs.is_empty() %}
 <div class="empty-state">
-  <p>No runs match the current filters.</p>
-  <p class="mono">Hint: start one with <code>transist run …</code>.</p>
+  {% if !filters.status.is_empty() || !filters.workflows.is_empty() || !filters.created_after.is_empty() || !filters.created_before.is_empty() %}
+  <p>No runs match the current filters. <a href="/inspect/runs">Clear filters</a>.</p>
+  {% else if pagination.total > 0 %}
+  <p>No runs on this page. <a href="/inspect/runs">First page</a>.</p>
+  {% else %}
+  <p>No runs yet. Start one with <code>transist run …</code>.</p>
+  {% endif %}
 </div>
 {% else %}
+<div class="table-scroll" tabindex="0" role="region" aria-label="Runs">
 <table>
   <thead>
     <tr>
       <th scope="col" class="col-status">Status</th>
-      <th scope="col">Run ID</th>
       <th scope="col">Workflow</th>
+      <th scope="col">Run ID</th>
       <th scope="col">Updated</th>
       <th scope="col">Tokens</th>
       <th scope="col">Duration</th>
@@ -58,16 +64,17 @@
   <tbody>
     {% for run in runs %}
     <tr>
-      <td class="col-status"><span class="status-dot status-{{ run.status }}" title="{{ run.status }}" aria-label="{{ run.status }}"></span></td>
-      <td><a class="mono" href="/inspect/runs/{{ run.run_id }}" title="{{ run.run_id }}">{{ run.run_id }}</a></td>
-      <td class="mono">{{ run.workflow_id }}@{{ run.workflow_version }}</td>
-      <td class="mono">{{ run.updated_at }}</td>
-      <td>{{ run.total_tokens }}</td>
+      <td class="col-status"><span class="status-badge status-{{ run.status }}">{{ run.status }}</span></td>
+      <td><a class="mono" href="{{ run.run_url }}">{{ run.workflow_id }}@{{ run.workflow_version }}</a></td>
+      <td class="cell-nowrap"><code title="{{ run.run_id }}">{{ run.short_id }}</code> <button type="button" class="copy-id" data-copy="{{ run.run_id }}" aria-label="Copy run ID {{ run.run_id }}">copy</button></td>
+      <td class="mono cell-nowrap">{{ run.updated_at }}</td>
+      <td class="cell-nowrap">{{ run.total_tokens }}</td>
       <td>{{ run.duration_label }}</td>
     </tr>
     {% endfor %}
   </tbody>
 </table>
+</div>
 <nav class="pagination" aria-label="Pagination">
   <span>showing {{ pagination.shown_lo }}–{{ pagination.shown_hi }} of {{ pagination.total }}</span>
   {% match prev_url %}{% when Some with (p) %}<a href="{{ p }}">‹ prev</a>{% when None %}<span class="disabled">‹ prev</span>{% endmatch %}
