@@ -1504,9 +1504,9 @@ Used by:
 
 Used by:
 
-- `clap 4.6.7`
-- `clap_builder 4.6.7`
-- `clap_derive 4.6.7`
+- `clap 4.6.10`
+- `clap_builder 4.6.10`
+- `clap_derive 4.6.9`
 
 ```text
                                  Apache License
@@ -3898,9 +3898,9 @@ Used by:
 - `percent-encoding 2.3.2`
 - `rayon-core 1.13.0`
 - `rayon 1.12.0`
-- `regex-automata 0.4.18`
-- `regex-syntax 0.8.11`
-- `regex 1.13.1`
+- `regex-automata 0.4.19`
+- `regex-syntax 0.8.12`
+- `regex 1.13.2`
 - `ring 0.17.14`
 - `rustc_version 0.4.1`
 - `rustix 1.1.4`
@@ -4353,7 +4353,7 @@ Used by:
 - `crypto-common 0.2.2`
 - `digest 0.11.3`
 - `hybrid-array 0.4.15`
-- `sha2 0.11.1`
+- `sha2 0.11.3`
 - `signature 3.0.0`
 
 ```text
@@ -5188,7 +5188,7 @@ Used by:
 
 - `allocator-api2 0.2.21`
 - `anes 0.1.6`
-- `anyhow 1.0.104`
+- `anyhow 1.0.105`
 - `fiat-crypto 0.3.0`
 - `half 2.7.1`
 - `itoa 1.0.18`
@@ -5215,7 +5215,7 @@ Used by:
 - `serde_urlencoded 0.7.1`
 - `shlex 2.0.1`
 - `syn 2.0.119`
-- `syn 3.0.3`
+- `syn 3.0.10`
 - `sync_wrapper 1.0.2`
 - `thiserror-impl 2.0.21`
 - `thiserror 2.0.21`
@@ -6041,7 +6041,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 Used by:
 
-- `lru 0.19.0`
+- `lru 0.19.2`
 
 ```text
 MIT License
@@ -6166,8 +6166,8 @@ SOFTWARE.
 
 Used by:
 
-- `jsonschema 0.61.2`
-- `referencing 0.61.2`
+- `jsonschema 0.63.2`
+- `referencing 0.63.2`
 
 ```text
 MIT License
@@ -6289,8 +6289,8 @@ SOFTWARE.
 
 Used by:
 
-- `jsonschema-regex 0.61.2`
-- `jsonschema-value 0.61.2`
+- `jsonschema-regex 0.63.2`
+- `jsonschema-value 0.63.2`
 - `plotters-backend 0.3.7`
 - `plotters-svg 0.3.7`
 - `plotters 0.3.7`
