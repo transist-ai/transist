@@ -117,6 +117,8 @@ jobs:
       checks: read
       attestations: read
     uses: ./.github/workflows/release-publication.yml
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
     with:
       candidate_id: ${{ needs.claim.outputs.candidate_id || needs.resolve.outputs.candidate_id }}
       source_sha: ${{ needs.resolve.outputs.source_sha }}

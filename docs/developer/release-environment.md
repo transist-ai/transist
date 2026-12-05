@@ -145,6 +145,9 @@ The normal and recovery paths share `release-publication.yml`. With
 short-lived installation token scoped to the current repository and Contents:
 write. Only creation of the annotated tag object and its ref uses that token.
 Release, state, and verification operations still use `GITHUB_TOKEN`.
+Both callers explicitly map `RELEASE_APP_PRIVATE_KEY` by name so GitHub makes
+the protected environment secret available in the approved reusable job. Keep
+the key in `release-publish` only; no repository-level copy is needed.
 
 1. Before merging the workflow on a repository with an Actions allowlist,
    allow the exact `actions/create-github-app-token` SHA pinned in the workflow.

@@ -870,6 +870,8 @@ def validate(text: str, recovery: str, caller: str) -> None:
     assert "if: ${{ vars.RELEASE_APP_CLIENT_ID != '' }}" in mint
     assert "permission-contents: write" in mint
     app_secret = "private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}"
+    assert "    secrets:\n" in summary
+    assert "      RELEASE_APP_PRIVATE_KEY:\n        required: false" in summary
     assert app_secret in mint and text.count(app_secret) == 1
     assert "RELEASE_TAG_TOKEN: ${{ steps.release-app.outputs.token }}" in effect
     assert "GH_TOKEN: ${{ github.token }}" in effect
@@ -884,6 +886,11 @@ def validate(text: str, recovery: str, caller: str) -> None:
     assert "uses: ./.github/workflows/release-publication.yml" in recovery
     assert "needs: [gates, eligible, prepare]" in caller
     assert "uses: ./.github/workflows/release-publication.yml" in caller
+    for workflow in (caller, recovery):
+        publication = workflow.split("\n  publish:\n", 1)[1]
+        assert publication.split("    secrets:\n", 1)[1].split("\n    with:", 1)[0] == (
+            "      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}"
+        )
 
 
 text = Path(".github/workflows/release-publication.yml").read_text()
@@ -905,11 +912,15 @@ mutations = [
     (text, recovery.replace("needs: [resolve, readiness]", "needs: resolve"), caller),
     (text, recovery.replace("      candidate_id:", "      source_sha:", 1), caller),
     (text, recovery, caller.replace("needs: [gates, eligible, prepare]", "needs: [eligible]")),
+    (text.replace("      RELEASE_APP_PRIVATE_KEY:\n        required: false", ""), recovery, caller),
+    (text, recovery.replace("      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}", ""), caller),
+    (text, recovery, caller.replace("      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}", "")),
+    (text, recovery, caller.replace("    secrets:\n      RELEASE_APP_PRIVATE_KEY:", "    secrets: inherit\n      RELEASE_APP_PRIVATE_KEY:")),
 ]
 for number, values in enumerate(mutations, 1):
     try:
         validate(*values)
-    except (AssertionError, ValueError):
+    except (AssertionError, IndexError, ValueError):
         continue
     raise AssertionError(f"publication wiring accepted mutation {number}")
 print(f"PASS  publication wiring and {len(mutations)} rejected trust-boundary mutations")
