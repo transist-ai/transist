@@ -2,10 +2,19 @@
 
 ## [Unreleased]
 
+## [0.1.6] — Run Inspection and Document Review
+
+- Open stderr directly from a failed step when it was captured, and page
+  through the inspection UI's event timeline without re-entering filters.
+- Make run status, copyable run IDs, and nested-run links easier to find.
 - Fix bundled Shell `exec` rejecting document-review decisions when a reviewer
   requests changes. The complete decision is forwarded to the drafting command.
-- Rotate the quickstart demo trust root; import the new public root in demo homes
-  before installing the refreshed Shell and quickstart signatures.
+- Refresh the bundled Shell and quickstart signatures under a rotated demo trust
+  root. Use a fresh demo home if the previous Shell payload is already installed.
+- Update the Rust dependencies `anyhow`, `clap`, `jsonschema`, `lru`, and `sha2`.
+
+Runtime, admin, and server use `0.1.6`; bundled packages and exact catalog pins
+remain `0.1.0`. See the [release notes](docs/public/releases/0.1.6.md).
 
 ## [0.1.5] — Concurrent Initialization Fix
 
