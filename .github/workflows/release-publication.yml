@@ -9,6 +9,11 @@ on:
       source_sha:
         required: true
         type: string
+    secrets:
+      # The protected environment supplies the value after approval. Keep the
+      # interface optional for repositories that have not enabled App tagging.
+      RELEASE_APP_PRIVATE_KEY:
+        required: false
 
 permissions: {}
 
