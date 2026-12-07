@@ -17,6 +17,8 @@ mod trust;
 mod trusted_execution;
 mod workflow_explanation;
 pub use transist_protocol::explanation::WorkflowExplanation;
+pub use transist_protocol::gate_authorization::GateOutcome;
+pub use transist_storage_local::approver_registry;
 pub use workflow_explanation::{
     explain_workflow_file, render_workflow_explanation, resolve_workflow_explanation_home,
 };

@@ -35,7 +35,8 @@ A typical Transist home directory (`<home>`, resolved via `transist home get`) c
 <home>/
 ├── config.yaml          # Required operating mode and runtime policy root.
 ├── policy/              # Optional operator-owned policy fragments, including
-│   └── workflows/       #   workflow-family YAML fragments.
+│   ├── approvers.json   #   optional public credentials and exact gate grants.
+│   └── workflows/      #   workflow-family YAML fragments.
 ├── settings.yaml        # Optional local defaults, including filesystem policy.
 ├── toolchains.yaml      # Toolchain configuration created by home init.
 ├── installation.json    # Stable installation id and workspace salt.
@@ -60,6 +61,11 @@ Governed-home initialization creates `<home>/trust/keys` and an empty loaded
 `<home>/policy/workflows/` source (`policy.sources: [workflows]`). The trust
 store remains empty until an operator imports a public trust root with `transist
 trust import`; Transist never stores private signing keys in the runtime home.
+
+The next minor adds `policy/approvers.json` for gate credentials. It does not
+import keys into workload trust. A missing file grants no authority; an invalid
+file blocks authorization. Use `transist approvers` to update it under the
+policy-directory lock. Removed identities and replaced keys remain reserved.
 
 Workflow installation persists only signed public package material in governed
 or trusted homes. Private keys remain outside `<home>` and are used only by

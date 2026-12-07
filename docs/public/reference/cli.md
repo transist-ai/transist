@@ -343,6 +343,27 @@ and failed runs that have not completed failed-run cleanup.
 
 ---
 
+## Approver Management (Next Minor)
+
+Use the admin-exported public key file. Keep the private key on the signing
+machine. Approver registration does not import workload trust, and `trust import`
+does not grant authority to decide gates.
+
+```bash
+transist approvers register alice --display Alice --public-key alice.pub
+transist approvers grant alice --workflow demo@0.1.0 --gate review --decision approved
+transist approvers list
+transist approvers show alice
+transist approvers revoke alice --workflow demo@0.1.0 --gate review --decision approved
+transist approvers replace-key alice --public-key alice-next.pub
+transist approvers disable alice
+transist approvers remove alice
+```
+
+Each grant covers one workflow version, gate and outcome (`approved`, `rejected`,
+or `request_changes`). Rotation keeps grants and does not enable a disabled
+approver. Removed identities and retired keys cannot be reused.
+
 ## Trust Management
 
 ### `trust import <trust-root-file>`

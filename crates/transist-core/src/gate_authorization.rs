@@ -151,6 +151,42 @@ pub fn gate_decision_signing_message(payload_bytes: &[u8]) -> Vec<u8> {
     .concat()
 }
 
+/// Decodes and validates an admin public-key export for gate use. Errors omit file contents.
+pub fn parse_gate_public_key(raw: &[u8]) -> Result<(crate::TrustRootRecord, [u8; 32])> {
+    let record = std::str::from_utf8(raw)
+        .ok()
+        .and_then(|text| crate::parse_trust_root(text).ok())
+        .ok_or_else(|| anyhow!("invalid_gate_public_key_file"))?;
+    let bytes = decode_gate_public_key(&record)?;
+    Ok((record, bytes))
+}
+
+/// Validates the fingerprint and raw public key in a gate credential export.
+pub fn decode_gate_public_key(record: &crate::TrustRootRecord) -> Result<[u8; 32]> {
+    let bytes = STANDARD
+        .decode(&record.public_key)
+        .ok()
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+        .ok_or_else(|| anyhow!("invalid_gate_key"))?;
+    ensure!(
+        record.schema == crate::TRUST_ROOT_SCHEMA_V1
+            && !record.name.trim().is_empty()
+            && sha256_hex(&bytes) == record.key_id,
+        "invalid_gate_key"
+    );
+    gate_verifying_key(&bytes)?;
+    Ok(bytes)
+}
+
+fn gate_verifying_key(raw: &[u8; 32]) -> Result<VerifyingKey> {
+    let key = VerifyingKey::from_bytes(raw).map_err(|_| anyhow!("invalid_gate_key"))?;
+    ensure!(
+        key.to_edwards().compress().to_bytes() == *raw && !key.is_weak(),
+        "invalid_gate_key"
+    );
+    Ok(key)
+}
+
 /// Checks Ed25519 and the key fingerprint. This does not check registry trust or grant scope.
 pub fn verify_gate_decision_signature(
     decision: &ParsedGateDecision,
@@ -160,12 +196,7 @@ pub fn verify_gate_decision_signature(
         sha256_hex(public_key) == decision.payload.key_id,
         "gate_key_mismatch"
     );
-    let key = VerifyingKey::from_bytes(public_key).map_err(|_| anyhow!("invalid_gate_key"))?;
-    // Require canonical, non-weak key encodings as well as a strict signature.
-    ensure!(
-        key.to_edwards().compress().to_bytes() == *public_key && !key.is_weak(),
-        "invalid_gate_key"
-    );
+    let key = gate_verifying_key(public_key)?;
     key.verify_strict(
         &gate_decision_signing_message(decision.payload_bytes()),
         &decision.signature,

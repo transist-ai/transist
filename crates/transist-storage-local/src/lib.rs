@@ -16,6 +16,7 @@
 pub const TRANSIST_STORAGE_LOCAL_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 mod active_record_store;
+pub mod approver_registry;
 mod artifact_store;
 mod atomic_io;
 mod clock;

@@ -21,9 +21,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 use crate::cli::{
-    Cli, CliOutputFormat, CliUiMode, Commands, EvidenceSubcommand, GateSubcommand, HomeSubcommand,
-    InspectionSyncMode, PluginSubcommand, PolicySubcommand, RunsLeaseSubcommand, RunsSubcommand,
-    SnapshotSubcommand, TrustSubcommand, WorkflowSubcommand,
+    ApproverSubcommand, Cli, CliOutputFormat, CliUiMode, Commands, EvidenceSubcommand,
+    GateSubcommand, HomeSubcommand, InspectionSyncMode, PluginSubcommand, PolicySubcommand,
+    RunsLeaseSubcommand, RunsSubcommand, SnapshotSubcommand, TrustSubcommand, WorkflowSubcommand,
 };
 use crate::commands::workflow_promotion::{serialized_validation, stage_bound_validation};
 use crate::commands::workflow_reports::{render_authorization_summary, render_check_summary};
@@ -37,6 +37,50 @@ use crate::pager::{self, RenderedTerminalBlock};
 use crate::prompt::{PromptUi, run_with_loading_feedback};
 use crate::runner::spawn_and_attach;
 use crate::runner::{RunnerAction, run_runner_loop};
+
+fn dispatch_approvers(
+    home: &Path,
+    prompt: &mut dyn PromptUi,
+    command: ApproverSubcommand,
+) -> Result<()> {
+    use transist::approver_registry::{ApproverUpdate, LockedApproverRegistry, read_approver_key};
+    let (id, update) = match command {
+        ApproverSubcommand::List => {
+            let registry = LockedApproverRegistry::open(home)?;
+            return emit_json_output(
+                prompt,
+                "transist approvers list",
+                &registry.list().collect::<Vec<_>>(),
+            );
+        }
+        ApproverSubcommand::Show { id } => {
+            let registry = LockedApproverRegistry::open(home)?;
+            let entry = registry.show(&id).context("approver not found")?;
+            return emit_json_output(prompt, "transist approvers show", entry);
+        }
+        ApproverSubcommand::Register {
+            id,
+            display,
+            public_key,
+        } => (
+            id,
+            ApproverUpdate::Register {
+                display,
+                key: read_approver_key(&public_key)?,
+            },
+        ),
+        ApproverSubcommand::Grant { id, grant } => (id, ApproverUpdate::Grant(grant.try_into()?)),
+        ApproverSubcommand::Revoke { id, grant } => (id, ApproverUpdate::Revoke(grant.try_into()?)),
+        ApproverSubcommand::Disable { id } => (id, ApproverUpdate::Disable),
+        ApproverSubcommand::Remove { id } => (id, ApproverUpdate::Remove),
+        ApproverSubcommand::ReplaceKey { id, public_key } => (
+            id,
+            ApproverUpdate::ReplaceKey(read_approver_key(&public_key)?),
+        ),
+    };
+    let entry = LockedApproverRegistry::open(home)?.update(&id, update)?;
+    emit_json_output(prompt, "transist approvers", &entry)
+}
 
 #[allow(clippy::too_many_arguments)]
 fn export_run_snapshot(
@@ -284,6 +328,9 @@ pub(crate) fn dispatch(
                 bail!("'transist policy show' requires --effective")
             }
         },
+        Some(Commands::Approvers { command }) => {
+            dispatch_approvers(&resolved.effective_home, prompt, command)?;
+        }
         Some(Commands::Trust { command }) => match command {
             TrustSubcommand::Import { trust_root_file } => {
                 let imported = context.import_trust_root(&trust_root_file)?;

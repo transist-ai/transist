@@ -144,6 +144,11 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    /// Manage local public credentials and exact grants for gate decisions.
+    Approvers {
+        #[command(subcommand)]
+        command: ApproverSubcommand,
+    },
     /// View or change Transist home settings.
     Home {
         #[command(subcommand)]
@@ -181,6 +186,80 @@ pub enum Commands {
         #[command(subcommand)]
         command: InspectionSubcommand,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ApproverSubcommand {
+    /// Register a new identity using an admin-exported public key.
+    Register {
+        id: String,
+        #[arg(long)]
+        display: String,
+        #[arg(long)]
+        public_key: PathBuf,
+    },
+    /// List registered approvers.
+    List,
+    /// Show one approver and their current grants.
+    Show { id: String },
+    /// Grant one exact workflow version, gate and outcome.
+    Grant {
+        id: String,
+        #[command(flatten)]
+        grant: ApproverGrantArgs,
+    },
+    /// Revoke one exact grant.
+    Revoke {
+        id: String,
+        #[command(flatten)]
+        grant: ApproverGrantArgs,
+    },
+    /// Disable an approver without deleting their metadata.
+    Disable { id: String },
+    /// Retire the identity and key and remove all grants.
+    Remove { id: String },
+    /// Replace the key without changing the grants or disabled status.
+    ReplaceKey {
+        id: String,
+        #[arg(long)]
+        public_key: PathBuf,
+    },
+}
+
+#[derive(Debug, clap::Args)]
+pub struct ApproverGrantArgs {
+    /// Pinned workflow as id@version.
+    #[arg(long)]
+    workflow: String,
+    /// Exact authored gate ID.
+    #[arg(long)]
+    gate: String,
+    /// Exact stored decision value.
+    #[arg(long, value_parser = ["approved", "rejected", "request_changes"])]
+    decision: String,
+}
+
+impl TryFrom<ApproverGrantArgs> for transist::approver_registry::ApproverGrant {
+    type Error = anyhow::Error;
+
+    fn try_from(args: ApproverGrantArgs) -> Result<Self, Self::Error> {
+        let (workflow, version) = args
+            .workflow
+            .split_once('@')
+            .ok_or_else(|| anyhow::anyhow!("--workflow requires an exact id@version"))?;
+        let decision = match args.decision.as_str() {
+            "approved" => transist::GateOutcome::Approved,
+            "rejected" => transist::GateOutcome::Rejected,
+            "request_changes" => transist::GateOutcome::RequestChanges,
+            _ => anyhow::bail!("invalid gate decision"),
+        };
+        Ok(Self {
+            workflow_id: workflow.into(),
+            workflow_version: version.into(),
+            gate_id: args.gate,
+            decision,
+        })
+    }
 }
 
 #[derive(Debug, Subcommand)]
