@@ -77,6 +77,25 @@ It is not validation, authorization, readiness, semantic equivalence, or executi
 consent. Optional omitted inputs bind as null (`unset_null`); opaque external
 output is never reinterpreted as executable workflow syntax.
 
+## Gate Authorization Wire Formats (Next Minor)
+
+The [authorization request](../../../schemas/runtime/gate-authorization-request.v1.schema.json)
+describes one waiting gate. Its `review_request` is the exact committed document
+review, or `null` for a non-document gate. SHA-256 covers the original UTF-8 file,
+including whitespace and any trailing newline.
+
+The [signed decision](../../../schemas/runtime/signed-gate-decision.v1.schema.json)
+contains the payload bytes and 64-byte Ed25519 signature as standard base64.
+Sign the UTF-8 literal `transist.signed_gate_decision.v1`, then one zero byte,
+then the decoded payload bytes. Do not reserialize the JSON before verification.
+The `key_id` is lowercase SHA-256 of the 32 raw public key bytes. Signing time
+is a reviewer claim, not a trusted timestamp. A valid signature alone does not
+prove that a credential is authorized to decide the gate.
+
+The parser rejects duplicate and unknown fields and mismatched schema versions.
+The signed decision file limit is 64 KiB; the decoded reason must be nonblank and
+at most 4 KiB in UTF-8. These formats do not change workload signatures.
+
 ## Dataflow, Documents, and Review
 
 Typed direct step-output bindings and named module exports carry JSON data.

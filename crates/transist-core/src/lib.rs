@@ -21,6 +21,7 @@ mod execution_graph;
 mod expr;
 mod failures;
 mod filesystem_policy;
+pub mod gate_authorization;
 mod gate_state;
 mod infra;
 mod input_binding;
