@@ -315,7 +315,68 @@ fn malformed_history_file_belongs_to_gate(
     Ok(!suffix.contains('-'))
 }
 
+fn accepted_gate_decision_path(
+    home: &std::path::Path,
+    run_id: &str,
+    request_id: &str,
+) -> Result<PathBuf> {
+    transist_protocol::validate_identifier(transist_protocol::IdentifierKind::RunRef, request_id)?;
+    Ok(run_paths::gates_dir(home, run_id)?
+        .join("accepted")
+        .join(format!("{request_id}.json")))
+}
+
 impl RunStorePort for LocalRunStore {
+    fn load_accepted_gate_decision(
+        &self,
+        run_id: &str,
+        request_id: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        let path = accepted_gate_decision_path(&self.config.root, run_id, request_id)?;
+        match read_regular_file_no_follow(&path) {
+            Ok(raw) => Ok(Some(raw)),
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn commit_authorized_gate_decision(
+        &self,
+        request: &transist_protocol::gate_authorization::GateAuthorizationRequest,
+        payload: &transist_protocol::gate_authorization::GateDecisionPayload,
+        verify: &mut dyn FnMut(
+            transist_core::gate_authorization::AuthorizedApprover,
+        ) -> Result<Vec<u8>>,
+    ) -> Result<()> {
+        let registry = crate::approver_registry::LockedApproverRegistry::open(&self.config.root)
+            .map_err(|_| anyhow::anyhow!("invalid_approver_registry"))?;
+        let (approver, grant) = registry
+            .matching_grant(request, payload)
+            .context("gate_approver_not_authorized")?;
+        let raw = verify(transist_core::gate_authorization::AuthorizedApprover {
+            id: approver.id.clone(),
+            display: approver.display.clone(),
+            key: approver
+                .key
+                .clone()
+                .context("gate_approver_not_authorized")?,
+            grant: grant.clone(),
+        })?;
+        let path =
+            accepted_gate_decision_path(&self.config.root, &request.run_id, &request.request_id)?;
+        crate::create_dir_all_durable(path.parent().expect("accepted record directory"))?;
+        crate::atomic_io::write_new_file(&path, &raw)?;
+        check_fault(crate::fault_injection::FAULT_GATE_AFTER_ACCEPTANCE)?;
+        drop(registry);
+        Ok(())
+    }
+
     fn gate_installation_id(&self) -> Result<String> {
         Ok(crate::Installation::load(&self.config.root)?.id)
     }

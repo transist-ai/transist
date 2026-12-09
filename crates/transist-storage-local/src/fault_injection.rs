@@ -92,6 +92,8 @@ pub const FAULT_AFTER_LINK: usize = 114;
 pub const FAULT_AFTER_DIRECTORY_SYNC: usize = 115;
 /// Fault after removing a file and before syncing its parent.
 pub const FAULT_AFTER_REMOVE_FILE: usize = 116;
+/// Fault after publishing an immutable gate receipt, before returning acceptance.
+pub const FAULT_GATE_AFTER_ACCEPTANCE: usize = 117;
 /// Fault after staging `state.json`.
 pub const FAULT_RUN_BIRTH_AFTER_STATE: usize = 201;
 /// Fault after staging `recipe.yaml`.

@@ -34,6 +34,24 @@ pub struct TransistContext {
 }
 
 impl TransistContext {
+    /// Records a verified decision without starting or resuming execution.
+    #[doc(hidden)]
+    pub fn record_signed_gate_decision(
+        &self,
+        raw: &[u8],
+    ) -> Result<
+        transist_core::KernelOperationOutcome<
+            transist_core::gate_authorization::AcceptedGateDecision,
+        >,
+    > {
+        crate::composition::default_runtime_kernel(
+            &self.router_cache,
+            self.repo_root(),
+            self.home_dir(),
+        )?
+        .record_signed_gate_decision(self.home_dir(), raw)
+    }
+
     /// Reads the exact local bytes for the current gate request, resolving contained runs.
     #[doc(hidden)]
     pub fn gate_authorization_request(

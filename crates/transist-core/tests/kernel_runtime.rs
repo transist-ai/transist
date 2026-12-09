@@ -2182,11 +2182,20 @@ fn gate_decision_use_case_propagates_lease_release_warning() {
         Arc::new(NoopLease::failing_release("release failed")),
     );
     let tmp = tempfile::tempdir().expect("tempdir");
+    let home = test_home_dir(&tmp);
+    let waiting = recipe(
+        "leased-gate",
+        vec![control_step("gate", "control.gate.manual", BTreeMap::new())],
+        None,
+    );
+    kernel
+        .execute_recipe(tmp.path(), &home, &waiting, Some("gate-warning-run"))
+        .expect("wait at gate");
     let record = transist_protocol::GateDecisionRecord {
         review_request: None,
         schema: "transist.gate_decision.v1".to_string(),
         run_id: "gate-warning-run".to_string(),
-        gate_id: "review".to_string(),
+        gate_id: "gate".to_string(),
         step_id: "gate".to_string(),
         decision: "approved".to_string(),
         actor: Some("alice".to_string()),
@@ -2196,7 +2205,7 @@ fn gate_decision_use_case_propagates_lease_release_warning() {
     };
 
     let outcome = kernel
-        .record_gate_decision(tmp.path(), "gate-warning-run", &record)
+        .record_gate_decision(&home, "gate-warning-run", &record)
         .expect("gate decision remains successful after release failure");
 
     assert_eq!(

@@ -9,6 +9,26 @@ use transist_protocol::gate_authorization::{
 };
 
 const REQUEST: &str = "gate_authorization_request_bytes";
+pub(super) const APPLIED_REQUEST: &str = "applied_gate_request_id";
+
+pub(super) fn has_signed_gate_receipt(store: &dyn RunStorePort, state: &KernelStepState) -> bool {
+    state.status == KernelStepStatus::Blocked
+        && state.last_result.as_ref().is_some_and(|result| {
+            result.status == "blocked"
+                && result.execution == state.executions
+                && result
+                    .output
+                    .get(REQUEST)
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|raw| parse_gate_authorization_request(raw.as_bytes()).ok())
+                    .is_some_and(|request| {
+                        !matches!(
+                            store.load_accepted_gate_decision(&result.run_id, &request.request_id),
+                            Ok(None)
+                        )
+                    })
+        })
+}
 const DECISIONS: [GateOutcome; 3] = [
     GateOutcome::Approved,
     GateOutcome::Rejected,
@@ -20,6 +40,82 @@ pub(super) fn run_gate_floor(run: &PersistedRunRecord) -> bool {
 }
 
 impl RuntimeKernel {
+    pub(super) fn validate_applied_gate_result(&self, result: &ExecutionResult) -> Result<()> {
+        if let Some(id) = result.output.get(APPLIED_REQUEST) {
+            let id = id.as_str().context("invalid_gate_acceptance_context")?;
+            let (_, projection) = super::gates::accepted_gate_projection(
+                self.services.run_store.as_ref(),
+                &result.run_id,
+                &result.step_id,
+                id,
+            )?;
+            if result
+                .output
+                .get("decision")
+                .and_then(serde_json::Value::as_str)
+                != Some(&projection.decision)
+            {
+                bail!("gate_acceptance_projection_mismatch");
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn verified_gate_projection(
+        &self,
+        run: &PersistedRunRecord,
+        step: &transist_protocol::RecipeStep,
+        state: &KernelStepState,
+    ) -> Result<Option<(String, transist_protocol::GateDecisionRecord)>> {
+        let Some(previous) = state.last_result.as_ref().filter(|r| {
+            r.status == "blocked" && r.execution > state.activation_executions_baseline
+        }) else {
+            return Ok(None);
+        };
+        let Some(raw) = previous
+            .output
+            .get(REQUEST)
+            .and_then(serde_json::Value::as_str)
+        else {
+            return Ok(None);
+        };
+        let request = parse_gate_authorization_request(raw.as_bytes())?;
+        let Some(accepted) = self.load_accepted_gate_evidence(&run.run_id, &request.request_id)?
+        else {
+            return Ok(None);
+        };
+        // The current counter can already include an interrupted decision execution.
+        // Validate against its last committed wait, never against the retry ordinal.
+        let mut waiting_state = state.clone();
+        waiting_state.status = KernelStepStatus::Blocked;
+        waiting_state.executions = previous.execution;
+        let checked = self.waiting_gate_request(run, step, &waiting_state)?;
+        if accepted.request.as_bytes() != checked {
+            bail!("invalid_gate_acceptance_context");
+        }
+        let (_, record) = accepted.projection()?;
+        Ok(Some((request.request_id, record)))
+    }
+
+    pub(super) fn load_accepted_gate_evidence(
+        &self,
+        run_id: &str,
+        request_id: &str,
+    ) -> Result<Option<crate::gate_authorization::AcceptedGateDecision>> {
+        let store = self.services.run_store.as_ref();
+        let Some(raw) = store.load_accepted_gate_decision(run_id, request_id)? else {
+            return Ok(None);
+        };
+        let accepted: crate::gate_authorization::AcceptedGateDecision =
+            serde_json::from_slice(&raw).map_err(|_| anyhow::anyhow!("invalid_gate_acceptance"))?;
+        let (request, _) = accepted.verify()?;
+        if request.run_id != run_id
+            || request.request_id != request_id
+            || request.installation_id != store.gate_installation_id()?
+        {
+            bail!("invalid_gate_acceptance_context");
+        }
+        Ok(Some(accepted))
+    }
     pub(super) fn gate_requires_verification(
         &self,
         run: &PersistedRunRecord,

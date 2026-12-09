@@ -12,9 +12,7 @@ use transist_core::{
     TrustRootRecord,
     gate_authorization::{decode_gate_public_key, parse_gate_public_key},
 };
-use transist_protocol::gate_authorization::{
-    GateAuthorizationRequest, GateDecisionPayload, GateOutcome,
-};
+use transist_protocol::gate_authorization::{GateAuthorizationRequest, GateDecisionPayload};
 use transist_protocol::{IdentifierKind, validate_identifier};
 
 use crate::{AnchoredDir, DirectoryLock, create_dir_all_durable, lock_directory};
@@ -23,19 +21,7 @@ const SCHEMA: &str = "transist.approver_registry.v1";
 const FILE: &str = "approvers.json";
 const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
 
-/// Approval authority for precisely one pinned workflow, gate and outcome.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ApproverGrant {
-    /// Pinned workflow ID.
-    pub workflow_id: String,
-    /// Pinned workflow version.
-    pub workflow_version: String,
-    /// Exact authored gate ID.
-    pub gate_id: String,
-    /// Single permitted outcome.
-    pub decision: GateOutcome,
-}
+pub use transist_core::gate_authorization::ApproverGrant;
 
 /// Registered identity. Removal leaves its ID and all key fingerprints reserved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,6 +278,7 @@ fn validate_registry(registry: &Registry) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use transist_protocol::gate_authorization::GateOutcome;
 
     fn key() -> TrustRootRecord {
         parse_gate_public_key(include_bytes!(

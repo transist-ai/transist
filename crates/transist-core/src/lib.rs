@@ -45,9 +45,9 @@ pub use execution_graph::{reachable_recipe_step_ids, reachable_recipe_step_ids_i
 pub use failures::{FailureClass, FailureFlags, FailureRecord, StateMutation};
 pub use filesystem_policy::{FilesystemDenial, FilesystemOperation};
 pub use infra::execution_faults::{
-    FAULT_STEP_COMPLETION_EVENT, FAULT_STEP_DISPATCH_INTENT, FAULT_STEP_EXECUTION_RECORD,
-    FAULT_STEP_FAILURE_APPEND, FAULT_STEP_RESULT_PROMOTION, FAULT_STEP_START_EVENT,
-    FAULT_STEP_STATE_PROJECTION, check_fault, clear, set, set_occurrence,
+    FAULT_GATE_LOOP_RESET, FAULT_STEP_COMPLETION_EVENT, FAULT_STEP_DISPATCH_INTENT,
+    FAULT_STEP_EXECUTION_RECORD, FAULT_STEP_FAILURE_APPEND, FAULT_STEP_RESULT_PROMOTION,
+    FAULT_STEP_START_EVENT, FAULT_STEP_STATE_PROJECTION, check_fault, clear, set, set_occurrence,
 };
 pub use infra::records::schema_versions::{
     LIVE_PROGRESS_RECORD_SCHEMA_V1, RUN_PROVENANCE_RECORD_SCHEMA_V1, RUN_STATE_RECORD_SCHEMA_V1,

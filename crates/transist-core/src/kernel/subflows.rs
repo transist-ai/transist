@@ -815,6 +815,9 @@ fn run_tree_has_pending_gate_decision(
         return false;
     };
     record.steps.values().any(|step| {
+        if super::gate_requests::has_signed_gate_receipt(store, step) {
+            return true;
+        }
         step.last_result
             .as_ref()
             .and_then(|result| result.output.get("child_run_id"))

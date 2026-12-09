@@ -173,6 +173,7 @@ impl RuntimeKernel {
         Some(self.services.clock.now_unix_ms().saturating_add(wait_ms))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn execute_control_step(
         &self,
         home_dir: &Path,
@@ -181,6 +182,7 @@ impl RuntimeKernel {
         execution: u32,
         activation_execution: u32,
         previous: Option<&ExecutionResult>,
+        gate_decision: Option<(Option<String>, transist_protocol::GateDecisionRecord)>,
     ) -> ExecutionResult {
         let primitive = match &step.execution {
             StepExecutionDescriptor::Control { primitive } => primitive.clone(),
@@ -195,15 +197,21 @@ impl RuntimeKernel {
             match validated_gate_id_for_step(step) {
                 Ok(gate_id) => {
                     output["gate_id"] = serde_json::Value::String(gate_id.clone());
-                    match self.load_reviewed_gate_decision(
-                        home_dir,
-                        run_id,
-                        step,
-                        execution,
-                        previous,
-                        &mut output,
-                    ) {
-                        Ok(Some(record)) => {
+                    let checked = self
+                        .gate_review_request(run_id, step, execution, previous)
+                        .and_then(|review| {
+                            self.validate_gate_execution_review(
+                                home_dir,
+                                review,
+                                gate_decision.as_ref(),
+                                &mut output,
+                            )
+                        });
+                    match checked.map(|()| gate_decision) {
+                        Ok(Some((applied, record))) => {
+                            if let Some(id) = &applied {
+                                output[super::gate_requests::APPLIED_REQUEST] = id.clone().into();
+                            }
                             output["decision"] = serde_json::Value::String(record.decision.clone());
                             output["actor"] = serde_json::Value::String(
                                 record
@@ -242,12 +250,14 @@ impl RuntimeKernel {
                             // A consumed decision must never reappear: a
                             // deletion or directory-sync failure is surfaced as
                             // a failed step rather than silently discarded.
-                            if let Err(error) = consume_gate_decision_record(
-                                self.services.run_store.as_ref(),
-                                home_dir,
-                                run_id,
-                                &gate_id,
-                            ) {
+                            if applied.is_none()
+                                && let Err(error) = consume_gate_decision_record(
+                                    self.services.run_store.as_ref(),
+                                    home_dir,
+                                    run_id,
+                                    &gate_id,
+                                )
+                            {
                                 status = "failed".to_string();
                                 stderr = error.to_string();
                             }

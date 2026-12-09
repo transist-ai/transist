@@ -869,6 +869,115 @@ mod tests {
     }
 
     #[test]
+    fn gate_authorization_commit_returns_original_receipt_after_key_removal() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use ed25519_dalek::{Signer, SigningKey};
+        use transist_core::gate_authorization::{
+            gate_authorization_request_digest, gate_decision_signing_message,
+            parse_gate_authorization_request,
+        };
+        use transist_protocol::gate_authorization::{
+            GateDecisionPayload, GateOutcome, SIGNED_GATE_DECISION_SCHEMA_V1, SignedGateDecision,
+        };
+        use transist_storage_local::approver_registry::{
+            ApproverGrant, ApproverUpdate, LockedApproverRegistry,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        crate::init_home_dir_with_mode(&home, transist_core::RuntimeOperatingMode::Standalone)
+            .unwrap();
+        let recipe: Recipe = yaml_serde::from_str("schema: transist.recipe.v1\nworkflow: {id: test, version: v1}\nsteps:\n- id: review\n  execution: {kind: control, primitive: control.gate.manual}\n  with: {verified_authorization: true}\n").unwrap();
+        let router = RouterCache::local();
+        let kernel =
+            crate::composition::default_runtime_kernel(&router, tmp.path(), &home).unwrap();
+        assert_eq!(
+            kernel
+                .execute_recipe(tmp.path(), &home, &recipe, Some("run"))
+                .unwrap()
+                .status,
+            transist_core::KernelRunStatus::Blocked
+        );
+        let request_bytes = kernel
+            .gate_authorization_request("run", "review", "review")
+            .unwrap();
+        let request = parse_gate_authorization_request(&request_bytes).unwrap();
+        let signing_key = SigningKey::from_bytes(&[129; 32]);
+        let public = signing_key.verifying_key().to_bytes();
+        let key = transist_core::TrustRootRecord {
+            schema: transist_core::TRUST_ROOT_SCHEMA_V1.into(),
+            name: "reviewer".into(),
+            key_id: gate_authorization_request_digest(&public),
+            public_key: STANDARD.encode(public),
+        };
+        let mut payload = GateDecisionPayload {
+            schema: SIGNED_GATE_DECISION_SCHEMA_V1.into(),
+            request_id: request.request_id.clone(),
+            request_sha256: gate_authorization_request_digest(&request_bytes),
+            installation_id: request.installation_id,
+            run_id: request.run_id,
+            gate_id: request.gate_id.clone(),
+            key_id: key.key_id.clone(),
+            decision: GateOutcome::Approved,
+            reason: "reviewed".into(),
+            signed_at_ms: 123,
+        };
+        let sign = |payload: &GateDecisionPayload| {
+            let raw = serde_json::to_vec(payload).unwrap();
+            serde_json::to_vec(&SignedGateDecision {
+                schema: SIGNED_GATE_DECISION_SCHEMA_V1.into(),
+                signature: STANDARD.encode(
+                    signing_key
+                        .sign(&gate_decision_signing_message(&raw))
+                        .to_bytes(),
+                ),
+                payload: STANDARD.encode(raw),
+            })
+            .unwrap()
+        };
+        let raw = sign(&payload);
+        let denied = kernel.record_signed_gate_decision(&home, &raw).unwrap_err();
+        assert!(
+            format!("{denied:#}").contains("not_authorized"),
+            "{denied:#}"
+        );
+        let update = |update| {
+            LockedApproverRegistry::open(&home)
+                .unwrap()
+                .update("reviewer", update)
+                .unwrap()
+        };
+        update(ApproverUpdate::Register {
+            display: "Reviewer".into(),
+            key,
+        });
+        update(ApproverUpdate::Grant(ApproverGrant {
+            workflow_id: request.workflow_id,
+            workflow_version: request.workflow_version,
+            gate_id: request.gate_id,
+            decision: GateOutcome::Approved,
+        }));
+        let accepted = kernel
+            .record_signed_gate_decision(&home, &raw)
+            .unwrap()
+            .value;
+        update(ApproverUpdate::Remove);
+        let retried = kernel
+            .record_signed_gate_decision(&home, &raw)
+            .unwrap()
+            .value;
+        assert_eq!(retried, accepted);
+        payload.reason = "different".into();
+        assert!(
+            kernel
+                .record_signed_gate_decision(&home, &sign(&payload))
+                .unwrap_err()
+                .to_string()
+                .contains("already_decided")
+        );
+    }
+
+    #[test]
     fn persist_gate_decision_writes_matching_active_and_history_records() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let home_dir = tmp.path().join("transist-home");

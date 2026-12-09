@@ -19,6 +19,26 @@ impl ObservedRunStore {
     }
 }
 impl RunStorePort for ObservedRunStore {
+    fn load_accepted_gate_decision(
+        &self,
+        run_id: &str,
+        request_id: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        self.inner.load_accepted_gate_decision(run_id, request_id)
+    }
+
+    fn commit_authorized_gate_decision(
+        &self,
+        request: &transist_protocol::gate_authorization::GateAuthorizationRequest,
+        payload: &transist_protocol::gate_authorization::GateDecisionPayload,
+        verify: &mut dyn FnMut(
+            transist_core::gate_authorization::AuthorizedApprover,
+        ) -> Result<Vec<u8>>,
+    ) -> Result<()> {
+        self.inner
+            .commit_authorized_gate_decision(request, payload, verify)
+    }
+
     fn gate_installation_id(&self) -> Result<String> {
         self.inner.gate_installation_id()
     }

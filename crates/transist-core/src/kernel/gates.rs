@@ -4,8 +4,81 @@
 use super::*;
 use crate::ControlStepKind;
 use crate::domain::taxonomy::LOOP_META_KEY;
+use crate::gate_authorization::{
+    AcceptedGateDecision, parse_signed_gate_decision, verify_gate_decision_context,
+};
 
 impl RuntimeKernel {
+    /// Commits a signed decision without re-entering the run. Identical retries return
+    /// the original receipt even after the gate stops waiting or the key is retired.
+    #[doc(hidden)]
+    pub fn record_signed_gate_decision(
+        &self,
+        home_dir: &Path,
+        raw: &[u8],
+    ) -> Result<KernelOperationOutcome<AcceptedGateDecision>> {
+        let decision = parse_signed_gate_decision(raw)?;
+        let payload = decision.payload();
+        let store = self.services.run_store.as_ref();
+        let lease = self.acquire_mutation_lease(home_dir, &payload.run_id)?;
+        let operation = (|| {
+            if let Some(raw) =
+                store.load_accepted_gate_decision(&payload.run_id, &payload.request_id)?
+            {
+                let accepted: AcceptedGateDecision = serde_json::from_slice(&raw)
+                    .map_err(|_| anyhow::anyhow!("invalid_gate_acceptance"))?;
+                let (request, prior) = accepted.verify()?;
+                if request.run_id != payload.run_id
+                    || request.request_id != payload.request_id
+                    || request.installation_id != store.gate_installation_id()?
+                {
+                    bail!("invalid_gate_acceptance_context");
+                }
+                if prior.payload_bytes() != decision.payload_bytes()
+                    || prior.signature_bytes() != decision.signature_bytes()
+                {
+                    bail!("gate_request_already_decided");
+                }
+                return Ok(accepted);
+            }
+            let run = store
+                .load_run(&payload.run_id)?
+                .context("gate_run_missing")?;
+            if run.status != KernelRunStatus::Blocked || run.run_id != payload.run_id {
+                bail!("gate_not_waiting");
+            }
+            let recipe = self.load_persisted_recipe(&run.run_id, &run)?;
+            let mut candidates = recipe.steps.iter().filter(|step| {
+                matches!(&step.execution, StepExecutionDescriptor::Control { primitive } if primitive == ControlStepKind::GateManual.as_wire_str())
+                    && validated_gate_id_for_step(step).is_ok_and(|gate| gate == payload.gate_id)
+                    && run.steps.get(&step.id).is_some_and(|state| state.status == KernelStepStatus::Blocked)
+            });
+            let step = candidates.next().context("gate_not_waiting")?;
+            if candidates.next().is_some() {
+                bail!("ambiguous_waiting_gate");
+            }
+            let request_bytes = self.waiting_gate_request(&run, step, &run.steps[&step.id])?;
+            let request = verify_gate_decision_context(&decision, &request_bytes)?;
+            self.check_gate_decision_capability(&run, &recipe, &step.id)?;
+            let mut receipt = None;
+            store.commit_authorized_gate_decision(&request, payload, &mut |approver| {
+                let accepted = AcceptedGateDecision {
+                    schema: AcceptedGateDecision::SCHEMA.into(),
+                    request: String::from_utf8(request_bytes.clone())?,
+                    signed_decision: std::str::from_utf8(raw)?.into(),
+                    approver,
+                    accepted_at_ms: self.services.clock.now_unix_ms(),
+                };
+                accepted.verify()?;
+                let bytes = serde_json::to_vec(&accepted)?;
+                receipt = Some(accepted);
+                Ok(bytes)
+            })?;
+            receipt.context("gate_acceptance_receipt_missing")
+        })();
+        self.finish_mutation_operation(operation, lease, "signed gate decision acceptance")
+    }
+
     /// Persists a validated manual-gate decision while holding the root-tree
     /// mutation lease.
     pub fn record_gate_decision(
@@ -18,12 +91,95 @@ impl RuntimeKernel {
         let lease = self.acquire_mutation_lease(home_dir, root_run_id)?;
         let operation = (|| {
             let mut record = record.clone();
+            let store = self.services.run_store.as_ref();
+            let run = store
+                .load_run(&record.run_id)?
+                .context("gate_run_missing")?;
+            if store.resolve_root_run_id(home_dir, &run.run_id)? != lease.root_run_id {
+                bail!("gate_root_mismatch");
+            }
+            let recipe = self.load_persisted_recipe(&run.run_id, &run)?;
+            let step = recipe
+                .steps
+                .iter()
+                .find(|step| {
+                    step.id == record.step_id
+                        && matches!(
+                            &step.execution, StepExecutionDescriptor::Control { primitive }
+                            if primitive == ControlStepKind::GateManual.as_wire_str()
+                        )
+                })
+                .context("manual_gate_missing")?;
+            if validated_gate_id_for_step(step)? != record.gate_id
+                || run.status != KernelRunStatus::Blocked
+                || !run
+                    .steps
+                    .get(&step.id)
+                    .is_some_and(|state| state.status == KernelStepStatus::Blocked)
+            {
+                bail!("gate_not_waiting");
+            }
+            if self.gate_requires_verification(&run, step) {
+                bail!(
+                    "verified_gate_decision_required: export the gate request and submit a signed decision"
+                );
+            }
+            self.check_gate_decision_capability(&run, &recipe, &step.id)?;
             self.bind_gate_review_decision(home_dir, root_run_id, &mut record)?;
             self.services
                 .run_store
                 .store_gate_decision(home_dir, &record)
         })();
         self.finish_mutation_operation(operation, lease, "gate decision persistence")
+    }
+
+    fn check_gate_decision_capability(
+        &self,
+        run: &PersistedRunRecord,
+        recipe: &Recipe,
+        step: &str,
+    ) -> Result<()> {
+        let capabilities = super::persisted_capabilities_for_step(recipe, step, Some("decide"))?;
+        let workflow = self.policy_workflow_ref(run)?;
+        let descriptor =
+            super::build_gate_policy_descriptor_for_workflow(&workflow, &capabilities)?;
+        if !self
+            .services
+            .policy
+            .validate_step_execution(&run.run_id, step, &descriptor)?
+            .allowed
+        {
+            bail!("approval_capability_denied");
+        }
+        Ok(())
+    }
+
+    pub(super) fn gate_decision_for_execution(
+        &self,
+        home: &Path,
+        run: &PersistedRunRecord,
+        step: &transist_protocol::RecipeStep,
+        state: &KernelStepState,
+    ) -> Result<Option<(Option<String>, transist_protocol::GateDecisionRecord)>> {
+        if let Some((id, record)) = self.verified_gate_projection(run, step, state)? {
+            return Ok(Some((Some(id), record)));
+        }
+        if self.gate_requires_verification(run, step) {
+            return Ok(None);
+        }
+        let legacy = load_gate_decision_record(
+            self.services.run_store.as_ref(),
+            home,
+            &run.run_id,
+            &validated_gate_id_for_step(step)?,
+        )?;
+        if legacy
+            .as_ref()
+            .is_some_and(|record| record.step_id != step.id)
+        {
+            bail!("gate decision step identity mismatch");
+        }
+        Ok(legacy.map(|record| (None, record)))
     }
 
     pub(crate) fn evaluate_step_loop_state(
@@ -112,17 +268,14 @@ impl RuntimeKernel {
                 continue;
             }
             let gate_id = validated_gate_id_for_step(step)?;
-            let decision = load_gate_decision_record(
-                self.services.run_store.as_ref(),
-                home_dir,
-                run_id,
-                &gate_id,
-            )?
-            .filter(|decision| decision.decision == "request_changes");
-            if let Some(decision) = decision {
-                if !transist_protocol::gate_review_documents(step)
-                    .map_err(anyhow::Error::msg)?
-                    .is_empty()
+            let decision = self
+                .gate_decision_for_execution(home_dir, record, step, step_state)?
+                .filter(|(_, decision)| decision.decision == "request_changes");
+            if let Some((request_id, decision)) = decision {
+                if request_id.is_none()
+                    && !transist_protocol::gate_review_documents(step)
+                        .map_err(anyhow::Error::msg)?
+                        .is_empty()
                 {
                     // Re-entry may reset and dispatch a loop body before it reaches
                     // the gate again. Validate the waiting identity before that reset.
@@ -147,11 +300,11 @@ impl RuntimeKernel {
                         .context("missing request-changes review request")?;
                     self.validate_review_decision_history(home_dir, &decision, &request)?;
                 }
-                blocked_gate_steps.push((step.id.clone(), gate_id));
+                blocked_gate_steps.push((step.id.clone(), gate_id, request_id));
             }
         }
 
-        for (blocked_gate_step_id, gate_id) in blocked_gate_steps {
+        for (blocked_gate_step_id, gate_id, request_id) in blocked_gate_steps {
             let mut reset_any_loop = false;
             for loop_step in recipe.steps.iter().filter(|step| {
                 loop_body_steps(step)
@@ -167,7 +320,13 @@ impl RuntimeKernel {
                 // same manual gate again so the next gate execution blocks for a
                 // fresh operator decision instead of auto-consuming stale
                 // feedback and triggering another loop iteration.
-                if clear_decisions {
+                if let Some(request_id) = request_id {
+                    // This marker and the reset are written together before dispatch.
+                    // No mutable active decision file is needed for signed decisions.
+                    record
+                        .applied_gate_requests
+                        .insert(blocked_gate_step_id, request_id);
+                } else if clear_decisions {
                     consume_gate_decision_record(
                         self.services.run_store.as_ref(),
                         home_dir,
@@ -538,8 +697,55 @@ pub(crate) fn load_latest_gate_decision_history_record(
     gate_step_id: &str,
     gate_id: &str,
 ) -> Result<Option<transist_protocol::GateDecisionRecord>> {
+    if let Some(run) = run_store.load_run(run_id)? {
+        let current = run
+            .steps
+            .get(gate_step_id)
+            .and_then(|state| state.last_result.as_ref());
+        if let Some(id) = current
+            .and_then(|result| result.output.get(super::gate_requests::APPLIED_REQUEST))
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| {
+                run.applied_gate_requests
+                    .get(gate_step_id)
+                    .map(String::as_str)
+            })
+        {
+            return Ok(Some(
+                accepted_gate_projection(run_store, run_id, gate_step_id, id)?.1,
+            ));
+        }
+        if super::gate_requests::run_gate_floor(&run) {
+            return Ok(None);
+        }
+    }
     let records = run_store.load_gate_decision_history(home_dir, run_id, gate_id)?;
     select_latest_gate_decision_history_record(records, run_id, gate_step_id, gate_id)
+}
+
+pub(super) fn accepted_gate_projection(
+    store: &dyn RunStorePort,
+    run_id: &str,
+    step_id: &str,
+    request_id: &str,
+) -> Result<(
+    transist_protocol::gate_authorization::GateAuthorizationRequest,
+    transist_protocol::GateDecisionRecord,
+)> {
+    let raw = store
+        .load_accepted_gate_decision(run_id, request_id)?
+        .context("missing_gate_acceptance")?;
+    let accepted: AcceptedGateDecision =
+        serde_json::from_slice(&raw).map_err(|_| anyhow::anyhow!("invalid_gate_acceptance"))?;
+    let (request, record) = accepted.projection()?;
+    if request.run_id != run_id
+        || request.step_id != step_id
+        || request.request_id != request_id
+        || request.installation_id != store.gate_installation_id()?
+    {
+        bail!("invalid_gate_acceptance_context");
+    }
+    Ok((request, record))
 }
 
 pub(crate) fn select_latest_gate_decision_history_record(

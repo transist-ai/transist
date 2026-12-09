@@ -641,14 +641,9 @@ impl RuntimeKernel {
                 StepExecutionDescriptor::Control { primitive }
                     if primitive == crate::ControlStepKind::GateManual.as_wire_str() =>
                 {
-                    let gate_id = validated_gate_id_for_step(step)?;
-                    let operation = if load_gate_decision_record(
-                        self.services.run_store.as_ref(),
-                        paths.home_dir,
-                        &snapshot.run_id,
-                        &gate_id,
-                    )?
-                    .is_some()
+                    let operation = if self
+                        .gate_decision_for_execution(paths.home_dir, record, step, step_state)?
+                        .is_some()
                     {
                         "decide"
                     } else {

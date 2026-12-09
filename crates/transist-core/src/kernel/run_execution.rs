@@ -2425,6 +2425,9 @@ impl RuntimeKernel {
             &persisted_record,
             &snapshot,
         )?;
+        if !persisted_record.applied_gate_requests.is_empty() {
+            crate::check_fault(crate::FAULT_GATE_LOOP_RESET)?;
+        }
         if let Some(payload) = options.run_started_payload.clone() {
             self.publish_event("run_started", &snapshot.run_id, None, payload)?;
         }
@@ -2720,15 +2723,13 @@ impl RuntimeKernel {
             StepExecutionDescriptor::Control { primitive }
                 if primitive == ControlStepKind::GateManual.as_wire_str() =>
             {
-                let gate_id = validated_gate_id_for_step(step)?;
-                let operation = if load_gate_decision_record(
-                    self.services.run_store.as_ref(),
+                let gate_decision = self.gate_decision_for_execution(
                     paths.home_dir,
-                    &snapshot.run_id,
-                    &gate_id,
-                )?
-                .is_some()
-                {
+                    persisted_record,
+                    step,
+                    step_state,
+                )?;
+                let operation = if gate_decision.is_some() {
                     "decide"
                 } else {
                     "request"
@@ -2752,6 +2753,11 @@ impl RuntimeKernel {
                     step_state.executions,
                     step_state.activation_executions(),
                     step_state.last_result.as_ref(),
+                    if decision.allowed {
+                        gate_decision
+                    } else {
+                        None
+                    },
                 );
                 if !decision.allowed {
                     result.status = "failed".to_string();
@@ -2786,6 +2792,7 @@ impl RuntimeKernel {
                     step_state.executions,
                     step_state.activation_executions(),
                     step_state.last_result.as_ref(),
+                    None,
                 ),
                 dispatch_outcome: DispatchOutcome::NotDispatched,
                 validation: None,
@@ -4274,6 +4281,22 @@ impl RuntimeKernel {
             recover_snapshot(&mut snapshot, self.services.clock.now_unix_ms());
         }
         self.ensure_entry_runnable(&graph, &mut snapshot);
+        for (step, id) in &persisted_record.applied_gate_requests {
+            let (_, projection) = super::gates::accepted_gate_projection(
+                self.services.run_store.as_ref(),
+                &record.run_id,
+                step,
+                id,
+            )?;
+            if projection.decision != "request_changes" {
+                bail!("invalid_gate_loop_reset_evidence");
+            }
+        }
+        for step in recipe.steps.iter().filter(|step| matches!(&step.execution, StepExecutionDescriptor::Control { primitive } if primitive == ControlStepKind::GateManual.as_wire_str())) {
+            if let Some(result) = snapshot.steps.get(&step.id).and_then(|state| state.last_result.as_ref()) {
+                self.validate_applied_gate_result(result)?;
+            }
+        }
         Ok(RecoveredLoadedRun {
             state: LoadedRunState {
                 last_stable_step_id: last_stable_step_id_from_snapshot(recipe, &snapshot),

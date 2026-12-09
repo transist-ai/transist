@@ -558,6 +558,7 @@ mod tests {
             preflight: None,
             trusted_execution_mode: false,
             verified_gate_authorization: false,
+            applied_gate_requests: BTreeMap::new(),
             trust_decision: None,
             local_only_mode: false,
             runtime_mode: "unknown".to_string(),

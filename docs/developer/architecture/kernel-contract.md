@@ -40,6 +40,15 @@ This contract protects the local runtime behavior that must not drift silently w
   the bytes. A new revision with identical content still invalidates the request.
 - Request storage and export are separate from signature acceptance. Do not
   ship an intermediate build as verified gate authorization.
+- The root mutation lease protects gate acceptance. The approver registry lock
+  is acquired inside that lease and held through the durable receipt write.
+  The pinned approval capability and an exact current credential grant are both
+  required. An identical signed retry returns the original receipt.
+- Signed decisions use a transient projection of the immutable receipt. The
+  gate execution stores the request ID with its decision. A loop reset stores
+  the applied request ID with the reset state before the next dispatch. Recovery
+  does not depend on a mutable active decision file or on the key still being
+  registered.
 
 ### 1. Workflow Execution Semantics
 

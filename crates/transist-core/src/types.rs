@@ -767,6 +767,9 @@ pub struct PersistedRunRecord {
     /// Run-wide floor for verified gate authorization, inherited by children.
     #[serde(default, skip_serializing_if = "is_false")]
     pub verified_gate_authorization: bool,
+    /// Applied signed loop-reset decisions keyed by the gate step. Stored with the reset state.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub applied_gate_requests: BTreeMap<String, String>,
     /// Persisted trusted-execution decision for this run when the mode is enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust_decision: Option<TrustDecisionRecord>,
@@ -853,6 +856,7 @@ impl PersistedRunRecord {
             preflight: None,
             trusted_execution_mode: false,
             verified_gate_authorization: false,
+            applied_gate_requests: BTreeMap::new(),
             trust_decision: None,
             local_only_mode: false,
             runtime_mode: default_runtime_mode(),

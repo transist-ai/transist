@@ -291,7 +291,20 @@ impl RuntimeKernel {
             {
                 bail!("document review was not approved");
             }
-            self.validate_review_decision_history(home, &decision, &review)?;
+            if let Some(id) = result
+                .output
+                .get(super::gate_requests::APPLIED_REQUEST)
+                .and_then(serde_json::Value::as_str)
+            {
+                let accepted = self
+                    .load_accepted_gate_evidence(&run.run_id, id)?
+                    .context("missing_gate_acceptance")?;
+                if accepted.projection()?.1 != decision {
+                    bail!("gate_acceptance_projection_mismatch");
+                }
+            } else {
+                self.validate_review_decision_history(home, &decision, &review)?;
+            }
             let selected = heads
                 .get(&location.binding.document)
                 .context("reviewed document is unpublished")?;
@@ -365,37 +378,29 @@ impl RuntimeKernel {
         Ok(())
     }
 
-    pub(super) fn load_reviewed_gate_decision(
+    pub(super) fn validate_gate_execution_review(
         &self,
         home: &Path,
-        run_id: &str,
-        step: &transist_protocol::RecipeStep,
-        execution: u32,
-        previous: Option<&ExecutionResult>,
+        review: Option<GateReviewRequest>,
+        decision: Option<&(Option<String>, GateDecisionRecord)>,
         output: &mut serde_json::Value,
-    ) -> Result<Option<GateDecisionRecord>> {
-        let review = self.gate_review_request(run_id, step, execution, previous)?;
+    ) -> Result<()> {
         if let Some(review) = &review {
             output["review_request"] = serde_json::to_value(review)?;
         }
-        let decision = load_gate_decision_record(
-            self.services.run_store.as_ref(),
-            home,
-            run_id,
-            &validated_gate_id_for_step(step)?,
-        )?;
-        if let Some(decision) = &decision {
-            if decision.step_id != step.id {
-                bail!("gate decision step identity mismatch");
-            }
+        if let Some((request_id, decision)) = decision {
             if let Some(review) = &review {
-                self.validate_review_decision_history(home, decision, review)?;
+                if request_id.is_none() {
+                    self.validate_review_decision_history(home, decision, review)?;
+                } else if decision.review_request.as_ref() != Some(review) {
+                    bail!("signed decision review mismatch");
+                }
                 output["review_decision"] = serde_json::to_value(decision)?;
             } else if decision.review_request.is_some() {
                 bail!("unexpected document review decision");
             }
         }
-        Ok(decision)
+        Ok(())
     }
 }
 

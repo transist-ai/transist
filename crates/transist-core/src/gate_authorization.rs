@@ -7,7 +7,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, VerifyingKey};
 use transist_protocol::gate_authorization::{
     GATE_AUTHORIZATION_REQUEST_SCHEMA_V1, GateAuthorizationRequest, GateDecisionPayload,
-    SIGNED_GATE_DECISION_SCHEMA_V1, SignedGateDecision,
+    GateOutcome, SIGNED_GATE_DECISION_SCHEMA_V1, SignedGateDecision,
 };
 
 use crate::trust::sha256_hex;
@@ -16,6 +16,111 @@ use crate::trust::sha256_hex;
 pub const MAX_SIGNED_DECISION_BYTES: usize = 64 * 1024;
 /// Maximum UTF-8 byte length of the decoded reason.
 pub const MAX_GATE_REASON_BYTES: usize = 4 * 1024;
+
+/// A grant for exactly one pinned workflow version, gate and outcome.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApproverGrant {
+    /// Pinned workflow ID.
+    pub workflow_id: String,
+    /// Pinned workflow version.
+    pub workflow_version: String,
+    /// Exact authored gate ID.
+    pub gate_id: String,
+    /// Single permitted outcome.
+    pub decision: GateOutcome,
+}
+
+impl ApproverGrant {
+    /// Compares the exact scope. The caller must separately authenticate the payload.
+    pub fn matches(&self, request: &GateAuthorizationRequest, decision: GateOutcome) -> bool {
+        self.workflow_id == request.workflow_id
+            && self.workflow_version == request.workflow_version
+            && self.gate_id == request.gate_id
+            && self.decision == decision
+    }
+}
+
+/// Credential and grant metadata copied while the acceptance lock is held.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorizedApprover {
+    /// Stable local identity recorded at acceptance.
+    pub id: String,
+    /// Display label recorded at acceptance.
+    pub display: String,
+    /// Public credential recorded at acceptance.
+    pub key: crate::TrustRootRecord,
+    /// Exact grant recorded at acceptance.
+    pub grant: ApproverGrant,
+}
+
+/// Immutable record of a signed decision accepted by the local runtime.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptedGateDecision {
+    /// Accepted-decision schema identifier.
+    pub schema: String,
+    /// Exact request bytes stored as a UTF-8 string.
+    pub request: String,
+    /// Exact submitted decision file stored as a UTF-8 string.
+    pub signed_decision: String,
+    /// Runtime-recorded signer and matched grant, not an external attestation.
+    pub approver: AuthorizedApprover,
+    /// Local acceptance time in Unix milliseconds; not part of the reviewer signature.
+    pub accepted_at_ms: u64,
+}
+
+impl AcceptedGateDecision {
+    /// Schema reserved for a verified, authorized acceptance record.
+    pub const SCHEMA: &str = "transist.accepted_gate_decision.v1";
+
+    /// Builds the execution projection from verified evidence. The projection is not a receipt.
+    pub fn projection(
+        &self,
+    ) -> Result<(
+        GateAuthorizationRequest,
+        transist_protocol::GateDecisionRecord,
+    )> {
+        let (request, signed) = self.verify()?;
+        let signed = signed.payload();
+        let decision = match signed.decision {
+            GateOutcome::Approved => "approved",
+            GateOutcome::Rejected => "rejected",
+            GateOutcome::RequestChanges => "request_changes",
+        };
+        let record = transist_protocol::GateDecisionRecord {
+            schema: "transist.gate_decision.v1".into(),
+            run_id: request.run_id.clone(),
+            step_id: request.step_id.clone(),
+            gate_id: request.gate_id.clone(),
+            decision: decision.into(),
+            actor: Some(self.approver.id.clone()),
+            actor_source: Some("verified_credential".into()),
+            reason: Some(signed.reason.clone()),
+            decided_at_ms: Some(self.accepted_at_ms),
+            review_request: request.review_request.clone(),
+        };
+        Ok((request, record))
+    }
+
+    /// Verifies the included signature, request binding and recorded grant consistency.
+    /// This does not independently establish the runtime's historical policy or acceptance time.
+    pub fn verify(&self) -> Result<(GateAuthorizationRequest, ParsedGateDecision)> {
+        ensure!(self.schema == Self::SCHEMA, "invalid_gate_acceptance");
+        let decision = parse_signed_gate_decision(self.signed_decision.as_bytes())?;
+        let request = verify_gate_decision_context(&decision, self.request.as_bytes())?;
+        let key = decode_gate_public_key(&self.approver.key)?;
+        verify_gate_decision_signature(&decision, &key)?;
+        ensure!(
+            self.approver
+                .grant
+                .matches(&request, decision.payload().decision),
+            "invalid_gate_acceptance_grant"
+        );
+        Ok((request, decision))
+    }
+}
 
 /// Parsed signed decision with its original payload bytes preserved.
 pub struct ParsedGateDecision {

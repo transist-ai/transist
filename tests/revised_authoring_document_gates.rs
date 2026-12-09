@@ -127,6 +127,77 @@ fn verified_gate() -> String {
     )
 }
 
+fn sign_gate(f: &Fixture, raw: &[u8], decision: transist::GateOutcome) -> Vec<u8> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use ed25519_dalek::{Signer, SigningKey};
+    use transist::approver_registry::{ApproverGrant, ApproverUpdate, LockedApproverRegistry};
+    use transist_core::gate_authorization::{
+        gate_authorization_request_digest as digest, gate_decision_signing_message,
+        parse_gate_authorization_request,
+    };
+    use transist_protocol::gate_authorization::{
+        GateDecisionPayload, SIGNED_GATE_DECISION_SCHEMA_V1 as SCHEMA, SignedGateDecision,
+    };
+    let request = parse_gate_authorization_request(raw).unwrap();
+    let key = SigningKey::from_bytes(&[129; 32]);
+    let public = key.verifying_key().to_bytes();
+    let key_id = digest(&public);
+    let open = || LockedApproverRegistry::open(&f.home).unwrap();
+    let missing = open().show("test-reviewer").is_none();
+    if missing {
+        open()
+            .update(
+                "test-reviewer",
+                ApproverUpdate::Register {
+                    display: "Test reviewer".into(),
+                    key: transist_core::TrustRootRecord {
+                        schema: transist_core::TRUST_ROOT_SCHEMA_V1.into(),
+                        name: "reviewer".into(),
+                        key_id: key_id.clone(),
+                        public_key: STANDARD.encode(public),
+                    },
+                },
+            )
+            .unwrap();
+    }
+    let grant = ApproverGrant {
+        workflow_id: request.workflow_id,
+        workflow_version: request.workflow_version,
+        gate_id: request.gate_id.clone(),
+        decision,
+    };
+    let missing = !open()
+        .show("test-reviewer")
+        .unwrap()
+        .grants
+        .contains(&grant);
+    if missing {
+        open()
+            .update("test-reviewer", ApproverUpdate::Grant(grant))
+            .unwrap();
+    }
+    let payload = serde_json::to_vec(&GateDecisionPayload {
+        schema: SCHEMA.into(),
+        request_id: request.request_id,
+        request_sha256: digest(raw),
+        installation_id: request.installation_id,
+        run_id: request.run_id,
+        gate_id: request.gate_id,
+        key_id,
+        decision,
+        reason: "reviewed".into(),
+        signed_at_ms: 123,
+    })
+    .unwrap();
+    let signature = key.sign(&gate_decision_signing_message(&payload));
+    serde_json::to_vec(&SignedGateDecision {
+        schema: SCHEMA.into(),
+        payload: STANDARD.encode(payload),
+        signature: STANDARD.encode(signature.to_bytes()),
+    })
+    .unwrap()
+}
+
 #[test]
 fn gate_authorization_request_survives_restart_and_binds_home_and_run() {
     let f = Fixture::new();
@@ -216,8 +287,17 @@ fn gate_authorization_request_changes_id_on_new_loop_activation() {
     f.start("", &(loop_step.to_owned() + &verified_gate() + CONSUME));
     let raw = f.ctx.gate_authorization_request("run", None).unwrap();
     let initial: Value = serde_json::from_slice(&raw).unwrap();
-    // At this intermediate step, the legacy decision path still drives re-entry.
-    f.decide(GateDecision::RequestChanges);
+    assert!(
+        f.ctx
+            .record_gate_decision_with_input("run", None, GateDecision::RequestChanges, input())
+            .is_err()
+    );
+    let signed = sign_gate(&f, &raw, transist::GateOutcome::RequestChanges);
+    let accepted = f.ctx.record_signed_gate_decision(&signed).unwrap().value;
+    transist_core::set(transist_core::FAULT_GATE_LOOP_RESET);
+    let interrupted = f.ctx.run_started_run("run");
+    transist_core::clear();
+    assert!(interrupted.is_err());
     assert_eq!(f.resume(), "blocked");
     let raw = f.ctx.gate_authorization_request("run", None).unwrap();
     let next: Value = serde_json::from_slice(&raw).unwrap();
@@ -225,6 +305,157 @@ fn gate_authorization_request_changes_id_on_new_loop_activation() {
     assert_eq!(initial["run_id"], next["run_id"]);
     assert_eq!(initial["gate_id"], next["gate_id"]);
     assert_eq!(next["execution"], 2);
+    assert_eq!(
+        f.ctx.record_signed_gate_decision(&signed).unwrap().value,
+        accepted
+    );
+    assert_eq!(f.ctx.gate_authorization_request("run", None).unwrap(), raw);
+}
+
+#[test]
+fn gate_authorization_commit_recovers_approved_execution_without_reapplying() {
+    for fault in [
+        transist_core::FAULT_STEP_EXECUTION_RECORD,
+        transist_core::FAULT_STEP_STATE_PROJECTION,
+    ] {
+        let f = Fixture::new();
+        f.start("", &(verified_gate() + CONSUME));
+        let raw = f.ctx.gate_authorization_request("run", None).unwrap();
+        let signed = sign_gate(&f, &raw, transist::GateOutcome::Approved);
+        let accepted = f.ctx.record_signed_gate_decision(&signed).unwrap().value;
+        transist_core::set(fault);
+        let interrupted = f.ctx.run_started_run("run");
+        transist_core::clear();
+        assert!(interrupted.is_err());
+        let restarted = TransistContext::with_home(&f.workspace, &f.home);
+        assert_eq!(restarted.run_started_run("run").unwrap().status, "success");
+        assert_eq!(
+            restarted
+                .record_signed_gate_decision(&signed)
+                .unwrap()
+                .value,
+            accepted
+        );
+        assert_eq!(
+            fs::read_dir(f.run_root().join("gates/accepted"))
+                .unwrap()
+                .count(),
+            1
+        );
+        assert_eq!(f.state()["steps"]["consume"]["executions"], 1);
+    }
+}
+
+#[test]
+fn gate_authorization_commit_recovers_child_and_serializes_receipts() {
+    let f = Fixture::new();
+    fs::write(
+        f.root.join("child.yaml"),
+        format!(
+            "schema: transist.module.v1\nid: child\nversion: 0.1.0\nsteps:\n{}",
+            verified_gate()
+        ),
+    )
+    .unwrap();
+    f.start(
+        "modules: {child: {path: child.yaml}}\n",
+        &("  - id: child\n    module: child\n".to_owned()
+            + &CONSUME.replace(", reviewed_by: review", "")),
+    );
+    let raw = f.ctx.gate_authorization_request("run", None).unwrap();
+    let request: Value = serde_json::from_slice(&raw).unwrap();
+    let approved = sign_gate(&f, &raw, transist::GateOutcome::Approved);
+    let rejected = sign_gate(&f, &raw, transist::GateOutcome::Rejected);
+    let barrier = std::sync::Barrier::new(2);
+    let wins = std::thread::scope(|scope| {
+        let launch = |signed: Vec<u8>| {
+            let barrier = &barrier;
+            let context = TransistContext::with_home(&f.workspace, &f.home);
+            scope.spawn(move || {
+                barrier.wait();
+                context
+                    .record_signed_gate_decision(&signed)
+                    .ok()
+                    .map(|receipt| receipt.value)
+            })
+        };
+        let a = launch(approved);
+        let b = launch(rejected);
+        [a.join().unwrap(), b.join().unwrap()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(wins.len(), 1);
+    let child = f.ctx.run_root(request["run_id"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        fs::read_dir(child.join("gates/accepted")).unwrap().count(),
+        1
+    );
+    let decision = wins[0].projection().unwrap().1.decision;
+    let restarted = TransistContext::with_home(&f.workspace, &f.home);
+    assert_eq!(
+        restarted.run_started_run("run").unwrap().status,
+        if decision == "approved" {
+            "success"
+        } else {
+            "failed"
+        }
+    );
+    assert_eq!(
+        read(&child.join("state.json"))["steps"]["review"]["executions"],
+        2
+    );
+}
+
+#[test]
+fn gate_authorization_commit_denies_revoked_grant_and_recovers_lost_reply() {
+    use transist::approver_registry::{ApproverUpdate, LockedApproverRegistry};
+    use transist_storage_local::fault_injection as faults;
+    let f = Fixture::new();
+    f.start("", &(verified_gate() + CONSUME));
+    let raw = f.ctx.gate_authorization_request("run", None).unwrap();
+    let signed = sign_gate(&f, &raw, transist::GateOutcome::Approved);
+    let registry = || LockedApproverRegistry::open(&f.home).unwrap();
+    let grant = registry().show("test-reviewer").unwrap().grants[0].clone();
+    registry()
+        .update("test-reviewer", ApproverUpdate::Revoke(grant.clone()))
+        .unwrap();
+    assert!(f.ctx.record_signed_gate_decision(&signed).is_err());
+    registry()
+        .update("test-reviewer", ApproverUpdate::Grant(grant.clone()))
+        .unwrap();
+    let receipts = f.run_root().join("gates/accepted");
+    transist_storage_local::create_dir_all_durable(&receipts).unwrap();
+    faults::set(faults::FAULT_WRITE_NEW_FILE);
+    let before = f.ctx.record_signed_gate_decision(&signed);
+    faults::clear();
+    assert!(before.is_err());
+    assert_eq!(fs::read_dir(&receipts).unwrap().count(), 0);
+    faults::set(faults::FAULT_GATE_AFTER_ACCEPTANCE);
+    let lost = f.ctx.record_signed_gate_decision(&signed);
+    faults::clear();
+    assert!(lost.is_err());
+    assert_eq!(fs::read_dir(&receipts).unwrap().count(), 1);
+    registry()
+        .update("test-reviewer", ApproverUpdate::Disable)
+        .unwrap();
+    assert!(f.ctx.record_signed_gate_decision(&signed).is_ok());
+    assert_eq!(f.resume(), "success");
+}
+
+#[test]
+fn gate_authorization_commit_rejection_does_not_dispatch_consumer() {
+    let f = Fixture::new();
+    f.start("", &(verified_gate() + CONSUME));
+    let signed = sign_gate(
+        &f,
+        &f.ctx.gate_authorization_request("run", None).unwrap(),
+        transist::GateOutcome::Rejected,
+    );
+    f.ctx.record_signed_gate_decision(&signed).unwrap();
+    assert_eq!(f.resume(), "failed");
+    assert!(!f.workspace.join("startups").exists());
 }
 
 #[test]

@@ -750,6 +750,26 @@ pub struct DocumentOutput {
 
 /// Port used by the kernel to persist run state, step state, and step executions.
 pub trait RunStorePort: Send + Sync {
+    /// Loads an immutable accepted decision by its owning run and request ID.
+    fn load_accepted_gate_decision(
+        &self,
+        _run_id: &str,
+        _request_id: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    /// Publishes one acceptance under current registry authorization. The kernel caller
+    /// holds the root lease and supplies a verifier to run under the registry lock.
+    fn commit_authorized_gate_decision(
+        &self,
+        _request: &transist_protocol::gate_authorization::GateAuthorizationRequest,
+        _payload: &transist_protocol::gate_authorization::GateDecisionPayload,
+        _verify: &mut dyn FnMut(crate::gate_authorization::AuthorizedApprover) -> Result<Vec<u8>>,
+    ) -> Result<()> {
+        anyhow::bail!("approver registry unavailable")
+    }
+
     /// Loads the stable audience for gate requests in this home.
     fn gate_installation_id(&self) -> Result<String> {
         anyhow::bail!("gate installation identity unavailable")
