@@ -17,6 +17,19 @@ impl RuntimeKernel {
         home_dir: &Path,
         raw: &[u8],
     ) -> Result<KernelOperationOutcome<AcceptedGateDecision>> {
+        let outcome = self.submit_signed_gate_decision(home_dir, raw)?;
+        Ok(KernelOperationOutcome {
+            value: outcome.value.0,
+            lease_release_warning: outcome.lease_release_warning,
+        })
+    }
+
+    /// Records a decision and reports a root to re-enter only for new acceptance.
+    pub fn submit_signed_gate_decision(
+        &self,
+        home_dir: &Path,
+        raw: &[u8],
+    ) -> Result<KernelOperationOutcome<(AcceptedGateDecision, Option<String>)>> {
         let decision = parse_signed_gate_decision(raw)?;
         let payload = decision.payload();
         let store = self.services.run_store.as_ref();
@@ -39,7 +52,7 @@ impl RuntimeKernel {
                 {
                     bail!("gate_request_already_decided");
                 }
-                return Ok(accepted);
+                return Ok((accepted, None));
             }
             let run = store
                 .load_run(&payload.run_id)?
@@ -74,7 +87,10 @@ impl RuntimeKernel {
                 receipt = Some(accepted);
                 Ok(bytes)
             })?;
-            receipt.context("gate_acceptance_receipt_missing")
+            Ok((
+                receipt.context("gate_acceptance_receipt_missing")?,
+                Some(lease.root_run_id.clone()),
+            ))
         })();
         self.finish_mutation_operation(operation, lease, "signed gate decision acceptance")
     }

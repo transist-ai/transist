@@ -445,6 +445,39 @@ fn gate_authorization_commit_denies_revoked_grant_and_recovers_lost_reply() {
 }
 
 #[test]
+fn gate_authorization_cli_upgrades_legacy_pending_and_recorded_waits() {
+    for recorded in [false, true] {
+        let f = Fixture::new();
+        f.start("", &(GATE.to_owned() + CONSUME));
+        if recorded {
+            f.decide(GateDecision::Approved);
+        }
+        let path = f.run_root().join("state.json");
+        let mut state = read(&path);
+        // Model the saved governed posture of a pre-upgrade wait. Its immutable
+        // execution, review binding and (when present) old decision are unchanged.
+        state["runtime_mode"] = "governed".into();
+        write(&path, &state);
+        if recorded {
+            assert_eq!(f.resume(), "blocked");
+            assert!(!f.workspace.join("startups").exists());
+        }
+        let raw = f.ctx.gate_authorization_request("run", None).unwrap();
+        let request: Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(request["execution"], 1);
+        assert_eq!(f.ctx.gate_authorization_request("run", None).unwrap(), raw);
+        assert!(
+            f.ctx
+                .record_gate_decision_with_input("run", None, GateDecision::Approved, input())
+                .is_err()
+        );
+        let signed = sign_gate(&f, &raw, transist::GateOutcome::Approved);
+        f.ctx.record_signed_gate_decision(&signed).unwrap();
+        assert_eq!(f.resume(), "success");
+    }
+}
+
+#[test]
 fn gate_authorization_commit_rejection_does_not_dispatch_consumer() {
     let f = Fixture::new();
     f.start("", &(verified_gate() + CONSUME));

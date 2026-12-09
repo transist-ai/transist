@@ -34,6 +34,35 @@ pub struct TransistContext {
 }
 
 impl TransistContext {
+    /// Reads the effective verification requirement of the current blocked gate.
+    pub fn gate_authorization_required(&self, run_id: &str) -> Result<bool> {
+        let target = crate::application::runs::resolve_blocked_gate(self.home_dir(), run_id)?;
+        crate::composition::default_runtime_kernel(
+            &self.router_cache,
+            self.repo_root(),
+            self.home_dir(),
+        )?
+        .gate_authorization_required(&target.run_id, &target.step_id)
+    }
+
+    /// Accepts a signed decision and returns a root to re-enter on first acceptance only.
+    pub fn submit_signed_gate_decision(
+        &self,
+        raw: &[u8],
+    ) -> Result<
+        transist_core::KernelOperationOutcome<(
+            transist_core::gate_authorization::AcceptedGateDecision,
+            Option<String>,
+        )>,
+    > {
+        crate::composition::default_runtime_kernel(
+            &self.router_cache,
+            self.repo_root(),
+            self.home_dir(),
+        )?
+        .submit_signed_gate_decision(self.home_dir(), raw)
+    }
+
     /// Records a verified decision without starting or resuming execution.
     #[doc(hidden)]
     pub fn record_signed_gate_decision(
@@ -68,7 +97,12 @@ impl TransistContext {
             self.repo_root(),
             self.home_dir(),
         )?;
-        kernel.gate_authorization_request(&target.run_id, &target.step_id, &target.gate_id)
+        kernel.export_gate_authorization_request(
+            self.home_dir(),
+            &target.run_id,
+            &target.step_id,
+            &target.gate_id,
+        )
     }
 
     /// Creates a context with a per-repository home outside the workspace.

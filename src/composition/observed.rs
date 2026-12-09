@@ -19,6 +19,14 @@ impl ObservedRunStore {
     }
 }
 impl RunStorePort for ObservedRunStore {
+    fn load_upgraded_gate_request(&self, run_id: &str, step: &str) -> Result<Option<Vec<u8>>> {
+        self.inner.load_upgraded_gate_request(run_id, step)
+    }
+
+    fn store_upgraded_gate_request(&self, run_id: &str, step: &str, raw: &[u8]) -> Result<()> {
+        self.inner.store_upgraded_gate_request(run_id, step, raw)
+    }
+
     fn load_accepted_gate_decision(
         &self,
         run_id: &str,

@@ -750,6 +750,15 @@ pub struct DocumentOutput {
 
 /// Port used by the kernel to persist run state, step state, and step executions.
 pub trait RunStorePort: Send + Sync {
+    /// Reads the immutable request issued for a legacy gate during upgrade.
+    fn load_upgraded_gate_request(&self, _run_id: &str, _step: &str) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    /// Publishes an upgrade request without replacing the original execution record.
+    fn store_upgraded_gate_request(&self, _run_id: &str, _step: &str, _raw: &[u8]) -> Result<()> {
+        anyhow::bail!("gate request upgrade storage unavailable")
+    }
     /// Loads an immutable accepted decision by its owning run and request ID.
     fn load_accepted_gate_decision(
         &self,

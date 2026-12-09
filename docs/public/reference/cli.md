@@ -364,6 +364,19 @@ Each grant covers one workflow version, gate and outcome (`approved`, `rejected`
 or `request_changes`). Rotation keeps grants and does not enable a disabled
 approver. Removed identities and retired keys cannot be reused.
 
+For a verified wait, `transist runs gate request <run-id> --output request.json`
+exports the exact request and reports its SHA-256 separately. Obtain that digest
+from the trusted runtime console before signing on the administrative machine.
+`transist runs gate submit signed.json` reports acceptance before trying to resume
+the run. An identical submission returns the existing receipt. If re-entry was
+interrupted, inspect the run and use the ordinary recovery command.
+
+When upgrading a home, an old unsigned pending decision cannot resolve a gate
+that requires verification. The request command can issue a fresh request only
+if the runtime can prove the saved wait, owner, posture, and exact review. If it
+cannot, preserve the old home and start a fresh reviewed run in a compatible new
+home. Completed old decisions remain inspectable as self-asserted.
+
 ## Trust Management
 
 ### `trust import <trust-root-file>`

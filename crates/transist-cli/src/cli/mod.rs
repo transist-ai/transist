@@ -522,13 +522,14 @@ pub enum RunsSubcommand {
 #[derive(Debug, Subcommand)]
 pub enum GateSubcommand {
     /// Export the exact waiting authorization request and report its SHA-256 digest.
-    #[command(hide = true)]
     Request {
         run_id: String,
         gate_id: Option<String>,
         #[arg(long)]
         output: PathBuf,
     },
+    /// Accept a signed gate decision and resume the run on first acceptance.
+    Submit { signed_file: PathBuf },
     /// Record an approval decision for a manual gate and resume the run.
     Approve {
         /// Run id to target. The top-level/root run id is usually enough.

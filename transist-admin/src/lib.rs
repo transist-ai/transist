@@ -43,3 +43,4 @@ pub use signature::{
     save_signature_envelope, save_trust_root, sha256_hex, verifying_key_from_trust_root,
 };
 pub use verify::{SignatureVerification, verify_plugin, verify_workflow, verify_workflow_snapshot};
+pub mod gate;

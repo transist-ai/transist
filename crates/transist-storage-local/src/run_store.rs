@@ -326,7 +326,36 @@ fn accepted_gate_decision_path(
         .join(format!("{request_id}.json")))
 }
 
+fn upgraded_gate_request_path(home: &std::path::Path, run_id: &str, step: &str) -> Result<PathBuf> {
+    transist_protocol::validate_identifier(transist_protocol::IdentifierKind::StepId, step)?;
+    Ok(run_paths::gates_dir(home, run_id)?
+        .join("upgraded")
+        .join(format!("{step}.json")))
+}
+
 impl RunStorePort for LocalRunStore {
+    fn load_upgraded_gate_request(&self, run_id: &str, step: &str) -> Result<Option<Vec<u8>>> {
+        let path = upgraded_gate_request_path(&self.config.root, run_id, step)?;
+        match read_regular_file_no_follow(&path) {
+            Ok(raw) => Ok(Some(raw)),
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn store_upgraded_gate_request(&self, run_id: &str, step: &str, raw: &[u8]) -> Result<()> {
+        crate::atomic_io::write_new_file(
+            &upgraded_gate_request_path(&self.config.root, run_id, step)?,
+            raw,
+        )
+    }
+
     fn load_accepted_gate_decision(
         &self,
         run_id: &str,

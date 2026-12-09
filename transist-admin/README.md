@@ -270,3 +270,18 @@ cargo test --test admin_tooling_digest_parity
 scripts/ci/check_no_runtime_signing.sh
 scripts/ci/check_workspace_dependencies.sh
 ```
+# Offline gate signing (next minor)
+
+Read the expected digest from the trusted runtime console, independently of the
+request file. Obtain the reviewed document content locally and check its digest
+against the requested revision. Keep the private key on the signing machine.
+
+```bash
+transist-admin gate sign --request request.json --expected-sha256 "$REQUEST_DIGEST" \
+  --private-key-file reviewer.key --decision approved --reason 'Reviewed the exact revision' \
+  --output signed.json
+```
+
+Check the displayed audience, gate, document revisions, decision, and reason.
+Type `sign` to confirm. Cancellation produces no file. Transfer the signed file
+back to the runtime to submit it.

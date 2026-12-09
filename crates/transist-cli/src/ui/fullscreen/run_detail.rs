@@ -1345,9 +1345,14 @@ pub(super) fn execute_run_detail_action(
         )));
     };
     let prepared_gate_input = match &resolved.execution {
-        SuggestedActionExecution::Approve { reason, .. }
-        | SuggestedActionExecution::Reject { reason, .. }
-        | SuggestedActionExecution::RequestChanges { reason, .. } => {
+        SuggestedActionExecution::Approve { run_id, reason, .. }
+        | SuggestedActionExecution::Reject { run_id, reason, .. }
+        | SuggestedActionExecution::RequestChanges { run_id, reason, .. } => {
+            if context.gate_authorization_required(run_id)? {
+                return Ok(RunDetailActionOutcome::Stay(Some(
+                    "Verified gate decision required. Use runs gate request, transist-admin gate sign, and runs gate submit.".into(),
+                )));
+            }
             let Some(input) = gate_decision_input_for_tui(prompt, context, reason.clone())? else {
                 return Ok(RunDetailActionOutcome::Stay(Some(
                     "Gate decision canceled. Set a gate actor in user config to avoid this prompt."

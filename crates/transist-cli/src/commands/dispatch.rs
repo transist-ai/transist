@@ -11,8 +11,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::IsTerminal;
 use std::io::Write;
+use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -928,6 +928,40 @@ pub(crate) fn dispatch(
                 }
                 RunsSubcommand::Gate { command } => {
                     let (run_id, gate_id, actor, reason, decision) = match command {
+                        GateSubcommand::Submit { signed_file } => {
+                            let mut bytes = Vec::new();
+                            fs::File::open(signed_file)?
+                                .take((transist::MAX_SIGNED_DECISION_BYTES + 1) as u64)
+                                .read_to_end(&mut bytes)?;
+                            let outcome = context.submit_signed_gate_decision(&bytes)?;
+                            let (accepted, root) = outcome.value;
+                            let (request, record) = accepted.projection()?;
+                            emit_json_output(
+                                prompt,
+                                "transist runs gate submit",
+                                &serde_json::json!({
+                                    "request_id": request.request_id, "run_id": request.run_id,
+                                    "gate_id": request.gate_id, "decision": record.decision,
+                                    "accepted_at_ms": accepted.accepted_at_ms, "new_acceptance": root.is_some(),
+                                }),
+                            )?;
+                            if let Some(warning) = outcome.lease_release_warning {
+                                eprintln!(
+                                    "warning: gate decision committed with a lease release warning: {}",
+                                    warning.message
+                                );
+                            }
+                            if let Some(root) = root {
+                                let reentry = (|| {
+                                    let action = reentry_runner_action_for_run(&context, &root)?;
+                                    execute_runner_action(&context, prompt, &action, ui_mode)
+                                })();
+                                reentry.with_context(|| {
+                                    format!("decision accepted; re-entry failed for run '{root}'")
+                                })?;
+                            }
+                            return Ok(0);
+                        }
                         GateSubcommand::Request {
                             run_id,
                             gate_id,
@@ -984,6 +1018,11 @@ pub(crate) fn dispatch(
                             transist::GateDecision::RequestChanges,
                         ),
                     };
+                    if context.gate_authorization_required(&run_id)? {
+                        bail!(
+                            "verified gate decision required: use 'transist runs gate request', 'transist-admin gate sign', then 'transist runs gate submit'"
+                        );
+                    }
                     let gate_result = context.record_gate_decision_with_input(
                         &run_id,
                         gate_id.as_deref(),
