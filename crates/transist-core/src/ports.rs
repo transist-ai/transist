@@ -750,6 +750,11 @@ pub struct DocumentOutput {
 
 /// Port used by the kernel to persist run state, step state, and step executions.
 pub trait RunStorePort: Send + Sync {
+    /// Loads the stable audience for gate requests in this home.
+    fn gate_installation_id(&self) -> Result<String> {
+        anyhow::bail!("gate installation identity unavailable")
+    }
+
     /// Returns document support composed with this same execution-record store.
     /// Backends without support must reject recipes with document declarations.
     fn document_store(&self) -> Option<&dyn DocumentStorePort> {

@@ -12,6 +12,7 @@ mod helpers;
 pub mod service;
 pub use service::RunService;
 
+pub(crate) use gates::resolve_blocked_gate;
 pub use gates::{
     GateDecision, GateDecisionInput, GateDecisionReport, resolve_gate_actor_identity_in_home,
 };

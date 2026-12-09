@@ -79,10 +79,10 @@ pub fn resolve_gate_actor_identity_in_home(home_dir: &Path) -> Result<Option<Str
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct BlockedGateResolution {
-    pub(super) run_id: String,
-    pub(super) step_id: String,
-    pub(super) gate_id: String,
+pub(crate) struct BlockedGateResolution {
+    pub(crate) run_id: String,
+    pub(crate) step_id: String,
+    pub(crate) gate_id: String,
 }
 
 /// Result of recording a gate decision without re-entering its run.
@@ -247,7 +247,7 @@ fn ensure_gate_decision_capability(
     Ok(root_run_id)
 }
 
-pub(super) fn resolve_blocked_gate(home_dir: &Path, run_id: &str) -> Result<BlockedGateResolution> {
+pub(crate) fn resolve_blocked_gate(home_dir: &Path, run_id: &str) -> Result<BlockedGateResolution> {
     let mut visited = BTreeSet::new();
     resolve_blocked_gate_recursive(home_dir, run_id, run_id, &mut visited)
 }

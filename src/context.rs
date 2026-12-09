@@ -34,6 +34,25 @@ pub struct TransistContext {
 }
 
 impl TransistContext {
+    /// Reads the exact local bytes for the current gate request, resolving contained runs.
+    #[doc(hidden)]
+    pub fn gate_authorization_request(
+        &self,
+        run_id: &str,
+        gate_id: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        let target = crate::application::runs::resolve_blocked_gate(self.home_dir(), run_id)?;
+        if gate_id.is_some_and(|id| id != target.gate_id) {
+            anyhow::bail!("requested gate is not currently waiting");
+        }
+        let kernel = crate::composition::default_runtime_kernel(
+            &self.router_cache,
+            self.repo_root(),
+            self.home_dir(),
+        )?;
+        kernel.gate_authorization_request(&target.run_id, &target.step_id, &target.gate_id)
+    }
+
     /// Creates a context with a per-repository home outside the workspace.
     pub fn repo_local(repo_root: impl Into<PathBuf>) -> Self {
         let repo_root = repo_root.into();

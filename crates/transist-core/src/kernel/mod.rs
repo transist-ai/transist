@@ -9,6 +9,7 @@ mod cleanup;
 mod document_reviews;
 mod documents;
 mod failure_mapping;
+mod gate_requests;
 mod gates;
 mod inputs;
 mod preflight;

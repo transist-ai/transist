@@ -316,6 +316,10 @@ fn malformed_history_file_belongs_to_gate(
 }
 
 impl RunStorePort for LocalRunStore {
+    fn gate_installation_id(&self) -> Result<String> {
+        Ok(crate::Installation::load(&self.config.root)?.id)
+    }
+
     fn document_store(&self) -> Option<&dyn transist_core::ports::DocumentStorePort> {
         Some(self)
     }

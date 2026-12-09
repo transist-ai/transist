@@ -19,6 +19,10 @@ impl ObservedRunStore {
     }
 }
 impl RunStorePort for ObservedRunStore {
+    fn gate_installation_id(&self) -> Result<String> {
+        self.inner.gate_installation_id()
+    }
+
     fn document_store(&self) -> Option<&dyn transist_core::ports::DocumentStorePort> {
         self.inner.document_store()
     }

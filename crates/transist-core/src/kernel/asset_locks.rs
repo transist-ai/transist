@@ -557,6 +557,7 @@ mod tests {
             cleanup: None,
             preflight: None,
             trusted_execution_mode: false,
+            verified_gate_authorization: false,
             trust_decision: None,
             local_only_mode: false,
             runtime_mode: "unknown".to_string(),

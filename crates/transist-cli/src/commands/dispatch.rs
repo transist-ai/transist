@@ -928,6 +928,25 @@ pub(crate) fn dispatch(
                 }
                 RunsSubcommand::Gate { command } => {
                     let (run_id, gate_id, actor, reason, decision) = match command {
+                        GateSubcommand::Request {
+                            run_id,
+                            gate_id,
+                            output,
+                        } => {
+                            let bytes =
+                                context.gate_authorization_request(&run_id, gate_id.as_deref())?;
+                            fs::OpenOptions::new()
+                                .write(true)
+                                .create_new(true)
+                                .open(&output)?
+                                .write_all(&bytes)?;
+                            emit_json_output(
+                                prompt,
+                                "transist runs gate request",
+                                &serde_json::json!({"sha256": transist::gate_authorization_request_digest(&bytes)}),
+                            )?;
+                            return Ok(0);
+                        }
                         GateSubcommand::Approve {
                             run_id,
                             gate_id,

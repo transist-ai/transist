@@ -339,6 +339,14 @@ pub fn validate_document_reviews(recipe: &crate::Recipe) -> Result<(), String> {
         .iter()
         .chain(recipe.cleanup.iter().map(|s| &s.step))
     {
+        if let Some(value) = step.with.get("verified_authorization")
+            && (!matches!(&step.execution, crate::StepExecutionDescriptor::Control { primitive } if primitive == "control.gate.manual")
+                || !matches!(value, crate::KernelValue::Bool(_)))
+        {
+            return Err(
+                "verified_authorization requires a literal boolean on a manual gate".into(),
+            );
+        }
         for name in gate_review_documents(step)? {
             if !recipe.documents.contains_key(&name) {
                 return Err(format!("undeclared review document '{name}'"));

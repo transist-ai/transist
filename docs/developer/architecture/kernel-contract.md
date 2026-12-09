@@ -28,6 +28,19 @@ This contract protects the local runtime behavior that must not drift silently w
 
 ## Protected v1 Behavior
 
+### Verified gate request binding (next minor)
+
+- Run birth stores a verification floor for governed or trusted execution.
+  Contained runs inherit it. Stricter current posture and a pinned manual
+  gate's literal `with.verified_authorization: true` also require verification.
+- The first blocked execution stores the exact request bytes with its result.
+  Waiting retries keep those bytes and the initial execution number. A new
+  activation gets a fresh request ID. Export checks the immutable execution,
+  installation, owning gate and current document revision IDs before returning
+  the bytes. A new revision with identical content still invalidates the request.
+- Request storage and export are separate from signature acceptance. Do not
+  ship an intermediate build as verified gate authorization.
+
 ### 1. Workflow Execution Semantics
 
 - **Release Trust Boundary**: Ordinary SemVer plugin releases, including `0.x.y`

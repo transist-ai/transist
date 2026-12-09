@@ -2134,6 +2134,23 @@ impl RuntimeKernel {
         if lineage.root_run_id.is_empty() {
             lineage.root_run_id = run_id.clone();
         }
+        let inherited_gate_floor = if let Some(parent) = &lineage.parent_run_id {
+            let parent = self
+                .services
+                .run_store
+                .load_run(parent)?
+                .context("parent run missing")?;
+            super::gate_requests::run_gate_floor(&parent)
+        } else if let Some(source) = &lineage.source_run_id {
+            let source = self
+                .services
+                .run_store
+                .load_run(source)?
+                .context("replay source run missing")?;
+            super::gate_requests::run_gate_floor(&source)
+        } else {
+            false
+        };
         let mut record = PersistedRunRecord::from_snapshot(
             snapshot,
             Some(recipe_snapshot),
@@ -2147,6 +2164,8 @@ impl RuntimeKernel {
         record.trust_decision = trust_decision;
         record.local_only_mode = local_only_mode;
         record.runtime_mode = self.posture.operating_mode.as_str().to_string();
+        record.verified_gate_authorization =
+            inherited_gate_floor || super::gate_requests::run_gate_floor(&record);
         record.policy_profile = self.posture.policy_profile.clone();
         record.capability_enforcement = self.posture.capability_enforcement.clone();
         record.test_mode = crate::kernel::test_mode::is_test_workflow(&recipe.workflow.version);
@@ -2745,6 +2764,13 @@ impl RuntimeKernel {
                             .message
                             .unwrap_or_else(|| "approval capability was not granted".to_string()),
                     ));
+                } else if result.status == "blocked" {
+                    self.attach_gate_authorization_request(
+                        persisted_record,
+                        step,
+                        step_state,
+                        &mut result,
+                    )?;
                 }
                 LoadedStepExecution {
                     result,

@@ -764,6 +764,9 @@ pub struct PersistedRunRecord {
     /// Whether trusted-execution mode is enforced for this run.
     #[serde(default)]
     pub trusted_execution_mode: bool,
+    /// Run-wide floor for verified gate authorization, inherited by children.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub verified_gate_authorization: bool,
     /// Persisted trusted-execution decision for this run when the mode is enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust_decision: Option<TrustDecisionRecord>,
@@ -849,6 +852,7 @@ impl PersistedRunRecord {
             cleanup: None,
             preflight: None,
             trusted_execution_mode: false,
+            verified_gate_authorization: false,
             trust_decision: None,
             local_only_mode: false,
             runtime_mode: default_runtime_mode(),

@@ -120,6 +120,113 @@ fn write(path: &Path, value: &Value) {
     fs::write(path, serde_json::to_vec_pretty(value).unwrap()).unwrap();
 }
 
+fn verified_gate() -> String {
+    GATE.replace(
+        "review_documents:",
+        "verified_authorization: true, review_documents:",
+    )
+}
+
+#[test]
+fn gate_authorization_request_survives_restart_and_binds_home_and_run() {
+    let f = Fixture::new();
+    let steps = verified_gate() + CONSUME;
+    f.start("", &steps);
+    let raw = f.ctx.gate_authorization_request("run", None).unwrap();
+    let first: Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(first["execution"], 1);
+    assert_eq!(first["review_request"], f.request());
+    assert_eq!(
+        f.ctx
+            .gate_authorization_request("run", Some("operator-review"))
+            .unwrap(),
+        raw
+    );
+    assert!(
+        f.ctx
+            .gate_authorization_request("run", Some("other"))
+            .is_err()
+    );
+    let restarted = TransistContext::with_home(&f.workspace, &f.home);
+    assert_eq!(restarted.run_started_run("run").unwrap().status, "blocked");
+    assert_eq!(
+        restarted.gate_authorization_request("run", None).unwrap(),
+        raw
+    );
+    restarted
+        .prepare_workflow("reviews@0.1.0", Some("other-run"), BTreeMap::new())
+        .unwrap();
+    assert_eq!(
+        restarted.run_started_run("other-run").unwrap().status,
+        "blocked"
+    );
+    let other: Value = serde_json::from_slice(
+        &restarted
+            .gate_authorization_request("other-run", None)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(other["installation_id"], first["installation_id"]);
+    assert_eq!(other["run_id"], "other-run");
+    assert_ne!(other["request_id"], first["request_id"]);
+    let independent = Fixture::new();
+    independent.start("", &steps);
+    let other: Value = serde_json::from_slice(
+        &independent
+            .ctx
+            .gate_authorization_request("run", None)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_ne!(other["installation_id"], first["installation_id"]);
+    assert_ne!(other["request_id"], first["request_id"]);
+}
+
+#[test]
+fn gate_authorization_request_resolves_child_without_document_or_grant() {
+    let f = Fixture::new();
+    let steps = "  - id: review\n    control: control.gate.manual\n    with: {gate_id: operator-review, verified_authorization: true}\n";
+    fs::write(
+        f.root.join("child.yaml"),
+        format!("schema: transist.module.v1\nid: child\nversion: 0.1.0\nsteps:\n{steps}"),
+    )
+    .unwrap();
+    f.start(
+        "modules: {child: {path: child.yaml}}\n",
+        &("  - id: child\n    module: child\n".to_owned()
+            + &CONSUME.replace(", reviewed_by: review", "")),
+    );
+    let raw = f.ctx.gate_authorization_request("run", None).unwrap();
+    let request: Value = serde_json::from_slice(&raw).unwrap();
+    let child_id = request["run_id"].as_str().unwrap();
+    assert_ne!(child_id, "run");
+    assert_eq!(request["step_id"], "review");
+    assert!(request["review_request"].is_null());
+    assert_eq!(
+        f.ctx.gate_authorization_request(child_id, None).unwrap(),
+        raw
+    );
+    assert!(!f.home.join("policy/approvers.json").exists());
+}
+
+#[test]
+fn gate_authorization_request_changes_id_on_new_loop_activation() {
+    let f = Fixture::new();
+    let loop_step = "  - id: repeat\n    control: control.noop\n    loop:\n      body: [{ref: review}]\n      until: 'false'\n      max_iters: 3\n";
+    f.start("", &(loop_step.to_owned() + &verified_gate() + CONSUME));
+    let raw = f.ctx.gate_authorization_request("run", None).unwrap();
+    let initial: Value = serde_json::from_slice(&raw).unwrap();
+    // At this intermediate step, the legacy decision path still drives re-entry.
+    f.decide(GateDecision::RequestChanges);
+    assert_eq!(f.resume(), "blocked");
+    let raw = f.ctx.gate_authorization_request("run", None).unwrap();
+    let next: Value = serde_json::from_slice(&raw).unwrap();
+    assert_ne!(initial["request_id"], next["request_id"]);
+    assert_eq!(initial["run_id"], next["run_id"]);
+    assert_eq!(initial["gate_id"], next["gate_id"]);
+    assert_eq!(next["execution"], 2);
+}
+
 #[test]
 fn approval_persists_exact_request_and_allows_private_consumption() {
     let f = Fixture::new();
@@ -242,13 +349,28 @@ fn restart_waiting_preserves_the_original_immutable_request() {
 
 #[test]
 fn waiting_request_does_not_follow_a_new_committed_head_and_old_content_stays_inspectable() {
+    exercise_new_head(false);
+}
+
+#[test]
+fn gate_authorization_request_rejects_stale_revision_even_with_identical_bytes() {
+    exercise_new_head(true);
+}
+
+fn exercise_new_head(verified: bool) {
     use transist::InspectionQueryPort;
     use transist_core::ports::{
         DocumentOutput, DocumentStorePort, RunStorePort, RunStoreStepExecution,
     };
     let f = Fixture::new();
     let writer = "  - id: replace\n    uses: process:fixture.documents/call\n    with: {ops: [{path: {$document: file, access: write}, op: write, content: later}]}\n";
-    f.start("", &(GATE.to_string() + writer + CONSUME));
+    let gate = if verified {
+        verified_gate()
+    } else {
+        GATE.into()
+    };
+    f.start("", &(gate + writer + CONSUME));
+    let authorization = verified.then(|| f.ctx.gate_authorization_request("run", None).unwrap());
     let original = f.request();
     // Controlled successful publication while the root runner is stopped at its gate.
     let store = transist_storage_local::LocalRunStore::new(
@@ -260,7 +382,7 @@ fn waiting_request_does_not_follow_a_new_committed_head_and_old_content_stays_in
     step.status = transist_core::KernelStepStatus::Running;
     store.update_run_state("run", &run).unwrap();
     let path = f.root.join("publication");
-    fs::write(&path, "later").unwrap();
+    fs::write(&path, if verified { "initial" } else { "later" }).unwrap();
     let revisions = store
         .prepare_document_revisions(
             "run",
@@ -293,6 +415,17 @@ fn waiting_request_does_not_follow_a_new_committed_head_and_old_content_stays_in
     store.reconcile_document_heads("run").unwrap();
     assert_eq!(f.resume(), "blocked");
     assert_eq!(f.request(), original);
+    if let Some(raw) = authorization {
+        assert_eq!(f.state()["steps"]["review"]["last_result"]["output"]["gate_authorization_request_bytes"].as_str().unwrap().as_bytes(), raw);
+        assert!(
+            f.ctx
+                .gate_authorization_request("run", None)
+                .unwrap_err()
+                .to_string()
+                .contains("stale gate review revision")
+        );
+        return;
+    }
     let query = transist::TransistInspectionContext::with_home(&f.workspace, &f.home);
     let old_id = original["review_documents"][0]["revision_id"]
         .as_str()

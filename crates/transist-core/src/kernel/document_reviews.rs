@@ -63,7 +63,7 @@ impl RuntimeKernel {
         }))
     }
 
-    fn validate_review_request(
+    pub(super) fn validate_review_request(
         &self,
         step: &transist_protocol::RecipeStep,
         request: &GateReviewRequest,
@@ -399,7 +399,7 @@ impl RuntimeKernel {
     }
 }
 
-fn review_from_result(result: &ExecutionResult) -> Result<Option<GateReviewRequest>> {
+pub(super) fn review_from_result(result: &ExecutionResult) -> Result<Option<GateReviewRequest>> {
     result
         .output
         .get("review_request")

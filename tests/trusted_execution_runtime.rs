@@ -85,6 +85,35 @@ steps:
     Ok(workflow)
 }
 
+#[test]
+fn gate_authorization_request_retains_forced_trust_in_standalone() -> Result<()> {
+    let temp = tempdir()?;
+    let repo = temp.path();
+    let home = transist::repo_local_home_dir(repo);
+    transist::init_home_dir_with_mode(&home, transist::RuntimeOperatingMode::Standalone)?;
+    import_test_trust_root(&home, repo)?;
+    let ctx = TransistContext::with_home(repo, &home);
+    ctx.compile_flow_file_with_trust(&write_trusted_gate_workflow(repo)?, true)?;
+    ctx.prepare_workflow_with_trust(
+        "trusted.source@v1",
+        Some("trusted-run"),
+        Default::default(),
+        true,
+        false,
+    )?;
+    let restarted = TransistContext::with_home(repo, &home);
+    assert_eq!(restarted.run_started_run("trusted-run")?.status, "blocked");
+    let raw = restarted.gate_authorization_request("trusted-run", None)?;
+    let request: serde_json::Value = serde_json::from_slice(&raw)?;
+    assert_eq!(request["gate_id"], "review");
+    assert_eq!(request["run_id"], "trusted-run");
+    assert_eq!(
+        serde_json::to_value(restarted.runs_show("trusted-run")?)?["verified_gate_authorization"],
+        true
+    );
+    Ok(())
+}
+
 fn prepare_governed_nested_gate(root: &Path) -> Result<(PathBuf, TransistContext)> {
     let home_dir = transist::repo_local_home_dir(root);
     transist::init_home_dir_with_mode(&home_dir, transist::RuntimeOperatingMode::Governed)?;
