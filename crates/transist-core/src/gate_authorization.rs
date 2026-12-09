@@ -71,6 +71,38 @@ pub struct AcceptedGateDecision {
     pub accepted_at_ms: u64,
 }
 
+/// Local inspection metadata for a verified receipt. This is not a runtime attestation.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerifiedGateAuthorization {
+    /// Opaque request that the signature authorizes.
+    pub request_id: String,
+    /// Initial waiting execution for the activation.
+    pub execution: u32,
+    /// Public credential fingerprint.
+    pub key_id: String,
+    /// Local display name recorded at acceptance.
+    pub display: String,
+    /// Current exact grant at the time of acceptance.
+    pub grant: ApproverGrant,
+}
+
+impl VerifiedGateAuthorization {
+    /// Builds local metadata from a receipt and its already verified request.
+    pub fn from_receipt(
+        receipt: &AcceptedGateDecision,
+        request: &GateAuthorizationRequest,
+    ) -> Self {
+        Self {
+            request_id: request.request_id.clone(),
+            execution: request.execution,
+            key_id: receipt.approver.key.key_id.clone(),
+            display: receipt.approver.display.clone(),
+            grant: receipt.approver.grant.clone(),
+        }
+    }
+}
+
 impl AcceptedGateDecision {
     /// Schema reserved for a verified, authorized acceptance record.
     pub const SCHEMA: &str = "transist.accepted_gate_decision.v1";

@@ -778,6 +778,7 @@ fn portable_basename(path: &str) -> String {
 impl From<InspectionGateDecision> for GateDecisionSummary {
     fn from(decision: InspectionGateDecision) -> Self {
         let InspectionGateDecision {
+            verified,
             review_request,
             state,
             actor,
@@ -785,6 +786,7 @@ impl From<InspectionGateDecision> for GateDecisionSummary {
             decided_at_ms,
         } = decision;
         Self {
+            verified,
             review_request,
             state,
             actor,

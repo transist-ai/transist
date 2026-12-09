@@ -361,6 +361,9 @@ pub struct RunProviderProvenance {
 /// Persisted approval summary for one manual gate decision.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RunApprovalProvenance {
+    /// Verified credential metadata for the exact accepted request, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified: Option<crate::gate_authorization::VerifiedGateAuthorization>,
     /// Stable gate id.
     pub gate_id: String,
     /// Recorded decision such as `approved` or `rejected`.

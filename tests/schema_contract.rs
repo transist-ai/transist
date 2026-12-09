@@ -1669,6 +1669,40 @@ fn managed_document_binding_schema_enforces_recursive_process_only_action_data()
 }
 
 #[test]
+fn gate_authorization_export_snapshot_schema_accepts_only_closed_statuses() {
+    let schema = compile_repo_schema(&schema_dir().join("inspection/snapshot.v1.schema.json"));
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/inspection-snapshot/gate-authorization-v1");
+    for (index, name) in ["pending", "accepted", "unverified", "legacy"]
+        .into_iter()
+        .enumerate()
+    {
+        let fixture = load_json(&root.join(format!("{name}.json")));
+        assert!(
+            schema.is_valid(&fixture),
+            "invalid {name}: {:?}",
+            schema
+                .iter_errors(&fixture)
+                .map(|err| err.to_string())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(fixture["tree_version"], index + 1);
+    }
+    let fixture = load_json(&root.join("accepted.json"));
+    for value in [
+        serde_json::json!({"status":"pending_verified","decision":"approved"}),
+        serde_json::json!({"status":"accepted_verified"}),
+        serde_json::json!({"status":"accepted_unverified","decision":"approve"}),
+        serde_json::json!({"status":"accepted_verified","decision":"approved","key_id":"secret"}),
+        serde_json::Value::Null,
+    ] {
+        let mut bad = fixture.clone();
+        bad["runs"][0]["gates"][0]["authorization"] = value;
+        assert!(!schema.is_valid(&bad));
+    }
+}
+
+#[test]
 fn document_review_request_and_decision_schema_require_exact_revision_metadata() {
     let schema = compile_repo_schema(&schema_dir().join("runtime/gate-review.v1.schema.json"));
     let revision = transist_protocol::DocumentRevision {

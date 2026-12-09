@@ -788,6 +788,9 @@ pub struct StepDetail {
 #[derive(Debug, Clone, Serialize)]
 /// Manual gate decision summary.
 pub struct GateDecisionSummary {
+    /// Local metadata for a verified credential; omitted for self-asserted decisions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified: Option<transist::VerifiedGateAuthorization>,
     /// Exact immutable request this decision covered, including revision IDs and digests.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review_request: Option<transist::GateReviewRequest>,

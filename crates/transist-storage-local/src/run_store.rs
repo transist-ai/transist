@@ -326,6 +326,37 @@ fn accepted_gate_decision_path(
         .join(format!("{request_id}.json")))
 }
 
+impl LocalRunStore {
+    /// Lists complete immutable receipt records for a run by filename order.
+    pub fn list_accepted_gate_decisions(&self, run_id: &str) -> Result<Vec<(String, Vec<u8>)>> {
+        let directory = run_paths::gates_dir(&self.config.root, run_id)?.join("accepted");
+        match std::fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => anyhow::bail!("invalid gate acceptance directory"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        }
+        let mut rows = Vec::new();
+        for entry in std::fs::read_dir(&directory)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(id) = name
+                .to_str()
+                .filter(|name| !name.starts_with('.'))
+                .and_then(|name| name.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            let bytes = self
+                .load_accepted_gate_decision(run_id, id)?
+                .context("accepted gate receipt disappeared")?;
+            rows.push((id.to_owned(), bytes));
+        }
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(rows)
+    }
+}
+
 fn upgraded_gate_request_path(home: &std::path::Path, run_id: &str, step: &str) -> Result<PathBuf> {
     transist_protocol::validate_identifier(transist_protocol::IdentifierKind::StepId, step)?;
     Ok(run_paths::gates_dir(home, run_id)?

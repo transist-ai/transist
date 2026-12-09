@@ -876,6 +876,7 @@ fn selected_finished_step_details_render_structured_summary() {
             step_id: "review_plan".to_string(),
             created_at_ms: None,
             decision: Some(InspectionGateDecision {
+                verified: None,
                 review_request: None,
                 state: "request_changes".to_string(),
                 actor: Some("reviewer@example.com".to_string()),

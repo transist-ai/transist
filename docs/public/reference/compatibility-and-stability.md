@@ -96,6 +96,14 @@ The parser rejects duplicate and unknown fields and mismatched schema versions.
 The signed decision file limit is 64 KiB; the decoded reason must be nonblank and
 at most 4 KiB in UTF-8. These formats do not change workload signatures.
 
+The managed snapshot producer can opt in to a status-only `authorization`
+field on each owning gate row. It reports `pending_verified`,
+`accepted_verified`, or `accepted_unverified`; accepted states include the
+decision. The default producer omits the field for older readers. The managed
+projection removes private gate details before computing fingerprints or
+checking size. [Synthetic fixtures](../../../examples/inspection-snapshot/gate-authorization-v1/)
+show the four supported cases, including a snapshot without the field.
+
 ## Dataflow, Documents, and Review
 
 Typed direct step-output bindings and named module exports carry JSON data.

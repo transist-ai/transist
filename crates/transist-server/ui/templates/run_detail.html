@@ -341,6 +341,10 @@
       <ul>{% for decision in g.decision_history %}<li>
         <strong>{% if decision.state == "request_changes" %}Changes requested{% else %}{{ decision.state }}{% endif %}</strong>
         {% if let Some(actor) = decision.actor %} · {{ actor }}{% endif %}
+        {% if let Some(verified) = decision.verified %}
+        · Verified credential {{ verified.display }} · request <code>{{ verified.request_id }}</code> · execution {{ verified.execution }}
+        · grant {{ verified.grant.workflow_id }}@{{ verified.grant.workflow_version }}/{{ verified.grant.gate_id }}
+        {% else %} · Self-asserted decision{% endif %}
         {% if let Some(at) = decision.decided_at %} · <time datetime="{{ at }}">{{ at }}</time>{% endif %}
         {% if let Some(reason) = decision.reason %} — {{ reason }}{% endif %}
       </li>{% endfor %}</ul>

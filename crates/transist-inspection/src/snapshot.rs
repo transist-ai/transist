@@ -504,6 +504,9 @@ pub struct InspectionSnapshotRun {
 /// Snapshot-safe manual gate record with keys-only request metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InspectionSnapshotGate {
+    /// Optional status-only authorization for the current gate activation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<InspectionGateAuthorizationStatus>,
     /// Stable gate id.
     pub gate_id: String,
     /// Gate status string.
@@ -525,6 +528,24 @@ pub struct InspectionSnapshotGate {
     /// Full request payload when extended sync explicitly allows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_summary: Option<BTreeMap<String, KernelValue>>,
+}
+
+/// Minimal outbound authorization status. This never contains signer or review data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum InspectionGateAuthorizationStatus {
+    /// The current activation is waiting for a verified decision.
+    PendingVerified,
+    /// The current activation has a verified receipt.
+    AcceptedVerified {
+        /// Accepted outcome.
+        decision: transist_protocol::gate_authorization::GateOutcome,
+    },
+    /// The current activation has a self-asserted decision.
+    AcceptedUnverified {
+        /// Accepted outcome.
+        decision: transist_protocol::gate_authorization::GateOutcome,
+    },
 }
 
 /// Snapshot-safe plugin trust provenance carried for central fleet visibility.
@@ -800,6 +821,7 @@ pub struct InspectionSnapshotUsageFact {
 pub struct InspectionSnapshotBuilder<'a> {
     inspection: &'a dyn InspectionQueryPort,
     metrics: &'a dyn MetricsQueryPort,
+    managed_gate_status: bool,
 }
 
 impl<'a> InspectionSnapshotBuilder<'a> {
@@ -808,7 +830,14 @@ impl<'a> InspectionSnapshotBuilder<'a> {
         Self {
             inspection,
             metrics,
+            managed_gate_status: false,
         }
+    }
+
+    /// Requests the managed, status-only gate projection. The default retains the old wire shape.
+    pub fn with_managed_gate_status(mut self) -> Self {
+        self.managed_gate_status = true;
+        self
     }
 
     /// Builds one root-run-tree snapshot envelope.
@@ -843,7 +872,14 @@ impl<'a> InspectionSnapshotBuilder<'a> {
 
         let run_details = self.inspection.get_runs(&ordered_run_ids)?;
         let produced_at_unix_ms = request.produced_at_unix_ms.unwrap_or_else(now_unix_ms);
-        let sync_policy = request.sync_policy.clone().unwrap_or_default();
+        let mut sync_policy = request.sync_policy.clone().unwrap_or_default();
+        if self.managed_gate_status {
+            sync_policy.include_workflow_input_values = false;
+            sync_policy.include_event_payloads = false;
+            sync_policy.include_run_detail_full = false;
+            sync_policy.include_stderr_tail = false;
+            sync_policy.include_gate_request_summary = false;
+        }
         let mut runs = Vec::with_capacity(ordered_run_ids.len());
         for run_id in &ordered_run_ids {
             let detail = run_details
@@ -851,7 +887,11 @@ impl<'a> InspectionSnapshotBuilder<'a> {
                 .cloned()
                 .ok_or_else(|| anyhow!("snapshot run '{}' could not be loaded", run_id))?;
             let after_seq = request.event_after_by_run.get(run_id).copied();
-            let events = list_all_events_after(self.inspection, run_id, after_seq, &sync_policy)?;
+            let events = if self.managed_gate_status {
+                Vec::new()
+            } else {
+                list_all_events_after(self.inspection, run_id, after_seq, &sync_policy)?
+            };
             let artifacts = self
                 .inspection
                 .list_blobs(run_id, BlobFamily::Artifact, BlobListScope::SelfOnly)?
@@ -866,19 +906,38 @@ impl<'a> InspectionSnapshotBuilder<'a> {
                 .into_iter()
                 .map(blob_metadata_from_blob)
                 .collect::<Vec<_>>();
-            let gates = self
+            let gates: Vec<_> = self
                 .inspection
                 .list_gates(run_id)?
                 .unwrap_or_default()
                 .into_iter()
-                .map(|gate| snapshot_gate_from_gate(gate, &sync_policy))
-                .collect();
+                .map(|gate| {
+                    let mut row = snapshot_gate_from_gate(gate, &sync_policy);
+                    if self.managed_gate_status {
+                        row.authorization = self.inspection.gate_authorization_status(
+                            run_id,
+                            &row.step_id,
+                            &row.gate_id,
+                        )?;
+                        row.request_keys.clear();
+                        for decision in row.decision.iter_mut().chain(&mut row.decision_history) {
+                            decision.actor = None;
+                            decision.reason = None;
+                        }
+                    }
+                    Ok(row)
+                })
+                .collect::<Result<_>>()?;
             let failures = self.inspection.list_failures(run_id)?.unwrap_or_default();
             let (step_metrics, usage_facts) =
                 self.snapshot_step_metrics_and_usage(run_id, &detail.steps)?;
             let last_event_seq =
                 parse_optional_event_seq(detail.latest_event_id.as_deref())?.unwrap_or(0);
-            let run_fingerprint = run_fingerprint(&detail, last_event_seq)?;
+            let run_fingerprint = if self.managed_gate_status {
+                fingerprint_hex(&(&detail.summary, &gates, last_event_seq))?
+            } else {
+                run_fingerprint(&detail, last_event_seq)?
+            };
 
             validate_sync_policy_payloads(run_id, &detail, &sync_policy)?;
 
@@ -889,9 +948,21 @@ impl<'a> InspectionSnapshotBuilder<'a> {
                 step_metrics,
                 gates,
                 events,
-                artifacts,
-                evidence,
-                failures,
+                artifacts: if self.managed_gate_status {
+                    Vec::new()
+                } else {
+                    artifacts
+                },
+                evidence: if self.managed_gate_status {
+                    Vec::new()
+                } else {
+                    evidence
+                },
+                failures: if self.managed_gate_status {
+                    Vec::new()
+                } else {
+                    failures
+                },
                 usage_facts,
                 run_fingerprint,
                 last_event_seq,
@@ -910,9 +981,21 @@ impl<'a> InspectionSnapshotBuilder<'a> {
             tree_fingerprint: tree_fingerprint(&runs)?,
             sync_policy: Some(sync_policy),
             runs,
-            extensions: request.extensions.clone(),
-            provider_facts: request.provider_facts.clone(),
-            policy_facts: request.policy_facts.clone(),
+            extensions: if self.managed_gate_status {
+                BTreeMap::new()
+            } else {
+                request.extensions.clone()
+            },
+            provider_facts: if self.managed_gate_status {
+                BTreeMap::new()
+            } else {
+                request.provider_facts.clone()
+            },
+            policy_facts: if self.managed_gate_status {
+                BTreeMap::new()
+            } else {
+                request.policy_facts.clone()
+            },
             runtime_id: request.runtime_id.clone(),
             organization_id: request.organization_id.clone(),
             policy_revision: request.policy_revision.clone(),
@@ -923,9 +1006,21 @@ impl<'a> InspectionSnapshotBuilder<'a> {
             plugin_trust: request.plugin_trust.clone(),
             trust_decision: request.trust_decision.clone(),
             external_transfer_summary: request.external_transfer_summary.clone(),
-            approver_identity: request.approver_identity.clone(),
-            locality: request.locality.clone(),
-            evidence_export: request.evidence_export.clone(),
+            approver_identity: if self.managed_gate_status {
+                None
+            } else {
+                request.approver_identity.clone()
+            },
+            locality: if self.managed_gate_status {
+                None
+            } else {
+                request.locality.clone()
+            },
+            evidence_export: if self.managed_gate_status {
+                None
+            } else {
+                request.evidence_export.clone()
+            },
         };
         envelope.validate()?;
         let estimated_size = envelope.estimated_size_bytes()?;
@@ -1114,9 +1209,11 @@ fn snapshot_gate_from_gate(
     // remains controlled by include_gate_request_summary, not decision metadata.
     if let Some(decision) = &mut gate.decision {
         decision.review_request = None;
+        decision.verified = None;
     }
     for decision in &mut gate.decision_history {
         decision.review_request = None;
+        decision.verified = None;
     }
     let request_summary = gate.request_summary;
     let mut request_keys = request_summary.keys().cloned().collect::<Vec<_>>();
@@ -1129,6 +1226,7 @@ fn snapshot_gate_from_gate(
     };
 
     InspectionSnapshotGate {
+        authorization: None,
         gate_id: gate.gate_id,
         status: gate.status,
         step_id: gate.step_id,
@@ -1863,6 +1961,7 @@ mod tests {
     #[test]
     fn snapshot_gate_uses_request_keys_only() {
         let review_decision = InspectionGateDecision {
+            verified: None,
             state: "approved".into(),
             actor: None,
             reason: None,

@@ -34,6 +34,29 @@ pub struct TransistContext {
 }
 
 impl TransistContext {
+    /// Reads verified evidence for the owning run for explicit local export only.
+    pub fn gate_authorization_evidence(&self, run_id: &str, request_id: &str) -> Result<Vec<u8>> {
+        use transist_core::RunStorePort;
+        let home = self.home_dir();
+        let store = transist_storage_local::LocalRunStore::new(
+            transist_storage_local::LocalStorageConfig::new(home),
+        );
+        let raw = store
+            .load_accepted_gate_decision(run_id, request_id)?
+            .ok_or_else(|| anyhow::anyhow!("gate acceptance evidence unavailable"))?;
+        let receipt: transist_core::gate_authorization::AcceptedGateDecision =
+            serde_json::from_slice(&raw)
+                .map_err(|_| anyhow::anyhow!("invalid gate acceptance evidence"))?;
+        let (request, _) = receipt.verify()?;
+        if request.request_id != request_id
+            || request.run_id != run_id
+            || request.installation_id != store.gate_installation_id()?
+        {
+            anyhow::bail!("gate evidence does not belong to this run or installation");
+        }
+        Ok(raw)
+    }
+
     /// Reads the effective verification requirement of the current blocked gate.
     pub fn gate_authorization_required(&self, run_id: &str) -> Result<bool> {
         let target = crate::application::runs::resolve_blocked_gate(self.home_dir(), run_id)?;
@@ -186,6 +209,18 @@ impl TransistContext {
         let inspection = self.inspection();
         let metrics = self.metrics();
         crate::InspectionSnapshotBuilder::new(inspection.query_port(), metrics.query_port())
+            .build(request)
+    }
+
+    /// Builds the managed outbound projection with gate authorization status and no gate evidence.
+    pub fn managed_gate_status_snapshot(
+        &self,
+        request: &crate::InspectionSnapshotRequest,
+    ) -> Result<Option<crate::InspectionSnapshotEnvelope>> {
+        let inspection = self.inspection();
+        let metrics = self.metrics();
+        crate::InspectionSnapshotBuilder::new(inspection.query_port(), metrics.query_port())
+            .with_managed_gate_status()
             .build(request)
     }
 

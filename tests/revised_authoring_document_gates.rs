@@ -478,6 +478,138 @@ fn gate_authorization_cli_upgrades_legacy_pending_and_recorded_waits() {
 }
 
 #[test]
+fn gate_authorization_export_projects_current_status_and_preserves_local_evidence() {
+    use transist::approver_registry::{ApproverUpdate, LockedApproverRegistry};
+    use transist::{InspectionSnapshotRequest, SyncPolicyConfig, SyncPolicyMode};
+    const CANARY: &str = "GATE_AUTH_PRIVATE_CANARY";
+    let f = Fixture::new();
+    f.start("", &(verified_gate() + CONSUME));
+    let build = |fixture: &Fixture, tree_version: u64, managed: bool| {
+        let request = InspectionSnapshotRequest {
+            run_id: "run".into(),
+            source_id: "synthetic-gate-source".into(),
+            workspace_id: "synthetic-workspace".into(),
+            tree_version,
+            produced_at_unix_ms: Some(1_800_000_000_000 + tree_version),
+            sync_policy: managed.then_some(SyncPolicyConfig {
+                mode: SyncPolicyMode::Extended,
+                include_workflow_input_values: true,
+                include_event_payloads: true,
+                include_run_detail_full: true,
+                include_stderr_tail: true,
+                include_gate_request_summary: true,
+            }),
+            extensions: if managed {
+                BTreeMap::from([(
+                    "canary".into(),
+                    transist::KernelValue::String(CANARY.into()),
+                )])
+            } else {
+                BTreeMap::new()
+            },
+            ..Default::default()
+        };
+        let snapshot = if managed {
+            fixture.ctx.managed_gate_status_snapshot(&request)
+        } else {
+            fixture.ctx.inspection_snapshot(&request)
+        }
+        .unwrap()
+        .unwrap();
+        serde_json::to_value(snapshot).unwrap()
+    };
+    let pending = build(&f, 1, true);
+    assert_eq!(
+        pending["runs"][0]["gates"][0]["authorization"],
+        json!({"status":"pending_verified"})
+    );
+    let raw = f.ctx.gate_authorization_request("run", None).unwrap();
+    let signed = sign_gate(&f, &raw, transist::GateOutcome::Approved);
+    let receipt = f.ctx.record_signed_gate_decision(&signed).unwrap().value;
+    // No scheduler changes yet: accepting the decision must change the fingerprint.
+    let accepted = build(&f, 2, true);
+    assert_eq!(
+        accepted["runs"][0]["gates"][0]["authorization"],
+        json!({"status":"accepted_verified","decision":"approved"})
+    );
+    assert_ne!(pending["tree_fingerprint"], accepted["tree_fingerprint"]);
+    LockedApproverRegistry::open(&f.home)
+        .unwrap()
+        .update("test-reviewer", ApproverUpdate::Remove)
+        .unwrap();
+    let request_id = receipt.verify().unwrap().0.request_id;
+    let raw = f
+        .ctx
+        .gate_authorization_evidence("run", &request_id)
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<transist_core::gate_authorization::AcceptedGateDecision>(&raw)
+            .unwrap(),
+        receipt
+    );
+    assert_eq!(f.resume(), "success");
+    let unverified_home = Fixture::new();
+    unverified_home.start("", &(GATE.to_owned() + CONSUME));
+    unverified_home
+        .ctx
+        .record_gate_decision_with_input(
+            "run",
+            None,
+            GateDecision::Approved,
+            GateDecisionInput {
+                reason: Some(CANARY.into()),
+                ..input()
+            },
+        )
+        .unwrap();
+    assert_eq!(unverified_home.resume(), "success");
+    let unverified = build(&unverified_home, 3, true);
+    assert_eq!(
+        unverified["runs"][0]["gates"][0]["authorization"],
+        json!({"status":"accepted_unverified","decision":"approved"})
+    );
+    let legacy = build(&unverified_home, 4, false);
+    assert!(
+        !legacy["runs"][0]["gates"][0]
+            .as_object()
+            .unwrap()
+            .contains_key("authorization")
+    );
+    for snapshot in [&pending, &accepted, &unverified] {
+        let text = snapshot.to_string();
+        for forbidden in [
+            CANARY,
+            "test-reviewer",
+            "fixture-reviewer",
+            "signed_decision",
+            "review_request",
+            "\"run_detail_full\"",
+            "approver_identity",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "outbound snapshot contains {forbidden}"
+            );
+        }
+    }
+    if let Some(directory) = std::env::var_os("TRANSIST_GENERATE_GATE_AUTHORIZATION_FIXTURES") {
+        let path = PathBuf::from(directory);
+        for (name, snapshot) in [
+            ("pending", pending),
+            ("accepted", accepted),
+            ("unverified", unverified),
+            ("legacy", legacy),
+        ] {
+            fs::write(
+                path.join(format!("{name}.json")),
+                format!("{}\n", serde_json::to_string_pretty(&snapshot).unwrap()),
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
 fn gate_authorization_commit_rejection_does_not_dispatch_consumer() {
     let f = Fixture::new();
     f.start("", &(verified_gate() + CONSUME));

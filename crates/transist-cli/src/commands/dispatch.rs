@@ -928,6 +928,20 @@ pub(crate) fn dispatch(
                 }
                 RunsSubcommand::Gate { command } => {
                     let (run_id, gate_id, actor, reason, decision) = match command {
+                        GateSubcommand::Evidence {
+                            run_id,
+                            request_id,
+                            output,
+                        } => {
+                            let bytes =
+                                context.gate_authorization_evidence(&run_id, &request_id)?;
+                            fs::OpenOptions::new()
+                                .write(true)
+                                .create_new(true)
+                                .open(&output)?
+                                .write_all(&bytes)?;
+                            return Ok(0);
+                        }
                         GateSubcommand::Submit { signed_file } => {
                             let mut bytes = Vec::new();
                             fs::File::open(signed_file)?

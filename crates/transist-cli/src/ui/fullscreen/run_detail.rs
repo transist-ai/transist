@@ -4150,6 +4150,19 @@ fn append_gate_decision_history_lines(
             "    - {} by {} @ {} — {}",
             entry.state, actor, when, reason
         ));
+        if let Some(verified) = &entry.verified {
+            lines.push(format!(
+                "      Verified credential {:?}; request {}, execution {}, grant {}@{}/{}",
+                verified.display,
+                verified.request_id,
+                verified.execution,
+                verified.grant.workflow_id,
+                verified.grant.workflow_version,
+                verified.grant.gate_id
+            ));
+        } else {
+            lines.push("      Self-asserted decision".into());
+        }
     }
 }
 
@@ -5582,6 +5595,7 @@ mod run_detail_pane_fingerprint_tests {
             created_at_ms: Some(10),
             decision: None,
             decision_history: vec![InspectionGateDecision {
+                verified: None,
                 review_request: None,
                 state: "request_changes".to_string(),
                 actor: Some("alice".to_string()),
@@ -5941,6 +5955,7 @@ mod run_detail_pane_fingerprint_tests {
         d.blocked_gates[0]
             .decision_history
             .push(InspectionGateDecision {
+                verified: None,
                 review_request: None,
                 state: "approved".to_string(),
                 actor: Some("alice".to_string()),

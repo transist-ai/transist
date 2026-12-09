@@ -341,12 +341,36 @@ fn collect_approval_provenance(
             .and_then(serde_json::Value::as_u64)
             .or(step.finished_at_ms)
             .or(step.started_at_ms);
-        let persisted = run_store.and_then(|store| {
+        let verified = run_store.and_then(|store| {
+            use crate::gate_authorization::{AcceptedGateDecision, VerifiedGateAuthorization};
+            let id = result
+                .output
+                .get(super::gate_requests::APPLIED_REQUEST)?
+                .as_str()?;
+            let raw = store
+                .load_accepted_gate_decision(&record.run_id, id)
+                .ok()
+                .flatten()?;
+            let accepted: AcceptedGateDecision = serde_json::from_slice(&raw).ok()?;
+            let (request, projection) = accepted.projection().ok()?;
+            if request.run_id != record.run_id
+                || request.step_id != step.step_id
+                || request.request_id != id
+                || request.installation_id != store.gate_installation_id().ok()?
+                || projection.gate_id != gate_id
+                || projection.decision != decision
+            {
+                return None;
+            }
+            Some(VerifiedGateAuthorization::from_receipt(&accepted, &request))
+        });
+        let persisted = run_store.filter(|_| verified.is_none()).and_then(|store| {
             load_gate_decision_record(store, home_dir, &record.run_id, gate_id)
                 .ok()
                 .flatten()
         });
         approvals.push(RunApprovalProvenance {
+            verified,
             gate_id: gate_id.to_string(),
             decision: decision.to_string(),
             actor: persisted

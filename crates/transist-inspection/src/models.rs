@@ -825,6 +825,9 @@ pub struct InspectionStepExecution {
 /// Persisted decision details for a manual gate.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InspectionGateDecision {
+    /// Verified credential metadata, absent for self-asserted decisions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified: Option<transist_core::gate_authorization::VerifiedGateAuthorization>,
     /// Exact immutable document review request, absent for ordinary gates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_request: Option<transist_protocol::GateReviewRequest>,

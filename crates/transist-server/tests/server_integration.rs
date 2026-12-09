@@ -4746,6 +4746,7 @@ fn seed_blocked_run(
                 external_transfers: Vec::new(),
             },
             approval_summary: vec![RunApprovalProvenance {
+                verified: None,
                 gate_id: "security-review".to_string(),
                 decision: "approved".to_string(),
                 actor: Some("alice@example.com".to_string()),

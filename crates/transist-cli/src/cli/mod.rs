@@ -530,6 +530,14 @@ pub enum GateSubcommand {
     },
     /// Accept a signed gate decision and resume the run on first acceptance.
     Submit { signed_file: PathBuf },
+    /// Export a local acceptance receipt by owning run and request ID.
+    Evidence {
+        run_id: String,
+        #[arg(long)]
+        request_id: String,
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Record an approval decision for a manual gate and resume the run.
     Approve {
         /// Run id to target. The top-level/root run id is usually enough.

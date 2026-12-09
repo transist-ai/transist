@@ -65,6 +65,12 @@ OpenAPI in the same change.
     classify or redact URL components as host paths.
 - **Central Sync Boundary:** The `transist.inspection.snapshot.v1` envelope is exported by the local library surface and `transist runs snapshot export`. `transist-server` does not ingest or emit that envelope.
 
+Gate history includes an optional `verified` record for decisions backed by a
+valid local receipt. It identifies the request, initial wait, signer credential
+and exact grant. The existing decision time is the runtime's acceptance time.
+Decisions without this record are self-asserted. The companion does not export
+signed files or provide any write route. Use the local CLI to export a receipt.
+
 ### Timer Fields and Semantics
 
 Run and step metrics expose three timer meanings:

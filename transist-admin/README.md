@@ -285,3 +285,9 @@ transist-admin gate sign --request request.json --expected-sha256 "$REQUEST_DIGE
 Check the displayed audience, gate, document revisions, decision, and reason.
 Type `sign` to confirm. Cancellation produces no file. Transfer the signed file
 back to the runtime to submit it.
+
+To check a local receipt offline, use `transist-admin gate verify --evidence
+receipt.json --public-key reviewer.pub`. Obtain `reviewer.pub` independently.
+Without it, the tool checks the signature but reports the key match as unknown.
+The recorded grant and acceptance time are local runtime records, not signed
+claims or a runtime attestation.

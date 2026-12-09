@@ -52,6 +52,13 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum GateCommand {
+    /// Verify a local receipt offline and optionally compare an independently obtained key.
+    Verify {
+        #[arg(long)]
+        evidence: PathBuf,
+        #[arg(long)]
+        public_key: Option<PathBuf>,
+    },
     /// Check an independently obtained request digest, review, confirm, and sign.
     Sign {
         #[arg(long)]
@@ -165,6 +172,16 @@ enum DevCommand {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
+        Command::Gate {
+            command:
+                GateCommand::Verify {
+                    evidence,
+                    public_key,
+                },
+        } => print_json(&gate::verify_gate_evidence(
+            &evidence,
+            public_key.as_deref(),
+        )?),
         Command::Gate {
             command:
                 GateCommand::Sign {

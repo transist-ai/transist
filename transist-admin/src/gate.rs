@@ -20,6 +20,38 @@ use transist_protocol::gate_authorization::{
 
 const MAX_REQUEST_BYTES: u64 = 4 * 1024 * 1024;
 
+/// Checks evidence without consulting any runtime or claiming independent trust in its policy.
+pub fn verify_gate_evidence(
+    evidence: &Path,
+    public_key: Option<&Path>,
+) -> Result<serde_json::Value> {
+    use transist_core::gate_authorization::{
+        AcceptedGateDecision, decode_gate_public_key, verify_gate_decision_signature,
+    };
+    let mut raw = Vec::new();
+    let cap = MAX_REQUEST_BYTES * 3;
+    File::open(evidence)?.take(cap + 1).read_to_end(&mut raw)?;
+    ensure!(raw.len() as u64 <= cap, "gate evidence exceeds size limit");
+    let accepted: AcceptedGateDecision =
+        serde_json::from_slice(&raw).map_err(|_| anyhow::anyhow!("insufficient gate evidence"))?;
+    let (request, parsed) = accepted.verify()?;
+    let key_match = if let Some(path) = public_key {
+        let root = crate::signature::load_trust_root(path)?;
+        verify_gate_decision_signature(&parsed, &decode_gate_public_key(&root)?)?;
+        "matched"
+    } else {
+        "unknown"
+    };
+    Ok(serde_json::json!({
+        "signature": "verified", "independent_key_match": key_match,
+        "runtime_recorded_grant": accepted.approver.grant,
+        "runtime_recorded_acceptance_time_ms": accepted.accepted_at_ms,
+        "request_id": request.request_id, "run_id": request.run_id,
+        "installation_id": request.installation_id, "gate_id": request.gate_id,
+        "decision": parsed.payload().decision, "reason": parsed.payload().reason,
+    }))
+}
+
 /// Reviews a gate request with the operator and writes a signed file only after explicit confirmation.
 pub fn sign_gate_decision(
     request_path: &Path,

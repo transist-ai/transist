@@ -630,6 +630,96 @@ impl InspectionQueryPort for LocalInspectionQuery {
         Ok(Some(build_gates(&self.store, &record, run_id)?))
     }
 
+    fn gate_authorization_status(
+        &self,
+        run_id: &str,
+        step: &str,
+        gate: &str,
+    ) -> Result<Option<crate::snapshot::InspectionGateAuthorizationStatus>> {
+        use crate::snapshot::InspectionGateAuthorizationStatus as Status;
+        use transist_core::gate_authorization::{
+            AcceptedGateDecision, parse_gate_authorization_request,
+        };
+        use transist_core::ports::RunStorePort as _;
+        let Some(record) = self.load_existing_run_record(run_id)? else {
+            return Ok(None);
+        };
+        let Some(state) = record.steps.get(step) else {
+            return Ok(None);
+        };
+        let store = transist_storage_local::LocalRunStore::new(
+            transist_storage_local::LocalStorageConfig::new(&self.home_dir),
+        );
+        let result = state.last_result.as_ref();
+        let pending = result
+            .filter(|result| result.status == "blocked" && result.execution == state.executions);
+        let pending_request = if let Some(result) = pending {
+            let raw = match result
+                .output
+                .get("gate_authorization_request_bytes")
+                .and_then(serde_json::Value::as_str)
+            {
+                Some(raw) => Some(raw.as_bytes().to_vec()),
+                None => store.load_upgraded_gate_request(run_id, step)?,
+            };
+            raw.and_then(|raw| {
+                parse_gate_authorization_request(&raw)
+                    .ok()
+                    .map(|request| (raw, request))
+            })
+            .filter(|(_, req)| {
+                req.run_id == run_id
+                    && req.step_id == step
+                    && req.gate_id == gate
+                    && req.execution > state.activation_executions_baseline
+                    && req.execution <= state.executions
+            })
+        } else {
+            None
+        };
+        let applied = result
+            .and_then(|result| result.output.get("applied_gate_request_id"))
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| {
+                if pending.is_none() {
+                    record.applied_gate_requests.get(step).map(String::as_str)
+                } else {
+                    None
+                }
+            });
+        if let Some(id) = pending_request
+            .as_ref()
+            .map(|(_, request)| request.request_id.as_str())
+            .or(applied)
+        {
+            if let Some(raw) = store.load_accepted_gate_decision(run_id, id)? {
+                let accepted: AcceptedGateDecision = serde_json::from_slice(&raw)?;
+                let (request, parsed) = accepted.verify()?;
+                if request.run_id == run_id
+                    && request.step_id == step
+                    && request.gate_id == gate
+                    && request.request_id == id
+                    && request.installation_id == store.gate_installation_id()?
+                    && pending_request
+                        .as_ref()
+                        .is_none_or(|(raw, _)| accepted.request.as_bytes() == raw)
+                {
+                    return Ok(Some(Status::AcceptedVerified {
+                        decision: parsed.payload().decision,
+                    }));
+                }
+                return Ok(None);
+            }
+            return Ok(pending_request.map(|_| Status::PendingVerified));
+        }
+        let decision = result
+            .and_then(|result| result.output.get("decision"))
+            .and_then(serde_json::Value::as_str);
+        Ok(decision
+            .and_then(|value| serde_json::from_value(serde_json::Value::String(value.into())).ok())
+            .map(|decision| Status::AcceptedUnverified { decision }))
+    }
+
     fn get_document(&self, run_id: &str, revision_id: &str) -> Result<Option<InspectionDocument>> {
         if self.load_existing_run_record(run_id)?.is_none() {
             return Ok(None);

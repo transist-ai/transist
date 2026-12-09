@@ -292,6 +292,21 @@
         "status": { "type": "string", "minLength": 1 },
         "step_id": { "type": "string", "minLength": 1 },
         "created_at_ms": { "type": "integer", "minimum": 0 },
+        "authorization": {
+          "oneOf": [
+            {
+              "type": "object", "additionalProperties": false, "required": ["status"],
+              "properties": { "status": { "const": "pending_verified" } }
+            },
+            {
+              "type": "object", "additionalProperties": false, "required": ["status", "decision"],
+              "properties": {
+                "status": { "enum": ["accepted_verified", "accepted_unverified"] },
+                "decision": { "enum": ["approved", "rejected", "request_changes"] }
+              }
+            }
+          ]
+        },
         "decision": {
           "type": "object",
           "required": ["state"],

@@ -969,6 +969,7 @@ fn resolve_blocked_gate_context(state: &AppState, run: &RunDetail) -> Option<Blo
                 created_at: gate.created_at.clone(),
                 decision: gate.decision.as_ref().map(|decision| {
                     crate::domain::api_models::GateDecisionSummary {
+                        verified: decision.verified.clone(),
                         review_request: decision.review_request.clone(),
                         state: decision.state.clone(),
                         actor: decision.actor.clone(),
