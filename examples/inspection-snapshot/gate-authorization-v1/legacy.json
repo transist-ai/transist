@@ -9,7 +9,7 @@
           "event_seq": 1,
           "event_type": "run_preflight_started",
           "summary": {},
-          "timestamp_unix_ms": 1796833296959
+          "timestamp_unix_ms": 1796914377952
         },
         {
           "event_seq": 2,
@@ -19,7 +19,7 @@
             "status": "passed",
             "warning_count": 0
           },
-          "timestamp_unix_ms": 1796833296981
+          "timestamp_unix_ms": 1796914377981
         },
         {
           "event_seq": 3,
@@ -28,7 +28,7 @@
           "summary": {
             "execution": 1
           },
-          "timestamp_unix_ms": 1796833297084
+          "timestamp_unix_ms": 1796914378122
         },
         {
           "event_seq": 4,
@@ -39,7 +39,7 @@
             "exit_code": 0,
             "status": "blocked"
           },
-          "timestamp_unix_ms": 1796833297200
+          "timestamp_unix_ms": 1796914378233
         },
         {
           "event_seq": 5,
@@ -47,106 +47,23 @@
           "summary": {
             "status": "blocked"
           },
-          "timestamp_unix_ms": 1796833297266
-        },
-        {
-          "event_seq": 6,
-          "event_type": "run_preflight_started",
-          "summary": {},
-          "timestamp_unix_ms": 1796833297418
-        },
-        {
-          "event_seq": 7,
-          "event_type": "run_preflight_completed",
-          "summary": {
-            "blocker_count": 0,
-            "status": "passed",
-            "warning_count": 0
-          },
-          "timestamp_unix_ms": 1796833297440
-        },
-        {
-          "event_seq": 8,
-          "event_type": "step_started",
-          "step_id": "review",
-          "summary": {
-            "execution": 2
-          },
-          "timestamp_unix_ms": 1796833297541
-        },
-        {
-          "event_seq": 9,
-          "event_type": "step_finished",
-          "step_id": "review",
-          "summary": {
-            "execution": 2,
-            "exit_code": 0,
-            "status": "success"
-          },
-          "timestamp_unix_ms": 1796833297650
-        },
-        {
-          "event_seq": 10,
-          "event_type": "step_started",
-          "step_id": "consume",
-          "summary": {
-            "execution": 1
-          },
-          "timestamp_unix_ms": 1796833297729
-        },
-        {
-          "event_seq": 11,
-          "event_type": "step_finished",
-          "step_id": "consume",
-          "summary": {
-            "execution": 1,
-            "exit_code": null,
-            "status": "success"
-          },
-          "timestamp_unix_ms": 1796833298264
-        },
-        {
-          "event_seq": 12,
-          "event_type": "run_finished",
-          "summary": {
-            "status": "success"
-          },
-          "timestamp_unix_ms": 1796833298341
-        }
-      ],
-      "evidence": [
-        {
-          "bytes": 1444,
-          "created_at_ms": 1796833298156,
-          "descriptor": {
-            "bytes": 1444,
-            "invoke_id": "85397ef7-f8e4-40ac-9636-5ddb0a5cd743",
-            "sha256": "a5e7034c5ac0be04de5f2475e09c7f5b3754c1bef24d5eb7fcf9dccb2b18b8cc",
-            "source_path": "/Users/andreychernykh/Documents/projects/tmp/transist-authorization.FCmfVh/.tmpfZuX2R/home/runs/run_run/artifacts/consume/execution_001/evidence/transist_runtime_invoke_evidence.json",
-            "status": "success"
-          },
-          "execution": 1,
-          "family": "evidence",
-          "name": "transist_runtime_invoke_evidence.json",
-          "relative_path": "transist_runtime_invoke_evidence.json",
-          "run_id": "run",
-          "step_id": "consume"
+          "timestamp_unix_ms": 1796914378303
         }
       ],
       "failures": [],
       "gates": [
         {
-          "created_at_ms": 1796833297513,
+          "created_at_ms": 1796914378057,
           "decision": {
             "actor": "fixture-reviewer",
-            "decided_at_ms": 1796833297286,
+            "decided_at_ms": 1796914378323,
             "reason": "GATE_AUTH_PRIVATE_CANARY",
             "state": "approved"
           },
           "decision_history": [
             {
               "actor": "fixture-reviewer",
-              "decided_at_ms": 1796833297286,
+              "decided_at_ms": 1796914378323,
               "reason": "GATE_AUTH_PRIVATE_CANARY",
               "state": "approved"
             }
@@ -158,13 +75,15 @@
             "review_documents",
             "review_request"
           ],
-          "status": "approved",
+          "status": "blocked",
           "step_id": "review"
         }
       ],
-      "last_event_seq": 12,
+      "last_event_seq": 5,
       "run_detail_summary": {
-        "blocked_gate_ids": [],
+        "blocked_gate_ids": [
+          "operator-review"
+        ],
         "input_keys": [],
         "input_presence": {},
         "input_sources": {},
@@ -172,86 +91,67 @@
         "step_count": 2,
         "summary": {
           "artifact_count": 0,
-          "created_at_ms": 1796833296718,
-          "current_step_id": null,
-          "evidence_count": 1,
-          "finished_at_ms": 1796833298166,
+          "created_at_ms": 1796914377747,
+          "current_step_id": "review",
+          "evidence_count": 0,
+          "finished_at_ms": 1796914378139,
           "has_artifacts": false,
-          "has_blocked_gates": false,
+          "has_blocked_gates": true,
           "has_events": true,
           "parent_run_id": null,
           "root_run_id": "run",
           "run_id": "run",
-          "started_at_ms": 1796833297513,
-          "status": "success",
-          "updated_at_ms": 1796833298341,
+          "started_at_ms": 1796914378057,
+          "status": "blocked",
+          "updated_at_ms": 1796914378271,
           "workflow_id": "reviews",
           "workflow_version": "0.1.0"
         }
       },
-      "run_fingerprint": "4933b32dc6b8c00ea509fa58aff7a5182db4700a83ebe515b9fa482810c5ad7a",
+      "run_fingerprint": "bc37f3d67eb760fd11f76ba2d0b345b59b5fd056592767da2fa6d21a37d4fff8",
       "run_id": "run",
       "run_summary": {
         "artifact_count": 0,
-        "created_at_ms": 1796833296718,
-        "current_step_id": null,
-        "evidence_count": 1,
-        "finished_at_ms": 1796833298166,
+        "created_at_ms": 1796914377747,
+        "current_step_id": "review",
+        "evidence_count": 0,
+        "finished_at_ms": 1796914378139,
         "has_artifacts": false,
-        "has_blocked_gates": false,
+        "has_blocked_gates": true,
         "has_events": true,
         "parent_run_id": null,
         "root_run_id": "run",
         "run_id": "run",
-        "started_at_ms": 1796833297513,
-        "status": "success",
-        "updated_at_ms": 1796833298341,
+        "started_at_ms": 1796914378057,
+        "status": "blocked",
+        "updated_at_ms": 1796914378271,
         "workflow_id": "reviews",
         "workflow_version": "0.1.0"
       },
       "step_metrics": [
         {
-          "blocked_wait_duration_ms": 181,
-          "execution_count": 2,
+          "blocked_wait_duration_ms": 184,
+          "execution_count": 1,
           "latest_execution": {
             "action": "control.gate.manual",
             "artifact_count": 0,
             "duration_ms": 0,
             "evidence_count": 0,
-            "execution": 2,
-            "finished_at_ms": 1796833297569,
+            "execution": 1,
+            "finished_at_ms": 1796914378139,
             "run_id": "run",
-            "started_at_ms": 1796833297513,
-            "status": "succeeded",
+            "started_at_ms": 1796914378057,
+            "status": "blocked",
             "step_id": "review",
             "step_kind": "control"
           },
           "status_counts": {
-            "blocked": 1,
-            "succeeded": 1
+            "blocked": 1
           },
           "step_id": "review"
         },
         {
-          "active_execution_duration_ms": 84,
-          "execution_count": 1,
-          "latest_execution": {
-            "action": "call",
-            "adapter_kind": "process",
-            "artifact_count": 0,
-            "duration_ms": 84,
-            "evidence_count": 1,
-            "execution": 1,
-            "finished_at_ms": 1796833298166,
-            "run_id": "run",
-            "started_at_ms": 1796833297698,
-            "status": "succeeded",
-            "step_id": "consume",
-            "step_kind": "invoke"
-          },
-          "status_counts": {
-            "succeeded": 1
-          },
+          "execution_count": 0,
           "step_id": "consume"
         }
       ]
@@ -267,7 +167,7 @@
     "include_workflow_input_values": false,
     "mode": "metadata_only"
   },
-  "tree_fingerprint": "8f4b1883057d1421487319d3dbc84aa59b147c473976885767a99d5bfb3f9409",
+  "tree_fingerprint": "ce35c3f7f33d9201f7113de37ef871d053291cf9a9d3ad09ce77197f95da61f1",
   "tree_version": 4,
   "workspace_id": "synthetic-workspace"
 }

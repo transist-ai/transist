@@ -8,7 +8,7 @@
 - Add offline signing, exact approver grants, and receipt export. Identical
   submissions reuse the original receipt, including after key removal.
 - Add an opt-in, status-only gate summary for managed inspection snapshots.
-  See the [next-minor release notes](docs/public/releases/0.2.0.md).
+  See the [draft next-minor release notes](docs/developer/next-minor-gate-authorization.md).
 
 ## [0.1.6] — Run Inspection and Document Review
 

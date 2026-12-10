@@ -719,7 +719,6 @@ steps:
 fn governed_nested_gate_requests_and_decisions_use_root_workflow_grant() -> Result<()> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use ed25519_dalek::{Signer, SigningKey};
-    use transist::approver_registry::{ApproverGrant, ApproverUpdate, LockedApproverRegistry};
     use transist_core::gate_authorization::{
         gate_authorization_request_digest as digest, gate_decision_signing_message,
         parse_gate_authorization_request,
@@ -727,6 +726,9 @@ fn governed_nested_gate_requests_and_decisions_use_root_workflow_grant() -> Resu
     use transist_protocol::gate_authorization::{
         GateDecisionPayload, GateOutcome, SIGNED_GATE_DECISION_SCHEMA_V1 as SCHEMA,
         SignedGateDecision,
+    };
+    use transist_storage_local::approver_registry::{
+        ApproverGrant, ApproverUpdate, LockedApproverRegistry,
     };
     let temp = tempdir()?;
     let (home_dir, context) = prepare_governed_nested_gate(temp.path())?;

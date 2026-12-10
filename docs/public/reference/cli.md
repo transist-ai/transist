@@ -364,12 +364,53 @@ Each grant covers one workflow version, gate and outcome (`approved`, `rejected`
 or `request_changes`). Rotation keeps grants and does not enable a disabled
 approver. Removed identities and retired keys cannot be reused.
 
+### `approvers register <id> --display <label> --public-key <file>`
+
+Register a public credential with no grants.
+
+### `approvers list`
+
+List current and disabled approvers.
+
+### `approvers show <id>`
+
+Show one approver and their exact grants.
+
+### `approvers grant <id> --workflow <id@version> --gate <gate> --decision <value>`
+
+Add one exact grant.
+
+### `approvers revoke <id> --workflow <id@version> --gate <gate> --decision <value>`
+
+Remove one exact grant.
+
+### `approvers disable <id>`
+
+Stop accepting new decisions from the identity.
+
+### `approvers remove <id>`
+
+Retire the identity and key, and remove all their grants.
+
+### `approvers replace-key <id> --public-key <file>`
+
+Rotate the public key without changing the grants or disabled status.
+
+### `runs gate request <run-id> [<gate-id>] --output <file>`
+
 For a verified wait, `transist runs gate request <run-id> --output request.json`
 exports the exact request and reports its SHA-256 separately. Obtain that digest
 from the trusted runtime console before signing on the administrative machine.
+
+### `runs gate submit <signed-file>`
+
 `transist runs gate submit signed.json` reports acceptance before trying to resume
 the run. An identical submission returns the existing receipt. If re-entry was
 interrupted, inspect the run and use the ordinary recovery command.
+
+### `runs gate evidence <run-id> --request-id <id> --output <file>`
+
+Export the immutable receipt for the owning run for offline verification.
 
 When upgrading a home, an old unsigned pending decision cannot resolve a gate
 that requires verification. The request command can issue a fresh request only

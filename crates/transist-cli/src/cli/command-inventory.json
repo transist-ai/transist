@@ -34,6 +34,211 @@
     "aliases": [],
     "options": [],
     "path": [
+      "approvers"
+    ],
+    "positionals": []
+  },
+  {
+    "aliases": [],
+    "options": [],
+    "path": [
+      "approvers",
+      "disable"
+    ],
+    "positionals": [
+      {
+        "defaults": [],
+        "index": null,
+        "name": "id",
+        "required": true
+      }
+    ]
+  },
+  {
+    "aliases": [],
+    "options": [
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
+        "name": "--decision",
+        "required": true,
+        "short": null
+      },
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
+        "name": "--gate",
+        "required": true,
+        "short": null
+      },
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
+        "name": "--workflow",
+        "required": true,
+        "short": null
+      }
+    ],
+    "path": [
+      "approvers",
+      "grant"
+    ],
+    "positionals": [
+      {
+        "defaults": [],
+        "index": null,
+        "name": "id",
+        "required": true
+      }
+    ]
+  },
+  {
+    "aliases": [],
+    "options": [],
+    "path": [
+      "approvers",
+      "list"
+    ],
+    "positionals": []
+  },
+  {
+    "aliases": [],
+    "options": [
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
+        "name": "--display",
+        "required": true,
+        "short": null
+      },
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
+        "name": "--public-key",
+        "required": true,
+        "short": null
+      }
+    ],
+    "path": [
+      "approvers",
+      "register"
+    ],
+    "positionals": [
+      {
+        "defaults": [],
+        "index": null,
+        "name": "id",
+        "required": true
+      }
+    ]
+  },
+  {
+    "aliases": [],
+    "options": [],
+    "path": [
+      "approvers",
+      "remove"
+    ],
+    "positionals": [
+      {
+        "defaults": [],
+        "index": null,
+        "name": "id",
+        "required": true
+      }
+    ]
+  },
+  {
+    "aliases": [],
+    "options": [
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
+        "name": "--public-key",
+        "required": true,
+        "short": null
+      }
+    ],
+    "path": [
+      "approvers",
+      "replace-key"
+    ],
+    "positionals": [
+      {
+        "defaults": [],
+        "index": null,
+        "name": "id",
+        "required": true
+      }
+    ]
+  },
+  {
+    "aliases": [],
+    "options": [
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
+        "name": "--decision",
+        "required": true,
+        "short": null
+      },
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
+        "name": "--gate",
+        "required": true,
+        "short": null
+      },
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
+        "name": "--workflow",
+        "required": true,
+        "short": null
+      }
+    ],
+    "path": [
+      "approvers",
+      "revoke"
+    ],
+    "positionals": [
+      {
+        "defaults": [],
+        "index": null,
+        "name": "id",
+        "required": true
+      }
+    ]
+  },
+  {
+    "aliases": [],
+    "options": [],
+    "path": [
+      "approvers",
+      "show"
+    ],
+    "positionals": [
+      {
+        "defaults": [],
+        "index": null,
+        "name": "id",
+        "required": true
+      }
+    ]
+  },
+  {
+    "aliases": [],
+    "options": [],
+    "path": [
       "home"
     ],
     "positionals": []
@@ -383,6 +588,40 @@
         "aliases": [],
         "defaults": [],
         "global": false,
+        "name": "--output",
+        "required": true,
+        "short": null
+      },
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
+        "name": "--request-id",
+        "required": true,
+        "short": null
+      }
+    ],
+    "path": [
+      "runs",
+      "gate",
+      "evidence"
+    ],
+    "positionals": [
+      {
+        "defaults": [],
+        "index": null,
+        "name": "run_id",
+        "required": true
+      }
+    ]
+  },
+  {
+    "aliases": [],
+    "options": [
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
         "name": "--actor",
         "required": false,
         "short": null
@@ -400,6 +639,38 @@
       "runs",
       "gate",
       "reject"
+    ],
+    "positionals": [
+      {
+        "defaults": [],
+        "index": null,
+        "name": "run_id",
+        "required": true
+      },
+      {
+        "defaults": [],
+        "index": null,
+        "name": "gate_id",
+        "required": false
+      }
+    ]
+  },
+  {
+    "aliases": [],
+    "options": [
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
+        "name": "--output",
+        "required": true,
+        "short": null
+      }
+    ],
+    "path": [
+      "runs",
+      "gate",
+      "request"
     ],
     "positionals": [
       {
@@ -453,6 +724,23 @@
         "index": null,
         "name": "gate_id",
         "required": false
+      }
+    ]
+  },
+  {
+    "aliases": [],
+    "options": [],
+    "path": [
+      "runs",
+      "gate",
+      "submit"
+    ],
+    "positionals": [
+      {
+        "defaults": [],
+        "index": null,
+        "name": "signed_file",
+        "required": true
       }
     ]
   },

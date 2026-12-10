@@ -1,11 +1,11 @@
-# Transist 0.2.0 — Verified Gate Authorization
+# Next minor release notes draft: Verified Gate Authorization
 
 ## Manual gate migration
 
 Governed homes and trusted runs now require a signed decision. Replace
 `runs gate approve --actor …` and the equivalent reject and request-changes
 commands with request export, offline signing, and signed submission. The
-[two-machine example](../handbook/03-inspection-and-recovery/03-manual-gates.md#offline-review-on-two-machines)
+[two-machine example](../public/handbook/03-inspection-and-recovery/03-manual-gates.md#offline-review-on-two-machines)
 shows the new operator sequence. Unverified standalone gates keep the old flow.
 
 Register dedicated public approver keys and grant each permitted outcome for
@@ -26,5 +26,5 @@ as an independent installation. Restoring a home does not undo external work.
 
 Local gate history shows verified signers and exact grants. The offline
 verifier works after a key is removed. Managed inspection producers can request
-the [status-only projection](../reference/compatibility-and-stability.md#gate-authorization-wire-formats-next-minor).
+the [status-only projection](../public/reference/compatibility-and-stability.md#gate-authorization-wire-formats-next-minor).
 The signature proves key control, not human presence or trusted signing time.

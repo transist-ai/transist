@@ -130,13 +130,15 @@ fn verified_gate() -> String {
 fn sign_gate(f: &Fixture, raw: &[u8], decision: transist::GateOutcome) -> Vec<u8> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use ed25519_dalek::{Signer, SigningKey};
-    use transist::approver_registry::{ApproverGrant, ApproverUpdate, LockedApproverRegistry};
     use transist_core::gate_authorization::{
         gate_authorization_request_digest as digest, gate_decision_signing_message,
         parse_gate_authorization_request,
     };
     use transist_protocol::gate_authorization::{
         GateDecisionPayload, SIGNED_GATE_DECISION_SCHEMA_V1 as SCHEMA, SignedGateDecision,
+    };
+    use transist_storage_local::approver_registry::{
+        ApproverGrant, ApproverUpdate, LockedApproverRegistry,
     };
     let request = parse_gate_authorization_request(raw).unwrap();
     let key = SigningKey::from_bytes(&[129; 32]);
@@ -410,7 +412,7 @@ fn gate_authorization_commit_recovers_child_and_serializes_receipts() {
 
 #[test]
 fn gate_authorization_commit_denies_revoked_grant_and_recovers_lost_reply() {
-    use transist::approver_registry::{ApproverUpdate, LockedApproverRegistry};
+    use transist_storage_local::approver_registry::{ApproverUpdate, LockedApproverRegistry};
     use transist_storage_local::fault_injection as faults;
     let f = Fixture::new();
     f.start("", &(verified_gate() + CONSUME));
@@ -479,8 +481,8 @@ fn gate_authorization_cli_upgrades_legacy_pending_and_recorded_waits() {
 
 #[test]
 fn gate_authorization_export_projects_current_status_and_preserves_local_evidence() {
-    use transist::approver_registry::{ApproverUpdate, LockedApproverRegistry};
     use transist::{InspectionSnapshotRequest, SyncPolicyConfig, SyncPolicyMode};
+    use transist_storage_local::approver_registry::{ApproverUpdate, LockedApproverRegistry};
     const CANARY: &str = "GATE_AUTH_PRIVATE_CANARY";
     let f = Fixture::new();
     f.start("", &(verified_gate() + CONSUME));
@@ -562,18 +564,26 @@ fn gate_authorization_export_projects_current_status_and_preserves_local_evidenc
             },
         )
         .unwrap();
+    // Capture the old-reader shape before consumer artifacts exist. The public
+    // fixture must not contain a host's local evidence paths.
+    let legacy = build(&unverified_home, 4, false);
     assert_eq!(unverified_home.resume(), "success");
     let unverified = build(&unverified_home, 3, true);
     assert_eq!(
         unverified["runs"][0]["gates"][0]["authorization"],
         json!({"status":"accepted_unverified","decision":"approved"})
     );
-    let legacy = build(&unverified_home, 4, false);
     assert!(
         !legacy["runs"][0]["gates"][0]
             .as_object()
             .unwrap()
             .contains_key("authorization")
+    );
+    assert!(!legacy.to_string().contains(f.root.to_str().unwrap()));
+    assert!(
+        !legacy
+            .to_string()
+            .contains(unverified_home.root.to_str().unwrap())
     );
     for snapshot in [&pending, &accepted, &unverified] {
         let text = snapshot.to_string();

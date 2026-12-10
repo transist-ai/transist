@@ -144,15 +144,13 @@ fn gate_authorization_wire_each_payload_field_is_bound() {
 fn gate_authorization_wire_rejects_invalid_size_encoding_and_ambiguity() {
     let decision = vector();
     let signature = decision.signature_bytes();
+    let future_schema = format!("{}2", SIGNED_GATE_DECISION_SCHEMA_V1.trim_end_matches('1'));
     for invalid in [
         DECISION.replace("==", ""),
         DECISION.replace("+", "-"),
         DECISION.replacen("{", "{\"schema\":\"transist.signed_gate_decision.v1\",", 1),
         DECISION.replacen("{", "{\"extra\":null,", 1),
-        DECISION.replace(
-            "transist.signed_gate_decision.v1",
-            "transist.signed_gate_decision.v2",
-        ),
+        DECISION.replace(SIGNED_GATE_DECISION_SCHEMA_V1, &future_schema),
         format!("{DECISION}{{}}"),
     ] {
         assert!(parse_signed_gate_decision(invalid.as_bytes()).is_err());
@@ -163,10 +161,7 @@ fn gate_authorization_wire_rejects_invalid_size_encoding_and_ambiguity() {
         payload.replace("Reviewed café", &"é".repeat(2049)),
         payload.replace("123", "-1"),
         payload.replace("123", "18446744073709551616"),
-        payload.replace(
-            "transist.signed_gate_decision.v1",
-            "transist.signed_gate_decision.v2",
-        ),
+        payload.replace(SIGNED_GATE_DECISION_SCHEMA_V1, &future_schema),
         payload.replace(
             "\"signed_at_ms\":123",
             "\"signed_at_ms\":123,\"signed_at_ms\":124",

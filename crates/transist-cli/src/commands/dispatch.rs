@@ -43,20 +43,21 @@ fn dispatch_approvers(
     prompt: &mut dyn PromptUi,
     command: ApproverSubcommand,
 ) -> Result<()> {
-    use transist::approver_registry::{ApproverUpdate, LockedApproverRegistry, read_approver_key};
+    use transist::approver_registry::{self, ApproverUpdate};
     let (id, update) = match command {
         ApproverSubcommand::List => {
-            let registry = LockedApproverRegistry::open(home)?;
             return emit_json_output(
                 prompt,
                 "transist approvers list",
-                &registry.list().collect::<Vec<_>>(),
+                &approver_registry::list(home)?,
             );
         }
         ApproverSubcommand::Show { id } => {
-            let registry = LockedApproverRegistry::open(home)?;
-            let entry = registry.show(&id).context("approver not found")?;
-            return emit_json_output(prompt, "transist approvers show", entry);
+            return emit_json_output(
+                prompt,
+                "transist approvers show",
+                &approver_registry::show(home, &id)?,
+            );
         }
         ApproverSubcommand::Register {
             id,
@@ -66,19 +67,18 @@ fn dispatch_approvers(
             id,
             ApproverUpdate::Register {
                 display,
-                key: read_approver_key(&public_key)?,
+                key: public_key,
             },
         ),
         ApproverSubcommand::Grant { id, grant } => (id, ApproverUpdate::Grant(grant.try_into()?)),
         ApproverSubcommand::Revoke { id, grant } => (id, ApproverUpdate::Revoke(grant.try_into()?)),
         ApproverSubcommand::Disable { id } => (id, ApproverUpdate::Disable),
         ApproverSubcommand::Remove { id } => (id, ApproverUpdate::Remove),
-        ApproverSubcommand::ReplaceKey { id, public_key } => (
-            id,
-            ApproverUpdate::ReplaceKey(read_approver_key(&public_key)?),
-        ),
+        ApproverSubcommand::ReplaceKey { id, public_key } => {
+            (id, ApproverUpdate::ReplaceKey(public_key))
+        }
     };
-    let entry = LockedApproverRegistry::open(home)?.update(&id, update)?;
+    let entry = approver_registry::update(home, &id, update)?;
     emit_json_output(prompt, "transist approvers", &entry)
 }
 

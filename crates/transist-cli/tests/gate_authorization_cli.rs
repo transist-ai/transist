@@ -99,8 +99,17 @@ fn gate_authorization_cli_keeps_standalone_unverified_path() {
     );
     assert!(output.status.success(), "{output:?}");
     let ctx = transist::TransistContext::with_home(temp.path(), &home);
-    assert_eq!(
-        serde_json::to_value(ctx.runs_show("run").unwrap()).unwrap()["status"],
-        "success"
-    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let state = serde_json::to_value(ctx.runs_show("run").unwrap()).unwrap();
+        if state["status"] == "success" {
+            break;
+        }
+        assert!(
+            matches!(state["status"].as_str(), Some("blocked" | "running"))
+                && std::time::Instant::now() < deadline,
+            "standalone gate did not reach success: {state}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
