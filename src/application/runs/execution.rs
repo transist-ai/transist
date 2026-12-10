@@ -485,7 +485,7 @@ fn refresh_run_trust_decision_with_cache(
 
 /// Builds the runtime kernel for a re-entry path, preserving local-only mode
 /// from the persisted record when the CLI flag does not explicitly request it.
-pub(super) fn kernel_for_run_with_local_only(
+pub(crate) fn kernel_for_run_with_local_only(
     home_dir: &Path,
     repo_root: &Path,
     router_cache: &RouterCache,

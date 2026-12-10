@@ -62,11 +62,12 @@ fn positive_flow_records_approver_identity() {
     approve_gate_with_identity(&ctx, "gov-positive-run", "plan-review");
 
     let gate = read_latest_gate_history(&home, "gov-positive-run", "plan-review");
-    assert_eq!(gate["actor"], "test-reviewer <test@example.invalid>");
+    assert_eq!(gate["actor"], "test-reviewer");
+    assert_eq!(gate["actor_source"], "verified_credential");
     assert_eq!(gate["gate_id"], "plan-review");
     assert_eq!(gate["decision"], "approved");
     assert_eq!(gate["reason"], "integration test approval");
-    assert_eq!(gate["decided_at_ms"], 42);
+    assert!(gate["decided_at_ms"].as_u64().unwrap() > 42);
 
     let state = read_state(&home, "gov-positive-run");
     assert_eq!(state["status"], "success");
@@ -88,11 +89,7 @@ fn positive_flow_evidence_export_summarizes_run() {
     assert!(exported.markdown.contains("gpt-5.4"));
     assert!(exported.markdown.contains("verified"));
     assert!(exported.markdown.contains("## Approvals"));
-    assert!(
-        exported
-            .markdown
-            .contains("test-reviewer <test@example.invalid>")
-    );
+    assert!(exported.markdown.contains("test-reviewer"));
     assert!(exported.markdown.contains("integration test approval"));
-    assert!(exported.markdown.contains("decided_at_ms=42"));
+    assert!(exported.markdown.contains("decided_at_ms="));
 }

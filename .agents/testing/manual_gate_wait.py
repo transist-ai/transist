@@ -3,6 +3,7 @@
 """Wait for durable manual-gate evidence, never the consumed active request."""
 
 import argparse
+import base64
 import json
 import sys
 import time
@@ -42,8 +43,15 @@ def wait_for_decision(
     pending = "durable gate history"
     while True:
         records = sorted((run_dir / "gates" / "history").glob("*.json"))
+        accepted = sorted((run_dir / "gates" / "accepted").glob("*.json"))
+        records.extend(accepted)
         for path in records:
             record = _read_object(path)
+            if path in accepted:
+                envelope = json.loads(record["signed_decision"])
+                payload = json.loads(base64.b64decode(envelope["payload"], validate=True))
+                request = json.loads(record["request"])
+                record = {**payload, "step_id": request["step_id"]}
             for key, value in expected.items():
                 if record.get(key) != value:
                     raise ValueError(

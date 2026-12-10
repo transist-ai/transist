@@ -8,7 +8,77 @@ When a workflow hits a `control.gate.manual` step, the runner stops and waits fo
 
 ## Recording a Decision
 
-To move the workflow forward, an operator must use the CLI to record a decision. There are three options:
+Governed homes and trusted runs require a signed decision. Standalone manual
+gates can also opt in with `with.verified_authorization: true`. A signed decision
+still requires the workflow's pinned `approval:decide` capability and a current
+grant for the reviewer's key, workflow version, gate, and exact outcome.
+
+### Offline review on two machines
+
+This example assumes `release@0.1.0` is installed and `release-run` is waiting
+at `publish-review`. The signing machine has `transist-admin` installed. Generate
+a dedicated approver key on that machine:
+
+```bash
+transist-admin key generate --name release-reviewer --private-key-file reviewer.key
+transist-admin key export-public --private-key-file reviewer.key --trust-root-file reviewer.pub
+```
+
+Transfer only `reviewer.pub` to the runtime. On the runtime machine:
+
+```bash
+transist approvers register release-reviewer --display 'Release reviewer' --public-key reviewer.pub
+transist approvers grant release-reviewer --workflow release@0.1.0 --gate publish-review --decision approved
+transist runs gate request release-run publish-review --output request.json
+```
+
+Read the SHA-256 from the trusted runtime console. Transfer the request and
+the exact reviewed content to the signing machine. Use local inspection to find
+the committed revision and download its content. Check the revision ID and
+hash the file, or check the tree manifest and its members for a tree review.
+Check the digest against the request, not against a newer document head.
+
+```bash
+read -r REQUEST_DIGEST
+transist-admin gate sign --request request.json --expected-sha256 "$REQUEST_DIGEST" \
+  --private-key-file reviewer.key --decision approved --reason 'Reviewed the committed revision' \
+  --output signed.json
+```
+
+Paste the digest from the runtime console at `read`. Check the details shown by
+the signer and type `sign` to confirm. Transfer `signed.json` to the runtime:
+
+```bash
+transist runs gate submit signed.json
+```
+
+The runtime reports receipt acceptance before it attempts re-entry. Repeating
+the same submission returns the original receipt. If re-entry was interrupted,
+inspect the run and use its recovery command. Use `rejected` to stop the run or
+`request_changes` to ask for a new review, with a separate exact grant for each.
+
+To audit later, use the owning run and request ID from the receipt, which can
+refer to a child run:
+
+```bash
+read -r OWNING_RUN_ID REQUEST_ID
+transist runs gate evidence "$OWNING_RUN_ID" --request-id "$REQUEST_ID" --output receipt.json
+# On the signing machine, with an independently retained public key:
+transist-admin gate verify --evidence receipt.json --public-key reviewer.pub
+```
+
+The receipt remains verifiable after key removal. The signature proves control
+of the key, not human presence or trusted signing time. Keep runtime state
+protected by the local OS, and keep the private key off the runtime machine.
+
+An old unsigned active decision cannot resolve a gate that now requires
+verification. Export a fresh request if the runtime can prove the old wait and
+review. Otherwise preserve the old home and start a fresh reviewed run in a
+compatible new home. Do not downgrade an upgraded home.
+
+### Self-asserted decisions in standalone mode
+
+For standalone gates that do not require verification, there are three options:
 
 1. **`transist runs gate approve <run-id> [gate-id] --actor "Reviewer <reviewer@example.com>" --reason "Reviewed output and approved"`**: The workflow proceeds to the next step.
 2. **`transist runs gate reject <run-id> [gate-id] --actor "Reviewer <reviewer@example.com>" --reason "..."`**: The workflow stops through the rejection path.
@@ -36,7 +106,7 @@ In many systems, a "pause" is invisible. You don't know who approved it, why the
 
 In Transist, a Gate provides **Accountability**:
 
-- **Who:** The identity of the operator who made the decision is recorded on both the active gate record and the append-only history record.
+- **Who:** History identifies the verified credential or labels the identity as self-asserted.
 - **When:** The timestamp of the decision is saved.
 - **Why:** Operators can provide a reason, such as "The PR description needs a security note."
 - **What:** The run record points reviewers to the artifacts and evidence produced before the gate.

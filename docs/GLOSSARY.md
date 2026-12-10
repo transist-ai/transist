@@ -161,6 +161,12 @@ Detailed inspection of a failed workflow step surfaced through CLI pagers and th
 
 A deliberate pause in a workflow that requires a human to review the progress and provide a "Go/No-Go" decision.
 
+## Verified Gate Authorization
+
+An Ed25519 decision over the exact request for one waiting manual gate. The
+runtime accepts it only when the key is active and has an exact gate grant.
+The immutable receipt preserves the signature and local acceptance record.
+
 ## Host Prerequisite
 
 A static readiness check for binary presence, environment presence, or path

@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use transist::{
-    GateDecisionInput, KernelValue, RunEvidenceExport, RuntimeOperatingMode, TransistContext,
-    import_trust_root_file, init_home_dir_with_mode, signature_sidecar_path,
+    KernelValue, RunEvidenceExport, RuntimeOperatingMode, TransistContext, import_trust_root_file,
+    init_home_dir_with_mode, signature_sidecar_path,
 };
 use transist_admin::{
     export_public_key, generate_key, sign_plugin as admin_sign_plugin,
@@ -79,14 +79,19 @@ pub fn read_latest_gate_history(home_dir: &Path, run_id: &str, gate_id: &str) ->
         for entry in entries.flatten() {
             let child = entry.path();
             if child.is_dir() {
-                if child.file_name().and_then(|name| name.to_str()) == Some("history")
-                    && child
-                        .parent()
-                        .and_then(|parent| parent.file_name())
-                        .and_then(|name| name.to_str())
-                        == Some("gates")
+                if matches!(
+                    child.file_name().and_then(|name| name.to_str()),
+                    Some("history" | "accepted")
+                ) && child
+                    .parent()
+                    .and_then(|parent| parent.file_name())
+                    .and_then(|name| name.to_str())
+                    == Some("gates")
                 {
-                    out.push(child.clone());
+                    let history = child.with_file_name("history");
+                    if !out.contains(&history) {
+                        out.push(history);
+                    }
                 }
                 collect_history_dirs(&child, out);
             }
@@ -98,6 +103,18 @@ pub fn read_latest_gate_history(home_dir: &Path, run_id: &str, gate_id: &str) ->
     history_dirs.sort();
 
     for history_dir in history_dirs {
+        let accepted = history_dir.with_file_name("accepted");
+        if let Ok(receipts) = fs::read_dir(accepted) {
+            for entry in receipts {
+                let path = entry.unwrap().path();
+                let receipt: transist_core::gate_authorization::AcceptedGateDecision =
+                    serde_json::from_value(read_json(&path)).unwrap();
+                let (_, decision) = receipt.projection().unwrap();
+                if decision.gate_id == gate_id && decision.decision == "approved" {
+                    return serde_json::to_value(decision).unwrap();
+                }
+            }
+        }
         let mut entries = fs::read_dir(&history_dir)
             .expect("read gate history dir")
             .collect::<std::result::Result<Vec<_>, _>>()
@@ -129,17 +146,74 @@ pub fn export_evidence(home_dir: &Path, run_id: &str) -> RunEvidenceExport {
 }
 
 pub fn approve_gate_with_identity(ctx: &TransistContext, run_id: &str, gate_id: &str) {
-    ctx.approve_gate_with_input(
-        run_id,
-        gate_id,
-        GateDecisionInput {
-            actor: Some("test-reviewer <test@example.invalid>".to_string()),
-            actor_source: Some("test".to_string()),
-            reason: Some("integration test approval".to_string()),
-            decided_at_ms: Some(42),
-        },
-    )
-    .expect("approve gate with identity");
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use ed25519_dalek::{Signer, SigningKey};
+    use transist::approver_registry::{ApproverGrant, ApproverUpdate, LockedApproverRegistry};
+    use transist_core::gate_authorization::{
+        gate_authorization_request_digest as digest, gate_decision_signing_message,
+        parse_gate_authorization_request,
+    };
+    use transist_protocol::gate_authorization::{
+        GateDecisionPayload, GateOutcome, SIGNED_GATE_DECISION_SCHEMA_V1 as SCHEMA,
+        SignedGateDecision,
+    };
+    let raw = ctx
+        .gate_authorization_request(run_id, Some(gate_id))
+        .unwrap();
+    let request = parse_gate_authorization_request(&raw).unwrap();
+    let key = SigningKey::from_bytes(&[129; 32]);
+    let public = key.verifying_key().to_bytes();
+    let key_id = digest(&public);
+    LockedApproverRegistry::open(ctx.home_dir())
+        .unwrap()
+        .update(
+            "test-reviewer",
+            ApproverUpdate::Register {
+                display: "Test reviewer".into(),
+                key: transist_core::TrustRootRecord {
+                    schema: transist_core::TRUST_ROOT_SCHEMA_V1.into(),
+                    name: "reviewer".into(),
+                    key_id: key_id.clone(),
+                    public_key: STANDARD.encode(public),
+                },
+            },
+        )
+        .unwrap();
+    LockedApproverRegistry::open(ctx.home_dir())
+        .unwrap()
+        .update(
+            "test-reviewer",
+            ApproverUpdate::Grant(ApproverGrant {
+                workflow_id: request.workflow_id,
+                workflow_version: request.workflow_version,
+                gate_id: request.gate_id.clone(),
+                decision: GateOutcome::Approved,
+            }),
+        )
+        .unwrap();
+    let payload = serde_json::to_vec(&GateDecisionPayload {
+        schema: SCHEMA.into(),
+        request_id: request.request_id,
+        request_sha256: digest(&raw),
+        installation_id: request.installation_id,
+        run_id: request.run_id,
+        gate_id: request.gate_id,
+        key_id,
+        decision: GateOutcome::Approved,
+        reason: "integration test approval".into(),
+        signed_at_ms: 42,
+    })
+    .unwrap();
+    let signature = key.sign(&gate_decision_signing_message(&payload));
+    let file = serde_json::to_vec(&SignedGateDecision {
+        schema: SCHEMA.into(),
+        payload: STANDARD.encode(payload),
+        signature: STANDARD.encode(signature.to_bytes()),
+    })
+    .unwrap();
+    ctx.record_signed_gate_decision(&file)
+        .expect("accept signed gate decision");
+    assert_eq!(ctx.run_started_run(run_id).unwrap().status, "success");
 }
 
 fn signing_key_path(path: &Path) -> PathBuf {

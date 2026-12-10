@@ -717,8 +717,70 @@ steps:
 
 #[test]
 fn governed_nested_gate_requests_and_decisions_use_root_workflow_grant() -> Result<()> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use ed25519_dalek::{Signer, SigningKey};
+    use transist::approver_registry::{ApproverGrant, ApproverUpdate, LockedApproverRegistry};
+    use transist_core::gate_authorization::{
+        gate_authorization_request_digest as digest, gate_decision_signing_message,
+        parse_gate_authorization_request,
+    };
+    use transist_protocol::gate_authorization::{
+        GateDecisionPayload, GateOutcome, SIGNED_GATE_DECISION_SCHEMA_V1 as SCHEMA,
+        SignedGateDecision,
+    };
     let temp = tempdir()?;
-    let (_home_dir, context) = prepare_governed_nested_gate(temp.path())?;
+    let (home_dir, context) = prepare_governed_nested_gate(temp.path())?;
+    let key = SigningKey::from_bytes(&[129; 32]);
+    let public = key.verifying_key().to_bytes();
+    let key_id = digest(&public);
+    LockedApproverRegistry::open(&home_dir)?.update(
+        "reviewer",
+        ApproverUpdate::Register {
+            display: "Test reviewer".into(),
+            key: transist_core::TrustRootRecord {
+                schema: transist_core::TRUST_ROOT_SCHEMA_V1.into(),
+                name: "reviewer".into(),
+                key_id: key_id.clone(),
+                public_key: STANDARD.encode(public),
+            },
+        },
+    )?;
+    let decide = |run_id: &str, outcome: GateOutcome| -> Result<_> {
+        let raw = context.gate_authorization_request(run_id, Some("review"))?;
+        let request = parse_gate_authorization_request(&raw)?;
+        let grant = ApproverGrant {
+            workflow_id: request.workflow_id,
+            workflow_version: request.workflow_version,
+            gate_id: request.gate_id.clone(),
+            decision: outcome,
+        };
+        let registry = LockedApproverRegistry::open(&home_dir)?;
+        if !registry.show("reviewer").unwrap().grants.contains(&grant) {
+            registry.update("reviewer", ApproverUpdate::Grant(grant))?;
+        } else {
+            drop(registry);
+        }
+        let payload = serde_json::to_vec(&GateDecisionPayload {
+            schema: SCHEMA.into(),
+            request_id: request.request_id,
+            request_sha256: digest(&raw),
+            installation_id: request.installation_id,
+            run_id: request.run_id,
+            gate_id: request.gate_id,
+            key_id: key_id.clone(),
+            decision: outcome,
+            reason: "Synthetic governed review".into(),
+            signed_at_ms: 123,
+        })?;
+        let signature = key.sign(&gate_decision_signing_message(&payload));
+        let wire = serde_json::to_vec(&SignedGateDecision {
+            schema: SCHEMA.into(),
+            payload: STANDARD.encode(payload),
+            signature: STANDARD.encode(signature.to_bytes()),
+        })?;
+        context.record_signed_gate_decision(&wire)?;
+        context.run_started_run(run_id)
+    };
 
     for run_id in ["nested-approve", "nested-reject", "nested-request-changes"] {
         let blocked = context.launch_workflow_with_trust(
@@ -731,25 +793,13 @@ fn governed_nested_gate_requests_and_decisions_use_root_workflow_grant() -> Resu
         assert_eq!(blocked.status, "blocked");
     }
 
-    let approved = context.approve_gate_with_input(
-        "nested-approve",
-        "review",
-        gate_decision_input("approved"),
-    )?;
+    let approved = decide("nested-approve", GateOutcome::Approved)?;
     assert_eq!(approved.status, "success");
 
-    let rejected = context.reject_gate_with_input(
-        "nested-reject",
-        "review",
-        gate_decision_input("rejected"),
-    )?;
+    let rejected = decide("nested-reject", GateOutcome::Rejected)?;
     assert_eq!(rejected.status, "failed");
 
-    let changed = context.request_changes_gate_with_input(
-        "nested-request-changes",
-        "review",
-        gate_decision_input("changes requested"),
-    )?;
+    let changed = decide("nested-request-changes", GateOutcome::RequestChanges)?;
     assert_eq!(changed.run_id, "nested-request-changes");
     let child = serde_json::Value::from(context.runs_show("nested-request-changes__child")?);
     assert_eq!(
@@ -765,11 +815,7 @@ fn governed_nested_gate_requests_and_decisions_use_root_workflow_grant() -> Resu
         false,
     )?;
     assert_eq!(deep.status, "blocked");
-    let deep_approved = context.approve_gate_with_input(
-        "deep-nested-approve",
-        "review",
-        gate_decision_input("approved through validated deep lineage"),
-    )?;
+    let deep_approved = decide("deep-nested-approve", GateOutcome::Approved)?;
     assert_eq!(deep_approved.status, "success");
     Ok(())
 }

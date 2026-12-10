@@ -264,6 +264,14 @@ missing document output trees.
 
 ### Manual-gate history and invocation input
 
+An accepted signed decision is stored once at `gates/accepted/<request-id>.json`
+in the owning run, with its exact request, signed file, public key and matched
+grant. This write is the acceptance point. The execution or loop reset stores
+the applied request ID. Recovery can rebuild the decision without the current
+registry or a mutable active decision file. An eligible legacy wait can also
+store a new request at `gates/upgraded/<step-id>.json` without changing the old
+execution record. Keep these records private; use explicit local evidence export.
+
 `gates/<gate-id>.json` is the active manual-gate decision consumed during loop
 re-entry. `gates/history/` keeps append-only decision records after that active
 state is cleared. Plugins must not read either location: `InvokePaths.run_root`

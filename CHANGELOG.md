@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- Require a signed decision for manual gates in governed homes and trusted
+  runs. Standalone gates may opt in. The old `--actor` flow remains available
+  for unverified standalone gates only.
+- Add offline signing, exact approver grants, and receipt export. Identical
+  submissions reuse the original receipt, including after key removal.
+- Add an opt-in, status-only gate summary for managed inspection snapshots.
+  See the [next-minor release notes](docs/public/releases/0.2.0.md).
+
 ## [0.1.6] — Run Inspection and Document Review
 
 - Open stderr directly from a failed step when it was captured, and page

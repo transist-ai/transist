@@ -36,6 +36,11 @@ Enable delivery only for the adapter a workflow actually needs.
 
 ## Governed mode
 
+Manual gates require signed decisions from a currently authorized approver.
+The same rule applies to trusted runs in a standalone home. A standalone gate
+can opt in with `with.verified_authorization: true`. See the
+[offline review sequence](../handbook/03-inspection-and-recovery/03-manual-gates.md#offline-review-on-two-machines).
+
 Governed mode is the default because it requires both trust and exact runtime
 authority before dispatch:
 

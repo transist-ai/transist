@@ -78,12 +78,8 @@ impl TransistContext {
             Option<String>,
         )>,
     > {
-        crate::composition::default_runtime_kernel(
-            &self.router_cache,
-            self.repo_root(),
-            self.home_dir(),
-        )?
-        .submit_signed_gate_decision(self.home_dir(), raw)
+        self.kernel_for_signed_gate(raw)?
+            .submit_signed_gate_decision(self.home_dir(), raw)
     }
 
     /// Records a verified decision without starting or resuming execution.
@@ -96,12 +92,19 @@ impl TransistContext {
             transist_core::gate_authorization::AcceptedGateDecision,
         >,
     > {
-        crate::composition::default_runtime_kernel(
-            &self.router_cache,
-            self.repo_root(),
+        self.kernel_for_signed_gate(raw)?
+            .record_signed_gate_decision(self.home_dir(), raw)
+    }
+
+    fn kernel_for_signed_gate(&self, raw: &[u8]) -> Result<transist_core::RuntimeKernel> {
+        let decision = transist_core::gate_authorization::parse_signed_gate_decision(raw)?;
+        crate::application::runs::execution::kernel_for_run_with_local_only(
             self.home_dir(),
-        )?
-        .record_signed_gate_decision(self.home_dir(), raw)
+            self.repo_root(),
+            &self.router_cache,
+            &decision.payload().run_id,
+            false,
+        )
     }
 
     /// Reads the exact local bytes for the current gate request, resolving contained runs.
