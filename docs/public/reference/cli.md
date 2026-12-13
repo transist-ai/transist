@@ -359,8 +359,8 @@ transist approvers disable alice
 transist approvers remove alice
 ```
 
-Each grant covers one workflow version, gate and outcome (`approved`, `rejected`,
-or `request_changes`). Rotation keeps grants and does not enable a disabled
+Each grant covers one workflow version, gate, and outcome (`approved` or
+`rejected`). Rotation keeps grants and does not enable a disabled
 approver. Removed identities and retired keys cannot be reused.
 
 ### `approvers register <id> --display <label> --public-key <file>`

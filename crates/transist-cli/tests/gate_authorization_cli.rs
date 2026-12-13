@@ -32,6 +32,132 @@ fn waiting(home: &Path) {
 }
 
 #[test]
+fn approver_selectors_expand_exact_signoffs_and_are_idempotent() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    transist::init_home_dir_with_mode(&home, transist::RuntimeOperatingMode::Standalone).unwrap();
+    let root = temp.path().join("workflow.yaml");
+    fs::write(&root, "schema: transist.flow.v1\nid: demo\nversion: 0.1.0\nmodules: {child: {path: child.yaml}}\nsteps:\n- id: publish\n  control: control.gate.signoff\n- id: feedback\n  control: control.gate.manual\n- id: child\n  module: child\n").unwrap();
+    fs::write(temp.path().join("child.yaml"), "schema: transist.module.v1\nid: child\nversion: 1.0.0\nsteps:\n- id: nested\n  control: control.gate.signoff\n").unwrap();
+    transist::TransistContext::with_home(temp.path(), &home)
+        .compile_flow_file(&root)
+        .unwrap();
+    let key = temp.path().join("alice.key");
+    let public = temp.path().join("alice.pub");
+    transist_admin::generate_key("alice", &key).unwrap();
+    transist_admin::export_public_key(&key, &public).unwrap();
+    let json = |args: &[&str]| {
+        let output = cli(&home, args);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    json(&[
+        "--format",
+        "json",
+        "approvers",
+        "register",
+        "alice",
+        "--display",
+        "Alice",
+        "--public-key",
+        public.to_str().unwrap(),
+    ]);
+    for (gate, gates) in [
+        (&["--gate", "publish"][..], 1),
+        (&["--all-signoffs"][..], 2),
+    ] {
+        for (outcome, decisions) in [
+            (&["--decision", "approved"][..], 1),
+            (&["--all-decisions"][..], 2),
+        ] {
+            for operation in ["grant", "revoke"] {
+                let mut args = vec![
+                    "--format",
+                    "json",
+                    "approvers",
+                    operation,
+                    "alice",
+                    "--workflow",
+                    "demo@0.1.0",
+                ];
+                args.extend_from_slice(gate);
+                args.extend_from_slice(outcome);
+                let result = json(&args);
+                let changed = result["changed_grants"].as_array().unwrap();
+                assert_eq!(changed.len(), gates * decisions);
+                assert!(
+                    changed
+                        .iter()
+                        .all(|row| row["workflow_version"] == "0.1.0"
+                            && row["gate_id"] != "feedback")
+                );
+                assert_eq!(
+                    changed
+                        .iter()
+                        .filter(|row| row["decision"] == "rejected")
+                        .count(),
+                    if decisions == 2 { gates } else { 0 }
+                );
+                assert_eq!(
+                    changed
+                        .iter()
+                        .filter(|row| row["workflow_id"] == "demo-module-child"
+                            && row["gate_id"] == "nested")
+                        .count(),
+                    if gates == 2 { decisions } else { 0 }
+                );
+                assert_eq!(json(&args)["changed_grants"], serde_json::json!([]));
+            }
+        }
+    }
+    for selectors in [
+        &["--all-signoffs", "--gate", "publish", "--all-decisions"][..],
+        &[
+            "--all-signoffs",
+            "--all-decisions",
+            "--decision",
+            "approved",
+        ][..],
+        &["--all-signoffs"][..],
+        &["--all-decisions"][..],
+        &["--all-signoffs", "--decision", "request_changes"][..],
+    ] {
+        for operation in ["grant", "revoke"] {
+            let args = [
+                &["approvers", operation, "alice", "--workflow", "demo@0.1.0"][..],
+                selectors,
+            ]
+            .concat();
+            assert!(!cli(&home, &args).status.success(), "accepted {args:?}");
+        }
+    }
+    assert!(
+        !cli(
+            &home,
+            &[
+                "approvers",
+                "grant",
+                "alice",
+                "--workflow",
+                "demo@0.1.1",
+                "--all-signoffs",
+                "--all-decisions"
+            ]
+        )
+        .status
+        .success()
+    );
+    assert_eq!(
+        json(&["--format", "json", "approvers", "show", "alice"])["grants"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
 fn gate_split_feedback_cli_rejects_env_only_and_blank_comments_and_export() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
@@ -104,7 +230,7 @@ fn gate_split_feedback_cli_approval_omits_actor_and_reason() {
     waiting(&home);
     let waiting = cli(
         &home,
-        &["--format", "json", "runs", "gate", "wait-id", "run"],
+        &["--format", "json", "runs", "gate", "review-id", "run"],
     );
     let waiting: serde_json::Value = serde_json::from_slice(&waiting.stdout).unwrap();
     let output = cli(
@@ -114,8 +240,8 @@ fn gate_split_feedback_cli_approval_omits_actor_and_reason() {
             "gate",
             "approve",
             "run",
-            "--wait-id",
-            waiting["feedback_wait_id"].as_str().unwrap(),
+            "--review-id",
+            waiting["review_id"].as_str().unwrap(),
         ],
     );
     assert!(output.status.success(), "{output:?}");
