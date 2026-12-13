@@ -230,35 +230,33 @@ pub enum ApproverSubcommand {
 pub struct ApproverGrantArgs {
     /// Pinned workflow as id@version.
     #[arg(long)]
-    workflow: String,
+    pub(crate) workflow: String,
     /// Exact authored gate ID.
+    #[arg(
+        long,
+        required_unless_present = "all_signoffs",
+        conflicts_with = "all_signoffs"
+    )]
+    pub(crate) gate: Option<String>,
+    /// Select all sign-offs in the installed workflow and its modules.
     #[arg(long)]
-    gate: String,
+    all_signoffs: bool,
     /// Exact stored decision value.
-    #[arg(long, value_parser = ["approved", "rejected", "request_changes"])]
-    decision: String,
+    #[arg(long, required_unless_present = "all_decisions", conflicts_with = "all_decisions", value_parser = ["approved", "rejected"])]
+    decision: Option<String>,
+    /// Select both approval and rejection.
+    #[arg(long)]
+    all_decisions: bool,
 }
 
-impl TryFrom<ApproverGrantArgs> for transist::approver_registry::ApproverGrant {
-    type Error = anyhow::Error;
-
-    fn try_from(args: ApproverGrantArgs) -> Result<Self, Self::Error> {
-        let (workflow, version) = args
-            .workflow
-            .split_once('@')
-            .ok_or_else(|| anyhow::anyhow!("--workflow requires an exact id@version"))?;
-        let decision = match args.decision.as_str() {
-            "approved" => transist::GateOutcome::Approved,
-            "rejected" => transist::GateOutcome::Rejected,
-            "request_changes" => transist::GateOutcome::RequestChanges,
-            _ => anyhow::bail!("invalid gate decision"),
-        };
-        Ok(Self {
-            workflow_id: workflow.into(),
-            workflow_version: version.into(),
-            gate_id: args.gate,
-            decision,
-        })
+impl ApproverGrantArgs {
+    pub(crate) fn decisions(&self) -> &[transist::GateOutcome] {
+        use transist::GateOutcome::{Approved, Rejected};
+        match self.decision.as_deref() {
+            Some("approved") => &[Approved],
+            Some("rejected") => &[Rejected],
+            _ => &[Approved, Rejected],
+        }
     }
 }
 

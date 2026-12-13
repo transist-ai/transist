@@ -70,8 +70,23 @@ fn dispatch_approvers(
                 key: public_key,
             },
         ),
-        ApproverSubcommand::Grant { id, grant } => (id, ApproverUpdate::Grant(grant.try_into()?)),
-        ApproverSubcommand::Revoke { id, grant } => (id, ApproverUpdate::Revoke(grant.try_into()?)),
+        command @ (ApproverSubcommand::Grant { .. } | ApproverSubcommand::Revoke { .. }) => {
+            let revoke = matches!(command, ApproverSubcommand::Revoke { .. });
+            let (ApproverSubcommand::Grant { id, grant }
+            | ApproverSubcommand::Revoke { id, grant }) = command
+            else {
+                unreachable!()
+            };
+            let changed = approver_registry::update_grants(
+                home,
+                &id,
+                &grant.workflow,
+                grant.gate.as_deref(),
+                grant.decisions(),
+                revoke,
+            )?;
+            return emit_json_output(prompt, "transist approvers", &changed);
+        }
         ApproverSubcommand::Disable { id } => (id, ApproverUpdate::Disable),
         ApproverSubcommand::Remove { id } => (id, ApproverUpdate::Remove),
         ApproverSubcommand::ReplaceKey { id, public_key } => {

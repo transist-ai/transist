@@ -395,6 +395,12 @@ Retire the identity and key, and remove all their grants.
 
 Rotate the public key without changing the grants or disabled status.
 
+For `approvers grant` and `approvers revoke`, select exactly one of `--gate` or
+`--all-signoffs` and exactly one of `--decision` or `--all-decisions`.
+`--all-signoffs` expands the exact installed workflow version and its nested
+modules. `--all-decisions` selects `approved` and `rejected`. Each operation
+reports `changed_grants`; repeating it leaves that list empty.
+
 ### `runs gate wait-id <run-id>`
 
 For plain feedback, read the current `feedback_wait_id` before deciding. Pass that

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Local public credentials and exact grants for gate decisions only.
 
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
@@ -94,6 +94,38 @@ pub struct LockedApproverRegistry {
 }
 
 impl LockedApproverRegistry {
+    /// Applies a set of exact grants under one lock and one atomic registry write.
+    pub fn update_grants(
+        mut self,
+        id: &str,
+        grants: Vec<ApproverGrant>,
+        revoke: bool,
+    ) -> Result<Vec<ApproverGrant>> {
+        let entry = self
+            .registry
+            .approvers
+            .iter_mut()
+            .find(|entry| entry.id == id && entry.key.is_some())
+            .context("approver not found")?;
+        let mut changed = Vec::new();
+        for grant in grants {
+            if let Some(index) = entry.grants.iter().position(|g| g == &grant) {
+                if revoke {
+                    changed.push(entry.grants.remove(index));
+                }
+            } else if !revoke {
+                entry.grants.push(grant.clone());
+                changed.push(grant);
+            }
+        }
+        if !changed.is_empty() {
+            validate_registry(&self.registry)?;
+            let raw = serde_json::to_vec_pretty(&self.registry)?;
+            ensure!(raw.len() <= MAX_FILE_BYTES, "approver_registry_too_large");
+            crate::atomic_io::write_replace_file(&self.path, &raw)?;
+        }
+        Ok(changed)
+    }
     /// Locks and reads the registry. Acceptance must hold the root lease first.
     /// A missing file has no approvers; malformed or inaccessible data is an error.
     pub fn open(home: &Path) -> Result<Self> {

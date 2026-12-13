@@ -6,7 +6,7 @@
 
 mod capabilities;
 pub mod execution;
-mod gates;
+pub(crate) mod gates;
 mod helpers;
 /// Run lifecycle service facade for execution, gate decisions, and cancellation.
 pub mod service;

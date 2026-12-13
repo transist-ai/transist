@@ -634,7 +634,7 @@ fn load_gate_actor_from_config(home_dir: &Path) -> Result<Option<String>> {
         .map(str::to_string))
 }
 
-fn gate_id_for_step(step: &RecipeStep) -> Result<String> {
+pub(crate) fn gate_id_for_step(step: &RecipeStep) -> Result<String> {
     // Strictly reject an authored-but-invalid gate id: whitespace/empty or a
     // non-string value fails closed rather than silently falling back to the
     // step id, and the authored value is never trimmed.

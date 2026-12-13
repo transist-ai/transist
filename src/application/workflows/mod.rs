@@ -2276,7 +2276,10 @@ fn reject_deterministic_pre_dispatch_blockers(
     );
 }
 
-fn load_compiled_recipe(home_dir: &Path, workflow_ref: &str) -> Result<(Recipe, PathBuf)> {
+pub(crate) fn load_compiled_recipe(
+    home_dir: &Path,
+    workflow_ref: &str,
+) -> Result<(Recipe, PathBuf)> {
     let (recipe, path, _) = load_compiled_recipe_with_digest(home_dir, workflow_ref)?;
     Ok((recipe, path))
 }

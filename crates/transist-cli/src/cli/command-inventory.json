@@ -61,8 +61,24 @@
         "aliases": [],
         "defaults": [],
         "global": false,
+        "name": "--all-decisions",
+        "required": false,
+        "short": null
+      },
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
+        "name": "--all-signoffs",
+        "required": false,
+        "short": null
+      },
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
         "name": "--decision",
-        "required": true,
+        "required": false,
         "short": null
       },
       {
@@ -70,7 +86,7 @@
         "defaults": [],
         "global": false,
         "name": "--gate",
-        "required": true,
+        "required": false,
         "short": null
       },
       {
@@ -185,8 +201,24 @@
         "aliases": [],
         "defaults": [],
         "global": false,
+        "name": "--all-decisions",
+        "required": false,
+        "short": null
+      },
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
+        "name": "--all-signoffs",
+        "required": false,
+        "short": null
+      },
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
         "name": "--decision",
-        "required": true,
+        "required": false,
         "short": null
       },
       {
@@ -194,7 +226,7 @@
         "defaults": [],
         "global": false,
         "name": "--gate",
-        "required": true,
+        "required": false,
         "short": null
       },
       {
