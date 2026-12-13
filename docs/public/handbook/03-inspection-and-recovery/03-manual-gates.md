@@ -135,6 +135,19 @@ In Transist, a Gate provides **Accountability**:
 
 This turns a simple "approval step" into a sturdy, auditable piece of your operational history.
 
+## Granting access to several sign-offs
+
+For example, to let a reviewer approve every sign-off in one installed release,
+including its nested modules, use:
+
+```bash
+transist approvers grant release-reviewer --workflow release@0.1.0 --all-signoffs --decision approved
+```
+
+This does not grant rejection or access to the next version. Use `--gate <id>`
+to narrow the selection or `--all-decisions` to select both approval and rejection.
+`revoke` accepts the same selectors. `changed_grants` lists only entries that changed.
+
 ## Other gate shapes
 
 ### Review exact document revisions

@@ -45,6 +45,8 @@ If working from a source checkout instead of an installed binary, substitute `ca
 - Match the CLI/TUI: suggested `transist runs gate approve`, `request-changes`,
   and `reject` commands for the current blocked gate use the **root run ID**.
   Omit the gate ID in these suggestions so the CLI resolves the current gate.
+  For plain feedback, include the displayed `--review-id` and keep it on retries.
+  A document review uses its exact review request. A governed sign-off uses a signed decision.
 - Review links serve a different purpose: link directly to **Needs review** on
   the run that owns the gate, even when it is a nested run. Do not duplicate the
   review panel on an ancestor page or require a child run ID in the command just

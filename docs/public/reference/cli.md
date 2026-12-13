@@ -843,17 +843,15 @@ same revision ID and digest before its first consumer probe. A new revision need
 new approval even when its digest is unchanged. Gate IDs and recipe-local step
 IDs are distinct; document review never approves arbitrary workspace mutations.
 
-### `runs gate approve <run-id> [<gate-id>] --actor <actor> --reason <reason>`
+### `runs gate approve <run-id> [<gate-id>] [--review-id <id>]`
 
-### `runs gate reject <run-id> [<gate-id>] --actor <actor> --reason <reason>`
+### `runs gate reject <run-id> [<gate-id>] [--review-id <id>]`
 
-### `runs gate request-changes <run-id> [<gate-id>] --actor <actor> --reason <reason>`
+### `runs gate request-changes <run-id> [<gate-id>] [--review-id <id>] --reason <reason>`
 
-When a workflow is blocked on a `control.gate.manual` step, use these commands to move it forward:
-
-- **`approve <run-id> [<gate-id>] --actor "Reviewer <reviewer@example.com>" --reason "Reviewed output and approved"`**: Approves the gate and resumes the workflow.
-- **`reject <run-id> [<gate-id>] --actor "Reviewer <reviewer@example.com>" --reason "Stop the run"`**: Rejects the gate, stopping the workflow.
-- **`request-changes <run-id> [<gate-id>] --actor "Reviewer <reviewer@example.com>" --reason "Needs another pass"`**: Sends the workflow back for changes (often resetting a loop).
+For plain feedback, `--review-id` is required: copy the suggested command from
+`runs status` or capture the ID with `runs gate review-id`. For document feedback,
+omit the flag; the runtime binds the decision to its exact document review request.
 
 Feedback does not require an actor. Approve and Reject accept an omitted reason.
 Request changes requires an explicit nonblank `--reason`; `TRANSIST_REASON`

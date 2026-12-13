@@ -73,7 +73,8 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 request_json_path="$TRANSIST_HOME/runs/run_${approve_run_id}/steps/review_gate.json"
-$TRANSIST_BIN --home "$TRANSIST_HOME" runs gate approve "$approve_run_id" --reason "lgtm"
+review_id=$("$TRANSIST_BIN" --home "$TRANSIST_HOME" --format json runs gate review-id "$approve_run_id" | jq -er .review_id)
+$TRANSIST_BIN --home "$TRANSIST_HOME" runs gate approve "$approve_run_id" --review-id "$review_id" --reason "lgtm"
 ```
 
 ```bash
@@ -96,7 +97,8 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 set +e
-$TRANSIST_BIN --home "$TRANSIST_HOME" runs gate reject "$reject_run_id" --reason "no-go"
+review_id=$("$TRANSIST_BIN" --home "$TRANSIST_HOME" --format json runs gate review-id "$reject_run_id" | jq -er .review_id)
+$TRANSIST_BIN --home "$TRANSIST_HOME" runs gate reject "$reject_run_id" --review-id "$review_id" --reason "no-go"
 reject_rc=$?
 set -e
 ```
@@ -118,7 +120,8 @@ for _ in $(seq 1 30); do
   [ "$status" = "blocked" ] && break
   sleep 1
 done
-$TRANSIST_BIN --home "$TRANSIST_HOME" runs gate request-changes "$changes_run_id" --reason "fixes"
+review_id=$("$TRANSIST_BIN" --home "$TRANSIST_HOME" --format json runs gate review-id "$changes_run_id" | jq -er .review_id)
+$TRANSIST_BIN --home "$TRANSIST_HOME" runs gate request-changes "$changes_run_id" --review-id "$review_id" --reason "fixes"
 ```
 
 ```bash

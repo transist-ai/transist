@@ -1893,6 +1893,10 @@ fn document_review_request_and_decision_schema_require_exact_revision_metadata()
     let runtime = load_json(&schema_dir().join("runtime/gate-review.v1.schema.json"));
     let documents = load_json(&schema_dir().join("runtime/managed-documents.v1.schema.json"));
     let mut expected = runtime["$defs"].clone();
+    expected["decision"]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("review_id");
     for name in ["revision", "blob", "digest"] {
         expected[name] = documents["$defs"][name].clone();
     }
@@ -1916,6 +1920,10 @@ fn document_review_request_and_decision_schema_require_exact_revision_metadata()
     validate(&serde_json::json!({"command":"true"})).unwrap();
     let mut ordinary = value.clone();
     ordinary.as_object_mut().unwrap().remove("review_request");
+    let mut local = ordinary.clone();
+    local["review_id"] = "child/gate/2".into();
+    assert_valid(&schema, &local, "persisted plain feedback");
+    assert!(validate(&serde_json::json!({"command":"true", "gate_decision":local})).is_err());
     validate(&serde_json::json!({"command":"true", "gate_decision":ordinary})).unwrap();
     validate(&serde_json::json!({"command":"true", "gate_decision":value})).unwrap();
     let mut missing_timestamp = ordinary.clone();

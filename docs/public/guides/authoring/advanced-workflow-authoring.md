@@ -206,7 +206,8 @@ PY
 For this synthetic run, approve only after reading that draft:
 
 ```bash
-transist runs gate approve greeting-demo greeting-review \
+review_id=$(transist --format json runs gate review-id greeting-demo | jq -er .review_id)
+transist runs gate approve greeting-demo greeting-review --review-id "$review_id" \
   --actor "Tutorial Reviewer <reviewer@example.com>" \
   --reason "Reviewed the greeting; allow the final local echo"
 wait_for_status success
@@ -245,7 +246,7 @@ for inspection; never edit installed recipes or historical run state.
 | --- | --- |
 | Missing plugin/action | Install `plugins/shell/plugin.yaml` in this exported home; inspect `shell` and verify pin `0.1.0`. |
 | Missing or wrong-type input | Supply the shown JSON file with a string `name`; rerun the bound source check. |
-| Run remains blocked | This is expected before review. Inspect `draft`, then approve the exact `greeting-review` gate with actor and reason. |
+| Run remains blocked | Inspect `draft`. If you approve, use the displayed review ID for this visit to `greeting-review`. |
 | Duplicate run reference | Choose a new reference; do not delete the previous run to reuse it. |
 | Sandbox failure | Install functional bubblewrap on Linux; check system `sandbox-exec` on macOS. Standalone mode does not disable sandboxing. |
 | Polling timeout or failed run | Keep the home; use `runs show greeting-demo --failed --format json` and `runs tail greeting-demo --limit 20`. |
