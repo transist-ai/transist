@@ -192,19 +192,7 @@ fn build_run_provenance_record(
         providers,
         external_transfer_summary: collect_external_transfer_summary(run_store, home_dir, record)?,
         approval_summary: approvals,
-        signoff_mode_skips: record
-            .steps
-            .iter()
-            .filter_map(|(id, step)| {
-                let mode = step
-                    .last_result
-                    .as_ref()?
-                    .output
-                    .get(crate::GATE_MODE_SKIP)?
-                    .as_str()?;
-                matches!(mode, "standalone" | "development").then(|| (id.clone(), mode.to_owned()))
-            })
-            .collect(),
+        signoff_mode_skips: collect_signoff_mode_skips(run_store, record)?,
         decision: if denied.is_some() {
             "denied".to_string()
         } else {
@@ -216,6 +204,57 @@ fn build_run_provenance_record(
         created_at_ms,
         finalized_at_ms,
     })
+}
+
+fn collect_signoff_mode_skips(
+    store: Option<&dyn RunStorePort>,
+    record: &PersistedRunRecord,
+) -> Result<BTreeMap<String, String>> {
+    let mut skips = BTreeMap::new();
+    let (Some(store), Some(snapshot)) = (store, &record.recipe_snapshot) else {
+        return Ok(skips);
+    };
+    if !matches!(record.runtime_mode.as_str(), "standalone" | "development")
+        || !record.steps.values().any(|step| {
+            step.last_result
+                .as_ref()
+                .is_some_and(|result| result.output.get(crate::GATE_MODE_SKIP).is_some())
+        })
+    {
+        return Ok(skips);
+    }
+    let yaml = store.load_recipe_snapshot(&record.run_id)?;
+    if super::sha256_hex(yaml.as_bytes()) != snapshot.sha256 {
+        return Ok(skips);
+    }
+    let recipe: Recipe = yaml_serde::from_str(&yaml)?;
+    use transist_protocol::runtime::GateKind;
+    for step in &recipe.steps {
+        if GateKind::from_execution(&step.execution) != Some(GateKind::Signoff) {
+            continue;
+        }
+        let Some(state) = record.steps.get(&step.id) else {
+            continue;
+        };
+        let Some(execution) =
+            store.load_step_execution(&record.run_id, &step.id, state.executions)?
+        else {
+            continue;
+        };
+        if execution.status == "success"
+            && execution.result.as_ref().is_some_and(|result| {
+                result
+                    .output
+                    .get(crate::GATE_MODE_SKIP)
+                    .and_then(serde_json::Value::as_str)
+                    == Some(record.runtime_mode.as_str())
+                    && result.output.get("decision").is_none()
+            })
+        {
+            skips.insert(step.id.clone(), record.runtime_mode.clone());
+        }
+    }
+    Ok(skips)
 }
 
 fn collect_provider_provenance(

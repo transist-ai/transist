@@ -265,6 +265,11 @@ struct NoopTelemetry {
 
 impl TelemetryPort for NoopTelemetry {
     fn record(&self, event: &TelemetryEvent) {
+        if matches!(event, TelemetryEvent::GateWaitFinished { .. })
+            && let Some(trace) = &self.operation_trace
+        {
+            trace.record("telemetry:gate_wait_finished");
+        }
         if matches!(event, TelemetryEvent::StepFinished { .. })
             && let Some(trace) = &self.operation_trace
         {
@@ -3389,6 +3394,39 @@ fn gate_remediation_rejects_compiled_unknown_control_before_dispatch() {
     }
     assert!(execution.invocations().is_empty());
     assert!(store.runs.lock().unwrap().is_empty());
+}
+
+#[test]
+fn gate_remediation_mode_skip_does_not_finish_an_approval_wait() {
+    let trace = OperationTrace::default();
+    let execution = Arc::new(RecordingExecution::default());
+    let kernel = test_kernel_with_phase_trace(
+        execution.clone(),
+        Arc::new(MemoryRunStore::default()),
+        Arc::new(RecordingEvents::default()),
+        trace.clone(),
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let home = test_home_dir(&temp);
+    let recipe = recipe(
+        "skip",
+        vec![
+            control_step("review", "control.gate.signoff", BTreeMap::new()),
+            invoke_step("marker"),
+        ],
+        None,
+    );
+    let run = kernel
+        .execute_recipe(temp.path(), &home, &recipe, Some("skip"))
+        .unwrap();
+    assert_eq!(run.status, KernelRunStatus::Success);
+    assert_eq!(execution.invocations().len(), 1);
+    assert!(
+        !trace
+            .snapshot()
+            .iter()
+            .any(|item| item == "telemetry:gate_wait_finished")
+    );
 }
 
 #[test]

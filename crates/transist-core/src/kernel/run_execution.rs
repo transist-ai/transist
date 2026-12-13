@@ -4180,21 +4180,19 @@ impl RuntimeKernel {
         if let StepExecutionDescriptor::Control { primitive } = &step.execution
             && GateKind::from_primitive(primitive).is_some()
             && !plan.blocked
-        {
-            let decision = plan
+            && let Some(decision @ ("approved" | "rejected" | "request_changes")) = plan
                 .result
                 .output
                 .get("decision")
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or("approved")
-                .to_string();
+        {
             self.services
                 .telemetry
                 .record(&TelemetryEvent::GateWaitFinished {
                     run_id: snapshot.run_id.clone(),
                     step_id,
                     execution: plan.execution_record.execution,
-                    decision,
+                    decision: decision.to_owned(),
                 });
         }
         Ok(if plan.blocked {
