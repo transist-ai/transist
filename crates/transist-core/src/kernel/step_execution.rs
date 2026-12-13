@@ -2,9 +2,9 @@
 //! Step-state progression and control-step execution helpers.
 
 use super::*;
-use crate::ControlStepKind;
 use crate::domain::taxonomy::LOOP_META_KEY;
 use crate::scheduler::incoming_edge_reachability;
+use transist_protocol::runtime::GateKind;
 
 impl RuntimeKernel {
     pub(crate) fn terminal_status(&self, snapshot: &KernelRunSnapshot) -> KernelRunStatus {
@@ -183,6 +183,7 @@ impl RuntimeKernel {
         activation_execution: u32,
         previous: Option<&ExecutionResult>,
         gate_decision: Option<(Option<String>, transist_protocol::GateDecisionRecord)>,
+        mode_skip: bool,
     ) -> ExecutionResult {
         let primitive = match &step.execution {
             StepExecutionDescriptor::Control { primitive } => primitive.clone(),
@@ -193,11 +194,7 @@ impl RuntimeKernel {
         let mut output = serde_json::json!({ "primitive": primitive });
         let mut stderr = String::new();
 
-        if primitive == ControlStepKind::GateSignoff.as_wire_str() {
-            // Until the sign-off state machine is wired, this control must never fall through.
-            status = "failed".to_string();
-            stderr = "sign-off execution is not available in this build".to_string();
-        } else if primitive == ControlStepKind::GateManual.as_wire_str() {
+        if !mode_skip && GateKind::from_primitive(&primitive).is_some() {
             match validated_gate_id_for_step(step) {
                 Ok(gate_id) => {
                     output["gate_id"] = serde_json::Value::String(gate_id.clone());

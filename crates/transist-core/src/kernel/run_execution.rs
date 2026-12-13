@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Main run execution progression and persisted-run entry points.
 
+use super::gate_requests::{GATE_MODE_SKIP, GateDisposition};
 use super::*;
-use crate::ControlStepKind;
 use crate::ports::{
     InvocationStagingPort, LeaseConflict, PluginLifecycleReservationCanceled,
     PluginLifecycleReservationTimeout, RemoteSecretPolicy, WorkflowAssetBlob,
 };
 use crate::templating::resolve_set_kernel_value;
 use crate::types::RunProvenancePolicyDecision;
+use transist_protocol::runtime::GateKind;
 
 const PLUGIN_LIFECYCLE_RESERVATION_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 const PLUGIN_LIFECYCLE_RESERVATION_RETRY: std::time::Duration =
@@ -2140,22 +2141,15 @@ impl RuntimeKernel {
         if lineage.root_run_id.is_empty() {
             lineage.root_run_id = run_id.clone();
         }
-        let inherited_gate_floor = if let Some(parent) = &lineage.parent_run_id {
+        let pinned_mode = if let Some(parent) = &lineage.parent_run_id {
             let parent = self
                 .services
                 .run_store
                 .load_run(parent)?
                 .context("parent run missing")?;
-            super::gate_requests::run_gate_floor(&parent)
-        } else if let Some(source) = &lineage.source_run_id {
-            let source = self
-                .services
-                .run_store
-                .load_run(source)?
-                .context("replay source run missing")?;
-            super::gate_requests::run_gate_floor(&source)
+            parent.runtime_mode
         } else {
-            false
+            self.posture.operating_mode.as_str().to_string()
         };
         let mut record = PersistedRunRecord::from_snapshot(
             snapshot,
@@ -2169,9 +2163,8 @@ impl RuntimeKernel {
         record.trusted_execution_mode = trusted_execution_mode;
         record.trust_decision = trust_decision;
         record.local_only_mode = local_only_mode;
-        record.runtime_mode = self.posture.operating_mode.as_str().to_string();
-        record.verified_gate_authorization =
-            inherited_gate_floor || super::gate_requests::run_gate_floor(&record);
+        record.runtime_mode = pinned_mode;
+        self.check_recipe_gate_posture(&record, &recipe)?;
         record.policy_profile = self.posture.policy_profile.clone();
         record.capability_enforcement = self.posture.capability_enforcement.clone();
         record.test_mode = crate::kernel::test_mode::is_test_workflow(&recipe.workflow.version);
@@ -2728,8 +2721,30 @@ impl RuntimeKernel {
                 step_state,
             )?,
             StepExecutionDescriptor::Control { primitive }
-                if primitive == ControlStepKind::GateManual.as_wire_str() =>
+                if GateKind::from_primitive(primitive).is_some() =>
             {
+                if let GateDisposition::ModeSkip(mode) =
+                    self.gate_disposition(persisted_record, step)?
+                {
+                    // A mode skip is a committed successful transition, not a
+                    // scheduler skip. It carries no approval and takes on_success.
+                    let mut result = self.execute_control_step(
+                        paths.home_dir,
+                        &snapshot.run_id,
+                        step,
+                        step_state.executions,
+                        step_state.activation_executions(),
+                        None,
+                        None,
+                        true,
+                    );
+                    result.output[GATE_MODE_SKIP] = mode.as_str().into();
+                    return Ok(LoadedStepExecution {
+                        result,
+                        dispatch_outcome: DispatchOutcome::NotDispatched,
+                        validation: None,
+                    });
+                }
                 let gate_decision = self.gate_decision_for_execution(
                     paths.home_dir,
                     persisted_record,
@@ -2765,6 +2780,7 @@ impl RuntimeKernel {
                     } else {
                         None
                     },
+                    false,
                 );
                 if !decision.allowed {
                     result.status = "failed".to_string();
@@ -2800,6 +2816,7 @@ impl RuntimeKernel {
                     step_state.activation_executions(),
                     step_state.last_result.as_ref(),
                     None,
+                    false,
                 ),
                 dispatch_outcome: DispatchOutcome::NotDispatched,
                 validation: None,
@@ -4152,7 +4169,7 @@ impl RuntimeKernel {
                     }),
             });
         if let StepExecutionDescriptor::Control { primitive } = &step.execution
-            && primitive == crate::ControlStepKind::GateManual.as_wire_str()
+            && GateKind::from_primitive(primitive).is_some()
             && !plan.blocked
         {
             let decision = plan
@@ -4299,8 +4316,16 @@ impl RuntimeKernel {
                 bail!("invalid_gate_loop_reset_evidence");
             }
         }
-        for step in recipe.steps.iter().filter(|step| matches!(&step.execution, StepExecutionDescriptor::Control { primitive } if primitive == ControlStepKind::GateManual.as_wire_str())) {
-            if let Some(result) = snapshot.steps.get(&step.id).and_then(|state| state.last_result.as_ref()) {
+        for step in recipe
+            .steps
+            .iter()
+            .filter(|step| GateKind::from_execution(&step.execution).is_some())
+        {
+            if let Some(result) = snapshot
+                .steps
+                .get(&step.id)
+                .and_then(|state| state.last_result.as_ref())
+            {
                 self.validate_applied_gate_result(result)?;
             }
         }

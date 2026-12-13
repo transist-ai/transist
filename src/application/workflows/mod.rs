@@ -1224,11 +1224,17 @@ fn collect_static_recipe_validation(
             .get(&step.id)
             .cloned()
             .unwrap_or_default();
-        let applicable_capabilities = if matches!(
-            &step.execution,
-            StepExecutionDescriptor::Control { primitive }
-                if primitive == transist_core::ControlStepKind::GateManual.as_wire_str()
-        ) {
+        let gate_kind = transist_protocol::runtime::GateKind::from_execution(&step.execution);
+        if let Some(kind) = gate_kind {
+            let mode = crate::runtime_policy::load_posture(home_dir)?.operating_mode;
+            if matches!(
+                transist_core::GateDisposition::at_birth(kind, mode),
+                transist_core::GateDisposition::ModeSkip(_)
+            ) {
+                continue;
+            }
+        }
+        let applicable_capabilities = if gate_kind.is_some() {
             step_capabilities
                 .iter()
                 .filter(|request| {
@@ -1516,9 +1522,7 @@ fn collect_static_recipe_validation(
                     Err(error) => checks.push(static_request_preparation_check(&step_path, error)),
                 }
             }
-            StepExecutionDescriptor::Control { primitive }
-                if primitive == transist_core::ControlStepKind::GateManual.as_wire_str() =>
-            {
+            StepExecutionDescriptor::Control { .. } if gate_kind.is_some() => {
                 let descriptor = build_gate_policy_descriptor_for_workflow(
                     root_workflow_ref,
                     &applicable_capabilities,

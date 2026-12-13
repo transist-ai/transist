@@ -2,10 +2,10 @@
 //! Replay and resume preparation helpers.
 
 use super::*;
-use crate::ControlStepKind;
 use crate::domain::taxonomy::RUN_ID_NESTING_SEPARATOR;
 use std::collections::BTreeSet;
 use std::path::Path;
+use transist_protocol::runtime::GateKind;
 
 impl RuntimeKernel {
     fn reset_run_from_scratch(
@@ -60,11 +60,7 @@ impl RuntimeKernel {
                         decisions,
                     )?;
                 }
-            } else if matches!(
-                &step.execution,
-                StepExecutionDescriptor::Control { primitive }
-                    if primitive == ControlStepKind::GateManual.as_wire_str()
-            ) {
+            } else if GateKind::from_execution(&step.execution) == Some(GateKind::Feedback) {
                 decisions.push((run_id.to_string(), validated_gate_id_for_step(step)?));
             }
         }
@@ -105,6 +101,7 @@ impl RuntimeKernel {
             )
         })?;
         parsed.require_gate_contract().map_err(anyhow::Error::msg)?;
+        self.check_recipe_gate_posture(record, &parsed)?;
         transist_protocol::validate_recipe_loop_routing(&parsed).map_err(anyhow::Error::msg)?;
         if parsed.workspace != record.workspace {
             bail!(

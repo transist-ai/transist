@@ -10,9 +10,32 @@ use transist_protocol::runtime::GateKind;
 
 const REQUEST: &str = "gate_authorization_request_bytes";
 pub(super) const APPLIED_REQUEST: &str = "applied_gate_request_id";
-const UPGRADE_GUIDANCE: &str = "cannot safely upgrade the waiting gate; preserve the old home and start a fresh reviewed run in a compatible new home";
+/// Output field recorded on a sign-off that continued without a decision.
+pub const GATE_MODE_SKIP: &str = "gate_mode_skip";
 
-fn request_bytes(store: &dyn RunStorePort, result: &ExecutionResult) -> Result<Option<Vec<u8>>> {
+/// Runtime action for an authored gate under the pinned home posture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateDisposition {
+    /// Wait for direct feedback.
+    FeedbackWait,
+    /// Wait for an offline signed decision.
+    SignedWait,
+    /// Continue with a durable skip reason naming the pinned home mode.
+    ModeSkip(crate::RuntimeOperatingMode),
+}
+
+impl GateDisposition {
+    /// Selects the disposition for a gate at birth, where current and pinned modes match.
+    pub fn at_birth(kind: GateKind, mode: crate::RuntimeOperatingMode) -> Self {
+        match (kind, mode) {
+            (GateKind::Feedback, _) => Self::FeedbackWait,
+            (GateKind::Signoff, crate::RuntimeOperatingMode::Governed) => Self::SignedWait,
+            (GateKind::Signoff, mode) => Self::ModeSkip(mode),
+        }
+    }
+}
+
+fn request_bytes(result: &ExecutionResult) -> Result<Option<Vec<u8>>> {
     match result.output.get(REQUEST) {
         Some(raw) => Ok(Some(
             raw.as_str()
@@ -20,7 +43,7 @@ fn request_bytes(store: &dyn RunStorePort, result: &ExecutionResult) -> Result<O
                 .as_bytes()
                 .to_vec(),
         )),
-        None => store.load_upgraded_gate_request(&result.run_id, &result.step_id),
+        None => Ok(None),
     }
 }
 
@@ -29,7 +52,7 @@ pub(super) fn has_signed_gate_receipt(store: &dyn RunStorePort, state: &KernelSt
         && state.last_result.as_ref().is_some_and(|result| {
             result.status == "blocked"
                 && result.execution == state.executions
-                && request_bytes(store, result)
+                && request_bytes(result)
                     .ok()
                     .flatten()
                     .and_then(|raw| parse_gate_authorization_request(&raw).ok())
@@ -41,19 +64,16 @@ pub(super) fn has_signed_gate_receipt(store: &dyn RunStorePort, state: &KernelSt
                     })
         })
 }
-const DECISIONS: [GateOutcome; 3] = [
-    GateOutcome::Approved,
-    GateOutcome::Rejected,
-    GateOutcome::RequestChanges,
-];
-
-pub(super) fn run_gate_floor(run: &PersistedRunRecord) -> bool {
-    run.verified_gate_authorization || run.trusted_execution_mode || run.runtime_mode == "governed"
-}
+const DECISIONS: [GateOutcome; 2] = [GateOutcome::Approved, GateOutcome::Rejected];
 
 impl RuntimeKernel {
-    /// Reads the effective verification requirement for a pinned manual gate.
+    /// Reads the effective verification requirement for a pinned gate.
     pub fn gate_authorization_required(&self, run_id: &str, step_id: &str) -> Result<bool> {
+        Ok(self.gate_disposition_for_run(run_id, step_id)? == GateDisposition::SignedWait)
+    }
+
+    /// Reads a gate's disposition for the current home without mutating its run.
+    pub fn gate_disposition_for_run(&self, run_id: &str, step_id: &str) -> Result<GateDisposition> {
         let run = self
             .services
             .run_store
@@ -65,7 +85,7 @@ impl RuntimeKernel {
             .iter()
             .find(|step| step.id == step_id && GateKind::from_execution(&step.execution).is_some())
             .context("manual gate not found")?;
-        Ok(self.gate_requires_verification(&run, step))
+        self.gate_disposition(&run, step)
     }
     pub(super) fn validate_applied_gate_result(&self, result: &ExecutionResult) -> Result<()> {
         if let Some(id) = result.output.get(APPLIED_REQUEST) {
@@ -98,7 +118,7 @@ impl RuntimeKernel {
         }) else {
             return Ok(None);
         };
-        let Some(raw) = request_bytes(self.services.run_store.as_ref(), previous)? else {
+        let Some(raw) = request_bytes(previous)? else {
             return Ok(None);
         };
         let request = parse_gate_authorization_request(&raw)?;
@@ -139,12 +159,43 @@ impl RuntimeKernel {
         }
         Ok(Some(accepted))
     }
-    pub(super) fn gate_requires_verification(
+    pub(super) fn gate_disposition(
         &self,
-        _run: &PersistedRunRecord,
+        run: &PersistedRunRecord,
         step: &transist_protocol::RecipeStep,
-    ) -> bool {
-        GateKind::from_execution(&step.execution) == Some(GateKind::Signoff)
+    ) -> Result<GateDisposition> {
+        use crate::RuntimeOperatingMode::{Development, Governed, Standalone};
+        let kind = GateKind::from_execution(&step.execution).context("step is not a gate")?;
+        if kind == GateKind::Feedback {
+            return Ok(GateDisposition::FeedbackWait);
+        }
+        let pinned = match run.runtime_mode.as_str() {
+            "governed" => Governed,
+            "standalone" => Standalone,
+            "development" => Development,
+            _ => bail!("unsupported pinned sign-off home mode"),
+        };
+        if (pinned == Governed) != (self.posture.operating_mode == Governed) {
+            bail!(
+                "sign-off home mode changed since run birth; restore the original governance posture to recover this run, or start a fresh run in the current mode"
+            );
+        }
+        Ok(GateDisposition::at_birth(kind, pinned))
+    }
+
+    pub(super) fn check_recipe_gate_posture(
+        &self,
+        run: &PersistedRunRecord,
+        recipe: &Recipe,
+    ) -> Result<()> {
+        for step in &recipe.steps {
+            if GateKind::from_execution(&step.execution) == Some(GateKind::Signoff) {
+                self.gate_disposition(run, step)?;
+            } else if let StepExecutionDescriptor::Subflow { recipe } = &step.execution {
+                self.check_recipe_gate_posture(run, recipe)?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn attach_gate_authorization_request(
@@ -154,7 +205,7 @@ impl RuntimeKernel {
         state: &KernelStepState,
         result: &mut ExecutionResult,
     ) -> Result<()> {
-        if !self.gate_requires_verification(run, step) {
+        if self.gate_disposition(run, step)? != GateDisposition::SignedWait {
             return Ok(());
         }
         if let Some(previous) = state.last_result.as_ref().filter(|previous| {
@@ -209,14 +260,14 @@ impl RuntimeKernel {
         if validated_gate_id_for_step(step)? != gate_id {
             bail!("gate identity mismatch");
         }
-        if !self.gate_requires_verification(&run, step) {
-            bail!("feedback gates do not have signed authorization requests");
+        if self.gate_disposition(&run, step)? != GateDisposition::SignedWait {
+            bail!("only a waiting governed sign-off has a signed authorization request");
         }
         let state = run.steps.get(step_id).context("gate state missing")?;
         self.waiting_gate_request(&run, step, state)
     }
 
-    /// Exports a current request, or issues one under the root lease for a provable legacy wait.
+    /// Exports a stored request under the root lease. Never creates one.
     pub fn export_gate_authorization_request(
         &self,
         home: &Path,
@@ -225,99 +276,7 @@ impl RuntimeKernel {
         gate_id: &str,
     ) -> Result<Vec<u8>> {
         let lease = self.acquire_mutation_lease(home, run_id)?;
-        let operation = (|| {
-            let store = self.services.run_store.as_ref();
-            let run = store.load_run(run_id)?.context("gate run missing")?;
-            let recipe = self.load_persisted_recipe(run_id, &run)?;
-            let step = recipe
-                .steps
-                .iter()
-                .find(|step| {
-                    step.id == step_id && GateKind::from_execution(&step.execution).is_some()
-                })
-                .context("manual gate not found")?;
-            let state = run.steps.get(step_id).context("gate state missing")?;
-            let result = state
-                .last_result
-                .as_ref()
-                .context("waiting gate result missing")?;
-            if request_bytes(store, result)?.is_some() {
-                return self.gate_authorization_request(run_id, step_id, gate_id);
-            }
-            if !self.gate_requires_verification(&run, step) {
-                bail!("feedback gates do not have signed authorization requests");
-            }
-            let checked = (|| -> Result<Vec<u8>> {
-                if run.run_id != run_id
-                    || validated_gate_id_for_step(step)? != gate_id
-                    || run.status != KernelRunStatus::Blocked
-                    || state.status != KernelStepStatus::Blocked
-                    || result.status != "blocked"
-                    || result.execution != state.executions
-                    || result.run_id != run_id
-                    || result.step_id != step_id
-                    || !matches!(run.runtime_mode.as_str(), "standalone" | "governed")
-                    || run
-                        .lineage
-                        .as_ref()
-                        .map(|lineage| lineage.root_run_id.as_str())
-                        != Some(lease.root_run_id.as_str())
-                    || recipe.workflow.id != run.workflow_id
-                    || recipe.workflow.version != run.workflow_version
-                {
-                    bail!("unclear legacy gate identity or posture");
-                }
-                let review = review_from_result(result)?;
-                if review.is_none()
-                    != transist_protocol::gate_review_documents(step)
-                        .map_err(anyhow::Error::msg)?
-                        .is_empty()
-                {
-                    bail!("legacy review binding missing or unexpected");
-                }
-                let initial = review.as_ref().map_or_else(
-                    || {
-                        state
-                            .activation_executions_baseline
-                            .checked_add(1)
-                            .context("gate execution exhausted")
-                    },
-                    |review| Ok(review.execution),
-                )?;
-                if initial <= state.activation_executions_baseline
-                    || initial > state.executions
-                    || (review.is_none() && initial != state.executions)
-                {
-                    bail!("unclear initial legacy gate wait");
-                }
-                let request = GateAuthorizationRequest {
-                    schema: GATE_AUTHORIZATION_REQUEST_SCHEMA_V1.into(),
-                    request_id: self.services.ids.generate_run_id(),
-                    installation_id: store.gate_installation_id()?,
-                    run_id: run.run_id.clone(),
-                    workflow_id: run.workflow_id.clone(),
-                    workflow_version: run.workflow_version.clone(),
-                    step_id: step_id.into(),
-                    gate_id: gate_id.into(),
-                    execution: initial,
-                    permitted_decisions: DECISIONS.to_vec(),
-                    review_request: review,
-                };
-                let bytes = serde_json::to_vec(&request)?;
-                self.validate_waiting_gate_request(&run, step, state, &bytes, true)?;
-                Ok(bytes)
-            })()
-            .context(UPGRADE_GUIDANCE)?;
-            if self.posture.operating_mode == crate::RuntimeOperatingMode::Governed
-                && !run_gate_floor(&run)
-            {
-                let mut run = run;
-                run.verified_gate_authorization = true;
-                store.update_run_state(run_id, &run)?;
-            }
-            store.store_upgraded_gate_request(run_id, step_id, &checked)?;
-            Ok(checked)
-        })();
+        let operation = self.gate_authorization_request(run_id, step_id, gate_id);
         Ok(self
             .finish_mutation_operation(operation, lease, "gate request export")?
             .value)
@@ -333,18 +292,9 @@ impl RuntimeKernel {
             .last_result
             .as_ref()
             .context("waiting gate result missing")?;
-        let raw = request_bytes(self.services.run_store.as_ref(), result)?
-            .context("no verified authorization request for this wait")?;
-        self.validate_waiting_gate_request(
-            run,
-            step,
-            state,
-            &raw,
-            !result
-                .output
-                .as_object()
-                .is_some_and(|object| object.contains_key(REQUEST)),
-        )?;
+        let raw =
+            request_bytes(result)?.context("no verified authorization request for this wait")?;
+        self.validate_waiting_gate_request(run, step, state, &raw)?;
         Ok(raw)
     }
 
@@ -354,7 +304,6 @@ impl RuntimeKernel {
         step: &transist_protocol::RecipeStep,
         state: &KernelStepState,
         raw: &[u8],
-        upgraded: bool,
     ) -> Result<()> {
         if state.status != KernelStepStatus::Blocked {
             bail!("gate is not waiting");
@@ -391,23 +340,13 @@ impl RuntimeKernel {
             || anchor.step_id != step.id
             || anchor.execution != request.execution
             || anchor.status != "blocked"
-            || (!upgraded
-                && anchor
-                    .result
-                    .as_ref()
-                    .and_then(|result| result.output.get(REQUEST))
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::as_bytes)
-                    != Some(raw))
-            || (upgraded
-                && (anchor.result.as_ref().is_none_or(|result| {
-                    result.status != "blocked"
-                        || result.run_id != run.run_id
-                        || result.step_id != step.id
-                        || result.execution != request.execution
-                        || result.output.get(REQUEST).is_some()
-                        || review_from_result(result).ok() != Some(request.review_request.clone())
-                })))
+            || anchor
+                .result
+                .as_ref()
+                .and_then(|result| result.output.get(REQUEST))
+                .and_then(serde_json::Value::as_str)
+                .map(str::as_bytes)
+                != Some(raw)
         {
             bail!("gate request differs from the initial wait");
         }

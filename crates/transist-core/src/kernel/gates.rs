@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Manual-gate and loop re-entry helpers.
 
+use super::gate_requests::GateDisposition;
 use super::*;
 use crate::ControlStepKind;
 use crate::domain::taxonomy::LOOP_META_KEY;
@@ -33,6 +34,9 @@ impl RuntimeKernel {
     ) -> Result<KernelOperationOutcome<(AcceptedGateDecision, Option<String>)>> {
         let decision = parse_signed_gate_decision(raw)?;
         let payload = decision.payload();
+        if payload.decision == transist_protocol::gate_authorization::GateOutcome::RequestChanges {
+            bail!("sign-off accepts only approved or rejected");
+        }
         let store = self.services.run_store.as_ref();
         let lease = self.acquire_mutation_lease(home_dir, &payload.run_id)?;
         let operation = (|| {
@@ -51,6 +55,9 @@ impl RuntimeKernel {
                 .context("gate_missing")?;
             if GateKind::from_execution(&step.execution) != Some(GateKind::Signoff) {
                 bail!("feedback gates do not accept signed decisions");
+            }
+            if self.gate_disposition(&run, step)? != GateDisposition::SignedWait {
+                bail!("only a governed sign-off accepts signed decisions");
             }
             if let Some(raw) =
                 store.load_accepted_gate_decision(&payload.run_id, &payload.request_id)?
@@ -187,10 +194,14 @@ impl RuntimeKernel {
         step: &transist_protocol::RecipeStep,
         state: &KernelStepState,
     ) -> Result<Option<(Option<String>, transist_protocol::GateDecisionRecord)>> {
-        if GateKind::from_execution(&step.execution) != Some(GateKind::Feedback) {
-            return Ok(self
-                .verified_gate_projection(run, step, state)?
-                .map(|(id, record)| (Some(id), record)));
+        match self.gate_disposition(run, step)? {
+            GateDisposition::ModeSkip(_) => return Ok(None),
+            GateDisposition::FeedbackWait => {}
+            GateDisposition::SignedWait => {
+                return Ok(self
+                    .verified_gate_projection(run, step, state)?
+                    .map(|(id, record)| (Some(id), record)));
+            }
         }
         let mut feedback = load_gate_decision_record(
             self.services.run_store.as_ref(),

@@ -10,6 +10,7 @@ mod document_reviews;
 mod documents;
 mod failure_mapping;
 mod gate_requests;
+pub use gate_requests::{GATE_MODE_SKIP, GateDisposition};
 mod gates;
 mod inputs;
 mod preflight;

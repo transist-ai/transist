@@ -639,8 +639,15 @@ impl RuntimeKernel {
                     checks.append(&mut child_checks);
                 }
                 StepExecutionDescriptor::Control { primitive }
-                    if primitive == crate::ControlStepKind::GateManual.as_wire_str() =>
+                    if transist_protocol::runtime::GateKind::from_primitive(primitive)
+                        .is_some() =>
                 {
+                    if matches!(
+                        self.gate_disposition(record, step)?,
+                        super::gate_requests::GateDisposition::ModeSkip(_)
+                    ) {
+                        continue;
+                    }
                     let operation = if self
                         .gate_decision_for_execution(paths.home_dir, record, step, step_state)?
                         .is_some()
@@ -1070,6 +1077,8 @@ impl RuntimeKernel {
         child_record.workspace = child_recipe.workspace.clone();
         child_record.local_only_mode = parent_record.local_only_mode;
         child_record.capability_authority_version = parent_record.capability_authority_version;
+        child_record.runtime_mode = parent_record.runtime_mode.clone();
+        child_record.gate_contract_version = parent_record.gate_contract_version;
         Ok(ChildPreflightContext::Prepared(Box::new(
             PreparedChildPreflight {
                 recipe: child_recipe,

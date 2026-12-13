@@ -80,6 +80,10 @@ pub fn sign_gate_decision(
     );
     let request = parse_gate_authorization_request(&raw)?;
     ensure!(
+        decision != GateOutcome::RequestChanges,
+        "sign-off accepts only approved or rejected"
+    );
+    ensure!(
         request.permitted_decisions.contains(&decision),
         "decision is not permitted by this request"
     );

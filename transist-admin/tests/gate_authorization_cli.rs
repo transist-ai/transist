@@ -79,6 +79,26 @@ fn gate_authorization_export_verifies_signed_context_but_does_not_attest_runtime
 }
 
 #[test]
+fn gate_split_signoff_offline_signer_refuses_third_outcome_even_if_listed() {
+    let temp = tempfile::tempdir().unwrap();
+    let raw = include_bytes!("../../tests/fixtures/gate_authorization/request.json");
+    let request = temp.path().join("request.json");
+    fs::write(&request, raw).unwrap();
+    let output = temp.path().join("signed.json");
+    let error = transist_admin::gate::sign_gate_decision(
+        &request,
+        &gate_authorization_request_digest(raw),
+        &temp.path().join("nonexistent.key"),
+        transist_protocol::gate_authorization::GateOutcome::RequestChanges,
+        "not a sign-off outcome",
+        &output,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("only approved or rejected"));
+    assert!(!output.exists());
+}
+
+#[test]
 fn gate_authorization_cli_requires_digest_reason_and_confirmation() {
     let temp = tempfile::tempdir().unwrap();
     let request = temp.path().join("request.json");

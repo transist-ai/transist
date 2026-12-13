@@ -45,9 +45,13 @@ This contract protects the local runtime behavior that must not drift silently w
 
 ### Verified gate request binding (next minor)
 
-- Run birth stores a verification floor for governed or trusted execution.
-  Contained runs inherit it. Stricter current posture and a pinned manual
-  gate's literal `with.verified_authorization: true` also require verification.
+- Run birth stores the home mode. Contained runs inherit it. A sign-off run
+  refuses re-entry across the governed/non-governed boundary. Forced workload
+  trust does not change sign-off behavior.
+- Governed sign-off accepts only signed approval or rejection. Standalone and
+  development sign-off commit `gate_mode_skip` and take the normal successor.
+  A mode skip has no decision, request, or receipt. It cannot authorize a
+  document-review consumer.
 - The first blocked execution stores the exact request bytes with its result.
   Waiting retries keep those bytes and the initial execution number. A new
   activation gets a fresh request ID. Export checks the immutable execution,

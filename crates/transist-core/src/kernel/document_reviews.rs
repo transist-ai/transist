@@ -250,6 +250,15 @@ impl RuntimeKernel {
                 .last_result
                 .as_ref()
                 .context("document review approval missing")?;
+            if result
+                .output
+                .get(super::gate_requests::GATE_MODE_SKIP)
+                .is_some()
+            {
+                bail!(
+                    "document review requires signed approval; sign-off was skipped in this home mode"
+                );
+            }
             if state.status != KernelStepStatus::Succeeded
                 || result.status != "success"
                 || result.run_id != run.run_id
@@ -303,6 +312,11 @@ impl RuntimeKernel {
                     bail!("gate_acceptance_projection_mismatch");
                 }
             } else {
+                if transist_protocol::runtime::GateKind::from_execution(&step.execution)
+                    == Some(transist_protocol::runtime::GateKind::Signoff)
+                {
+                    bail!("sign-off review requires a verified receipt");
+                }
                 self.validate_review_decision_history(home, &decision, &review)?;
             }
             let selected = heads
