@@ -1279,6 +1279,40 @@ pub(super) fn execute_run_detail_action(
     interrupt_flag: &Arc<AtomicBool>,
     action: SuggestedAction,
 ) -> Result<RunDetailActionOutcome> {
+    match &action.execution {
+        SuggestedActionExecution::ExportGateRequest { run_id } => {
+            crate::execution::export_verified_gate(context, prompt, run_id)?;
+            return Ok(RunDetailActionOutcome::Stay(None));
+        }
+        SuggestedActionExecution::SubmitGateDecision { run_id } => {
+            let Some((receipt, root)) =
+                crate::execution::accept_verified_gate(context, prompt, run_id)?
+            else {
+                return Ok(RunDetailActionOutcome::Stay(None));
+            };
+            if let Some(root) = root {
+                let result = reentry_runner_action_for_run(context, &root).and_then(|action| {
+                    spawn_runner_and_request_refresh(context, context.repo_root(), action, root)
+                });
+                let launch = match &result {
+                    Ok(_) => "Re-entry: runner started; the run may still be active.".into(),
+                    Err(error) => format!(
+                        "Re-entry failed: {error:#}\nInspect the run before retrying re-entry."
+                    ),
+                };
+                prompt.run_pager_modal(
+                    "Signed decision receipt",
+                    &format!("{receipt}\n\n{launch}"),
+                )?;
+                return Ok(result.unwrap_or(RunDetailActionOutcome::Stay(Some(
+                    "Decision accepted; re-entry failed.".into(),
+                ))));
+            }
+            prompt.run_pager_modal("Signed decision receipt", &receipt)?;
+            return Ok(RunDetailActionOutcome::Stay(None));
+        }
+        _ => {}
+    }
     if let SuggestedActionExecution::ViewFullDiagnostic { run_id } = &action.execution {
         let (root_detail, actionable) =
             crate::actionable::resolve_actionable_run_with_root(&context.inspection(), run_id)?
@@ -4089,7 +4123,16 @@ fn append_gate_detail_lines(
     let gate_actor = home_dir
         .and_then(|home| transist::resolve_gate_actor_identity_in_home(home).ok())
         .flatten();
-    let suggested_gate_commands = gate_suggested_actions(root_run_id, None, gate_actor.as_deref())
+    let requirement = home_dir.map(|home| {
+        TransistContext::with_home(home, home).gate_authorization_required(root_run_id)
+    });
+    let signed = matches!(requirement, Some(Ok(true)));
+    let actions = match &requirement {
+        Some(Ok(true)) => crate::display::summary::verified_gate_actions(root_run_id),
+        None | Some(Ok(false)) => gate_suggested_actions(root_run_id, None, gate_actor.as_deref()),
+        Some(Err(_)) => Vec::new(),
+    };
+    let suggested_gate_commands = actions
         .into_iter()
         .map(|action| action.display_command)
         .collect::<Vec<_>>();
@@ -4097,6 +4140,11 @@ fn append_gate_detail_lines(
     for gate in matching_gates {
         lines.push(String::new());
         lines.push(format!("Human gate: {}", gate.gate_id));
+        if signed {
+            lines.push("  Signed decision required.".into());
+        } else if let Some(Err(error)) = &requirement {
+            lines.push(format!("  Gate actions unavailable: {error:#}"));
+        }
         // Surface the gate's `request_summary` so reviewers see what the
         // workflow handed to the gate (path-shaped strings like file
         // attachments, plus any structured context fields). The summary is a
@@ -4109,7 +4157,10 @@ fn append_gate_detail_lines(
         for command in &suggested_gate_commands {
             lines.push(format!("    {}", command));
         }
-        if let Some(decision) = gate.decision.as_ref() {
+        if let Some(decision) = gate.decision.as_ref()
+            && decision.verified.is_none()
+            && !signed
+        {
             lines.push("  Continued with command:".to_string());
             lines.push(format!(
                 "    {}",
@@ -4394,6 +4445,8 @@ pub(super) fn numbered_run_detail_command_items(actions: &[SuggestedAction]) -> 
 
 fn run_detail_command_label(action: &SuggestedAction) -> String {
     match &action.execution {
+        execution @ (SuggestedActionExecution::ExportGateRequest { .. }
+        | SuggestedActionExecution::SubmitGateDecision { .. }) => execution.action_label().into(),
         SuggestedActionExecution::InspectFailedStepDetails { run_id, .. } => {
             format_runs_show_command(run_id, crate::display::summary::RunsShowStepFilter::Failed)
         }

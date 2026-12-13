@@ -19,6 +19,7 @@ mod workflow_explanation;
 pub use transist_core::gate_authorization::MAX_SIGNED_DECISION_BYTES;
 pub use transist_core::gate_authorization::VerifiedGateAuthorization;
 pub use transist_core::gate_authorization::gate_authorization_request_digest;
+pub use transist_core::gate_authorization::parse_gate_authorization_request;
 pub use transist_protocol::explanation::WorkflowExplanation;
 pub use transist_protocol::gate_authorization::GateOutcome;
 pub mod approver_registry;

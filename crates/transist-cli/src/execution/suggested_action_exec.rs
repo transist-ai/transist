@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json::{Value, to_string_pretty};
 use std::sync::{Arc, atomic::AtomicBool};
 
@@ -8,7 +8,203 @@ use crate::commands::dispatch::{filter_runs_show_steps, reentry_runner_action_fo
 use crate::display::summary::{
     ResolvedSuggestedAction, RunsShowStepFilter, SuggestedActionExecution, SuggestedActionOutcome,
 };
-use crate::prompt::PromptUi;
+use crate::prompt::{PromptInputOutcome, PromptUi};
+
+fn gate_path(prompt: &mut dyn PromptUi, title: &str) -> Result<Option<String>> {
+    Ok(match prompt.prompt_optional_reason(title)? {
+        PromptInputOutcome::Submitted(path) if !path.trim().is_empty() => Some(path.trim().into()),
+        _ => None,
+    })
+}
+
+pub(crate) fn export_verified_gate(
+    context: &transist::TransistContext,
+    prompt: &mut dyn PromptUi,
+    run_id: &str,
+) -> Result<()> {
+    use std::io::Write;
+    let Some(path) = gate_path(prompt, "Export review request — destination file path")? else {
+        return Ok(());
+    };
+    let result = (|| -> Result<String> {
+        let raw = context.gate_authorization_request(run_id, None)?;
+        let request = transist::parse_gate_authorization_request(&raw)?;
+        let path = std::path::absolute(path)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .with_context(|| format!("Create request file {path:?}"))?
+            .write_all(&raw)?;
+        Ok(format!(
+            "Saved to {path:?}\nSHA-256: {}\nWorkflow: {}@{}\nGate: {}\n\nReview the request, then use transist-admin gate sign on the signing machine.\nUse the SHA-256 shown here as --expected-sha256.",
+            transist::gate_authorization_request_digest(&raw),
+            request.workflow_id,
+            request.workflow_version,
+            request.gate_id
+        ))
+    })();
+    match result {
+        Ok(message) => prompt.present_paged_text("Review request exported", &message),
+        Err(error) => prompt.present_paged_text("Request export failed", &format!("{error:#}")),
+    }
+}
+
+pub(crate) fn accept_verified_gate(
+    context: &transist::TransistContext,
+    prompt: &mut dyn PromptUi,
+    run_id: &str,
+) -> Result<Option<(String, Option<String>)>> {
+    use std::io::Read;
+    let Some(path) = gate_path(prompt, "Submit signed decision — signed file path")? else {
+        return Ok(None);
+    };
+    let result = (|| -> Result<_> {
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path)
+            .with_context(|| format!("Open signed file {path:?}"))?
+            .take(transist::MAX_SIGNED_DECISION_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        let decision = context.preview_signed_gate_target(run_id, &bytes)?;
+        if !prompt.confirm_suggested_action(
+            "Submit signed decision",
+            &format!(
+                "Gate: {:?}\nDecision: {}\nReason: {:?}\n\nAcceptance can resume the run.",
+                decision.gate_id,
+                serde_json::to_string(&decision.decision)?,
+                decision.reason,
+            ),
+        )? {
+            return Ok(None);
+        }
+        // Check the same bytes and current wait again after the confirmation dialog.
+        context.preview_signed_gate_target(run_id, &bytes)?;
+        let outcome = context.submit_signed_gate_decision(&bytes)?;
+        let (receipt, root) = outcome.value;
+        let status = if root.is_some() {
+            "Decision accepted"
+        } else {
+            "Already accepted; no new re-entry"
+        };
+        let mut message = format!(
+            "{status}\nRequest ID: {}\nOwning run: {}\nAcceptance time (ms): {}",
+            decision.request_id, decision.run_id, receipt.accepted_at_ms
+        );
+        if let Some(warning) = outcome.lease_release_warning {
+            message.push_str(&format!("\nLease release warning: {}", warning.message));
+        }
+        Ok(Some((message, root)))
+    })();
+    match result {
+        Ok(accepted) => Ok(accepted),
+        Err(error) => {
+            prompt.present_paged_text("Signed decision not accepted", &format!("{error:#}"))?;
+            Ok(None)
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::items_after_test_module)] // Keep the gate tests next to their shared handlers.
+mod verified_gate_tests {
+    use super::*;
+    use crate::prompt::scripted::ScriptedPrompt;
+
+    #[test]
+    fn nested_gate_menu_exports_exact_request_and_blocks_wrong_signed_target() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use serde_json::json;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        transist::init_home_dir_with_mode(&home, transist::RuntimeOperatingMode::Standalone)
+            .unwrap();
+        let flow = tmp.path().join("workflow.yaml");
+        std::fs::write(&flow, "schema: transist.flow.v1\nid: demo\nversion: 0.1.0\nmodules:\n  child: {path: child.yaml}\nsteps:\n- id: child\n  module: child\n").unwrap();
+        std::fs::write(tmp.path().join("child.yaml"), "schema: transist.module.v1\nid: child\nversion: 0.1.0\nsteps:\n- id: review\n  control: control.gate.manual\n  with: {verified_authorization: true}\n").unwrap();
+        let context = transist::TransistContext::with_home(tmp.path(), &home);
+        context.compile_flow_file(&flow).unwrap();
+        context
+            .prepare_workflow("demo@0.1.0", Some("gate-run"), Default::default())
+            .unwrap();
+        assert_eq!(
+            context.run_started_run("gate-run").unwrap().status,
+            "blocked"
+        );
+        let (detail, actionable) =
+            crate::actionable::resolve_actionable_run_with_root(&context.inspection(), "gate-run")
+                .unwrap()
+                .unwrap();
+        let summary = crate::display::summary::build_blocked_summary_content(
+            &context,
+            &detail,
+            "gate-run",
+            &actionable,
+        )
+        .unwrap();
+        assert!(
+            summary
+                .body_lines
+                .iter()
+                .any(|line| line == "Signed decision required.")
+        );
+        assert!(matches!(
+            summary.suggested_actions[0].execution,
+            SuggestedActionExecution::ExportGateRequest { .. }
+        ));
+        assert!(matches!(
+            summary.suggested_actions[1].execution,
+            SuggestedActionExecution::SubmitGateDecision { .. }
+        ));
+        assert!(
+            summary
+                .suggested_actions
+                .iter()
+                .all(|action| !action.display_command.contains("--actor"))
+        );
+        let mut prompt = ScriptedPrompt::default();
+        let request_path = tmp.path().join("request.json");
+        let second_path = tmp.path().join("second.json");
+        for path in [&request_path, &request_path, &second_path] {
+            prompt.reasons.push_back(Some(path.display().to_string()));
+            export_verified_gate(&context, &mut prompt, "gate-run").unwrap();
+        }
+        let request_bytes = std::fs::read(&request_path).unwrap();
+        assert_eq!(std::fs::read(second_path).unwrap(), request_bytes);
+        assert_eq!(
+            prompt.paged_text_presentations[1].0,
+            "Request export failed"
+        );
+        assert!(
+            prompt.paged_text_presentations[0]
+                .1
+                .contains(&transist::gate_authorization_request_digest(&request_bytes))
+        );
+        let request = transist::parse_gate_authorization_request(&request_bytes).unwrap();
+        assert_eq!(request.run_id, "gate-run__child");
+        let schema = "transist.signed_gate_decision.v1";
+        let payload = json!({"schema":schema,"request_id":"older-wait","request_sha256":transist::gate_authorization_request_digest(&request_bytes),
+            "installation_id":request.installation_id,"run_id":request.run_id,"gate_id":request.gate_id,"key_id":"00".repeat(32),
+            "decision":"approved","reason":"fixture","signed_at_ms":1});
+        let file = tmp.path().join("signed.json");
+        std::fs::write(&file, json!({"schema":schema,"payload":STANDARD.encode(payload.to_string()),"signature":STANDARD.encode([0;64])}).to_string()).unwrap();
+        prompt.reasons.push_back(Some(file.display().to_string()));
+        prompt.action_confirmations.push_back(true);
+        assert!(
+            accept_verified_gate(&context, &mut prompt, "gate-run")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(prompt.action_confirmations.len(), 1);
+        assert!(
+            prompt
+                .paged_text_presentations
+                .last()
+                .unwrap()
+                .1
+                .contains("does not match")
+        );
+    }
+}
 
 use super::build_cleanup_result_page;
 use super::failed_step_inspection::{
@@ -61,6 +257,33 @@ pub(crate) fn execute_suggested_action(
     ui_mode: CliUiMode,
 ) -> Result<SuggestedActionOutcome> {
     match &action.execution {
+        SuggestedActionExecution::ExportGateRequest { run_id } => {
+            export_verified_gate(context, prompt, run_id)?;
+            Ok(SuggestedActionOutcome::ReopenPicker)
+        }
+        SuggestedActionExecution::SubmitGateDecision { run_id } => {
+            let Some((receipt, root)) = accept_verified_gate(context, prompt, run_id)? else {
+                return Ok(SuggestedActionOutcome::ReopenPicker);
+            };
+            prompt.present_paged_text("Signed decision receipt", &receipt)?;
+            if let Some(root) = root {
+                let result = reentry_runner_action_for_run(context, &root).and_then(|action| {
+                    spawn_detached_action_and_attach(context, prompt, action, ui_mode)
+                });
+                match result {
+                    Ok(outcome) => Ok(outcome),
+                    Err(error) => {
+                        prompt.present_paged_text(
+                            "Decision accepted; re-entry failed",
+                            &format!("{error:#}"),
+                        )?;
+                        Ok(SuggestedActionOutcome::ReopenPicker)
+                    }
+                }
+            } else {
+                Ok(SuggestedActionOutcome::ReopenPicker)
+            }
+        }
         SuggestedActionExecution::Exit => Ok(SuggestedActionOutcome::Completed(false)),
         SuggestedActionExecution::Run { run_id } => spawn_detached_action_and_attach(
             context,

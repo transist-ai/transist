@@ -162,11 +162,26 @@ fn build_compact_run_status_advice_with_progress(
                         transist::resolve_gate_actor_identity_in_home(ctx.home_dir()).ok()
                     })
                     .flatten();
-                suggested_commands.extend(
-                    gate_suggested_actions(&actionable.root_run_id, None, gate_actor.as_deref())
-                        .into_iter()
-                        .map(|action| action.display_command),
-                );
+                if let Some(context) = context {
+                    let actions = match context.gate_authorization_required(&actionable.root_run_id)
+                    {
+                        Ok(true) => {
+                            detail_lines.push("Signed decision required.".into());
+                            super::actions::verified_gate_actions(&actionable.root_run_id)
+                        }
+                        Ok(false) => gate_suggested_actions(
+                            &actionable.root_run_id,
+                            None,
+                            gate_actor.as_deref(),
+                        ),
+                        Err(error) => {
+                            detail_lines.push(format!("Gate actions unavailable: {error:#}"));
+                            Vec::new()
+                        }
+                    };
+                    suggested_commands
+                        .extend(actions.into_iter().map(|action| action.display_command));
+                }
                 suggested_commands.extend(inspect_commands(
                     &actionable.run_id,
                     &actionable.run_id,

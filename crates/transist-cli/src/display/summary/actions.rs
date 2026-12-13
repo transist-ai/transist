@@ -37,6 +37,12 @@ impl SuggestedAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SuggestedActionExecution {
     Exit,
+    ExportGateRequest {
+        run_id: String,
+    },
+    SubmitGateDecision {
+        run_id: String,
+    },
     Run {
         run_id: String,
     },
@@ -125,6 +131,8 @@ impl SuggestedActionExecution {
     pub(crate) fn action_label(&self) -> &'static str {
         match self {
             Self::Exit => "exit",
+            Self::ExportGateRequest { .. } => "Export review request…",
+            Self::SubmitGateDecision { .. } => "Submit signed decision…",
             Self::Run { .. } => "run",
             Self::Approve { .. } => "approve",
             Self::Reject { .. } => "reject",
@@ -166,6 +174,10 @@ impl SuggestedActionExecution {
     pub(crate) fn render_command(&self) -> String {
         match self {
             Self::Exit => "exit the run".to_string(),
+            Self::ExportGateRequest { run_id } => {
+                format!("transist runs gate request {run_id} --output <request-file>")
+            }
+            Self::SubmitGateDecision { .. } => "transist runs gate submit <signed-file>".into(),
             Self::Run { run_id } => format!("transist runs start {}", run_id),
             Self::Approve {
                 run_id,
@@ -412,6 +424,20 @@ pub(crate) fn gate_suggested_actions(
         }
     }
     actions
+}
+
+pub(crate) fn verified_gate_actions(run_id: &str) -> Vec<SuggestedAction> {
+    [
+        SuggestedActionExecution::ExportGateRequest {
+            run_id: run_id.into(),
+        },
+        SuggestedActionExecution::SubmitGateDecision {
+            run_id: run_id.into(),
+        },
+    ]
+    .into_iter()
+    .map(SuggestedAction::new)
+    .collect()
 }
 
 pub(crate) fn gate_picker_suggested_actions(

@@ -82,6 +82,29 @@ impl TransistContext {
             .submit_signed_gate_decision(self.home_dir(), raw)
     }
 
+    /// Checks that a candidate decision names the currently displayed wait; does not accept it.
+    pub fn preview_signed_gate_target(
+        &self,
+        run_id: &str,
+        raw: &[u8],
+    ) -> Result<transist_protocol::gate_authorization::GateDecisionPayload> {
+        use transist_core::gate_authorization::{
+            parse_signed_gate_decision, verify_gate_decision_context,
+        };
+        let target = crate::application::runs::resolve_blocked_gate(self.home_dir(), run_id)?;
+        let signed = parse_signed_gate_decision(raw)?;
+        let request = crate::composition::default_runtime_kernel(
+            &self.router_cache,
+            self.repo_root(),
+            self.home_dir(),
+        )?
+        .gate_authorization_request(&target.run_id, &target.step_id, &target.gate_id)?;
+        verify_gate_decision_context(&signed, &request).map_err(|_| {
+            anyhow::anyhow!("Signed file does not match the gate currently waiting on this screen.")
+        })?;
+        Ok(signed.payload().clone())
+    }
+
     /// Records a verified decision without starting or resuming execution.
     #[doc(hidden)]
     pub fn record_signed_gate_decision(

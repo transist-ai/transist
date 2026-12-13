@@ -13,6 +13,13 @@ gates can also opt in with `with.verified_authorization: true`. A signed decisio
 still requires the workflow's pinned `approval:decide` capability and a current
 grant for the reviewer's key, workflow version, gate, and exact outcome.
 
+In the fullscreen TUI, open the blocked run and select **Export review
+request…**. Enter a new file path. The result shows the saved path and SHA-256
+digest. Sign the request with `transist-admin` on the signing machine. Back in
+the TUI, select **Submit signed decision…**, enter the signed file path, and
+check the gate, decision, and reason before confirming. The receipt is shown
+separately from the result of starting the runner.
+
 ### Offline review on two machines
 
 This example assumes `release@0.1.0` is installed and `release-run` is waiting

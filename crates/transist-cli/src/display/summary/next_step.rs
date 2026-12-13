@@ -79,9 +79,48 @@ pub(crate) fn build_blocked_summary_content(
         gate,
     )?;
 
-    let gate_actor = transist::resolve_gate_actor_identity_in_home(context.home_dir())?;
-    let mut suggested_actions =
-        gate_picker_suggested_actions(root_run_id, Some(&actionable.run_id), gate_actor.as_deref());
+    let requirement = context.gate_authorization_required(root_run_id);
+    let (mut suggested_actions, plain_action_lines, interactive_action_lines) = match requirement {
+        Ok(false) => {
+            let actor = transist::resolve_gate_actor_identity_in_home(context.home_dir())?;
+            (
+                gate_picker_suggested_actions(
+                    root_run_id,
+                    Some(&actionable.run_id),
+                    actor.as_deref(),
+                ),
+                blocked_gate_plain_action_lines(root_run_id),
+                blocked_gate_interactive_action_lines(context, actionable, &gate.step_id),
+            )
+        }
+        other => {
+            let actions = match other {
+                Ok(true) => {
+                    body_lines.push("Signed decision required.".into());
+                    super::actions::verified_gate_actions(root_run_id)
+                }
+                Err(error) => {
+                    body_lines.push(format!("Gate actions unavailable: {error:#}"));
+                    Vec::new()
+                }
+                Ok(false) => unreachable!(),
+            };
+            let plain = actions
+                .iter()
+                .map(|action| format!("  {}", action.display_command))
+                .collect();
+            let interactive = actions
+                .iter()
+                .map(|action| format!("  {}", action.execution.action_label()))
+                .collect();
+            let mut menu = actions;
+            menu.push(SuggestedAction::new(SuggestedActionExecution::RunsShow {
+                run_id: actionable.run_id.clone(),
+            }));
+            menu.push(SuggestedAction::new(SuggestedActionExecution::Exit));
+            (menu, plain, interactive)
+        }
+    };
     if let Some(preflight) = root_detail.preflight.as_ref()
         && preflight.status.as_str() == "failed"
     {
@@ -96,12 +135,8 @@ pub(crate) fn build_blocked_summary_content(
     Ok(SummaryContent {
         body_lines,
         step_output_lines,
-        plain_action_lines: blocked_gate_plain_action_lines(root_run_id),
-        interactive_action_lines: blocked_gate_interactive_action_lines(
-            context,
-            actionable,
-            &gate.step_id,
-        ),
+        plain_action_lines,
+        interactive_action_lines,
         suggested_actions,
         selected_action_block_title: "Next:".to_string(),
     })

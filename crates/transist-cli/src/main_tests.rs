@@ -508,6 +508,14 @@ steps:
         )]),
     )];
 
+    context
+        .prepare_workflow("demo@v1", Some("demo-run"), Default::default())
+        .unwrap();
+    assert_eq!(
+        context.run_started_run("demo-run").unwrap().status,
+        "blocked"
+    );
+
     let summary =
         build_blocked_summary_content(&context, &actionable.detail, "demo-run", &actionable)
             .expect("summary");
@@ -711,12 +719,16 @@ steps:
     );
     assert!(
         summary
-            .interactive_action_lines
-            .contains(&"  approve: accept this cycle and finish the loop".to_string())
+            .body_lines
+            .iter()
+            .any(|line| line.starts_with("Gate actions unavailable:"))
     );
-    assert!(summary.interactive_action_lines.contains(
-        &"  request-changes: rerun this cycle with an optional reason, then continue at generate_plan".to_string()
-    ));
+    assert!(
+        summary
+            .suggested_actions
+            .iter()
+            .all(|action| !action.display_command.contains("--actor"))
+    );
     assert!(
         summary
             .step_output_lines
@@ -1157,9 +1169,6 @@ fn compact_status_for_blocked_gate_lists_decision_and_inspection_commands() {
     assert_eq!(
         advice.suggested_commands,
         vec![
-            "transist runs gate approve demo-run --actor \"Reviewer <reviewer@example.com>\" --reason \"Reviewed output and approved\"",
-            "transist runs gate request-changes demo-run --actor \"Reviewer <reviewer@example.com>\" --reason \"...\"",
-            "transist runs gate reject demo-run --actor \"Reviewer <reviewer@example.com>\" --reason \"stop the run\"",
             "transist runs show demo-run__review_flow",
             "transist runs tail demo-run__review_flow --limit 80",
         ]

@@ -988,12 +988,12 @@ fn selected_finished_step_details_render_structured_summary() {
     assert!(
         lines
             .iter()
-            .any(|line| line.contains("transist runs gate approve demo-run --actor"))
+            .any(|line| line.contains("Gate actions unavailable:"))
     );
     assert!(
         lines
             .iter()
-            .any(|line| { line.contains("transist runs gate request-changes demo-run --actor") })
+            .any(|line| line.contains("Continued with command:"))
     );
 }
 
