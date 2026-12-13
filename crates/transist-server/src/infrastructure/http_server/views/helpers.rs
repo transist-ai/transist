@@ -1313,7 +1313,7 @@ fn review_section_url(run_id: &str) -> String {
     format!("/inspect/runs/{}#needs-review", url_encode(run_id))
 }
 
-fn gate_suggested_commands(root_run_id: &str) -> Vec<String> {
+fn gate_suggested_commands(root_run_id: &str, kind: Option<transist::GateKind>) -> Vec<String> {
     fn shell_arg(value: &str) -> String {
         if !value.is_empty()
             && value
@@ -1329,12 +1329,32 @@ fn gate_suggested_commands(root_run_id: &str) -> Vec<String> {
     // Match the CLI's suggested commands: it resolves the current blocked gate
     // from the root run, even when that gate belongs to a nested run.
     let run_id = shell_arg(root_run_id);
-    ["approve", "request-changes", "reject"]
-        .into_iter()
-        .map(|action| format!(
-            "transist runs gate {action} --actor 'Reviewer <reviewer@example.com>' --reason 'Replace with your reason' -- {run_id}"
-        ))
-        .collect()
+    match kind {
+        Some(transist::GateKind::Feedback) => vec![
+            format!("transist runs gate approve -- {run_id}"),
+            format!("transist runs gate request-changes --reason 'Describe the changes' -- {run_id}"),
+            format!("transist runs gate reject -- {run_id}"),
+        ],
+        Some(transist::GateKind::Signoff) => vec![
+            format!("transist runs gate request --output request.json -- {run_id}"),
+            "transist-admin gate sign --request request.json --expected-sha256 \"$REQUEST_DIGEST\" --private-key-file \"$APPROVER_KEY\" --decision approved --reason 'Review reason' --output signed.json".into(),
+            "transist runs gate submit signed.json".into(),
+        ],
+        None => Vec::new(),
+    }
+}
+
+#[test]
+fn gate_remediation_suggests_only_actions_for_the_authored_gate() {
+    let feedback = gate_suggested_commands("root", Some(transist::GateKind::Feedback));
+    assert_eq!(feedback.len(), 3);
+    assert!(feedback.iter().all(|command| !command.contains("--actor")));
+    let signed = gate_suggested_commands("root", Some(transist::GateKind::Signoff));
+    assert_eq!(signed.len(), 3);
+    assert!(signed[0].starts_with("transist runs gate request "));
+    assert!(signed[1].starts_with("transist-admin gate sign "));
+    assert!(signed[2].starts_with("transist runs gate submit "));
+    assert!(gate_suggested_commands("root", None).is_empty());
 }
 
 fn build_operator_summary(
@@ -1348,7 +1368,7 @@ fn build_operator_summary(
     let action_required = run.status == "blocked" && blocked_gate_count > 0;
     let suggested_commands = blocked_gate_context
         .filter(|_| action_required)
-        .map(|_| gate_suggested_commands(&run.root_run_id))
+        .map(|ctx| gate_suggested_commands(&run.root_run_id, ctx.gate.kind))
         .unwrap_or_default();
     let expected_user_action = blocked_gate_context
         .map(|ctx| {

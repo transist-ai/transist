@@ -4066,6 +4066,23 @@ fn append_gate_detail_lines(
     run_detail: &transist::InspectionRunDetail,
     step: &transist::InspectionStep,
 ) {
+    if matches!(step.status.as_str(), "succeeded" | "success")
+        && let Some(home) = home_dir
+        && let Ok(Some(gates)) = TransistContext::with_home(home, home)
+            .inspection()
+            .list_gates(&run_detail.summary.run_id)
+        && let Some(gate) = gates.iter().find(|gate| gate.step_id == step.step_id)
+    {
+        let label = match gate.status.as_str() {
+            "skipped_standalone" => Some("Skipped — standalone mode"),
+            "skipped_development" => Some("Skipped — development mode"),
+            _ => None,
+        };
+        if let Some(label) = label {
+            lines.push(format!("Sign-off {}: {label}", gate.gate_id));
+            return;
+        }
+    }
     let matching_gates = run_detail
         .blocked_gates
         .iter()

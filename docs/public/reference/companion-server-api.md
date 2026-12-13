@@ -76,6 +76,11 @@ New gate rows identify the authored `kind` as `feedback` or `signoff`.
 without an approval. A skip has no decision or authorization object. Historical
 rows may omit `kind`.
 
+The operator panel suggests direct decisions for a feedback wait. For sign-off,
+it shows request export, offline signing, and signed submission. Set
+`REQUEST_DIGEST` from the export and use `APPROVER_KEY` only on the signing
+machine. Historical waits without a known kind have no suggested actions.
+
 ### Timer Fields and Semantics
 
 Run and step metrics expose three timer meanings:
