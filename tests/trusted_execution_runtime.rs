@@ -157,7 +157,13 @@ fn gate_split_feedback_accepts_direct_decision_with_forced_trust() -> Result<()>
             .gate_authorization_request("trusted-run", None)
             .is_err()
     );
-    let report = restarted.approve_current_gate_with_input("trusted-run", Default::default())?;
+    let report = restarted.approve_current_gate_with_input(
+        "trusted-run",
+        GateDecisionInput {
+            feedback_wait_id: restarted.waiting_feedback_id("trusted-run")?,
+            ..Default::default()
+        },
+    )?;
     assert_eq!(report.status, "success");
     assert!(!home.join("policy/approvers.json").exists());
     Ok(())
@@ -184,7 +190,10 @@ fn gate_split_feedback_routes_governed_child_with_root_grant() -> Result<()> {
         run,
         None,
         transist::GateDecision::Approved,
-        Default::default(),
+        GateDecisionInput {
+            feedback_wait_id: ctx.waiting_feedback_id(run)?,
+            ..Default::default()
+        },
     )?;
     assert_eq!(accepted.root_run_id, run);
     assert_eq!(ctx.run_started_run(run)?.status, "success");
@@ -329,6 +338,7 @@ steps:
 
 fn gate_decision_input(reason: &str) -> GateDecisionInput {
     GateDecisionInput {
+        feedback_wait_id: None,
         actor: Some("reviewer@example.com".to_string()),
         actor_source: Some("test".to_string()),
         reason: Some(reason.to_string()),

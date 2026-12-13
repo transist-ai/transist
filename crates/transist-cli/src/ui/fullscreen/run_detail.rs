@@ -1389,6 +1389,7 @@ pub(super) fn execute_run_detail_action(
                 )));
             }
             Some(transist::GateDecisionInput {
+                feedback_wait_id: resolved.feedback_wait_id.clone(),
                 reason: reason.clone(),
                 ..Default::default()
             })

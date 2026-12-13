@@ -120,6 +120,7 @@ fn persist_gate_decision(
         .join("gates");
     std::fs::create_dir_all(&gates_dir).expect("create gates dir");
     let payload = transist_protocol::GateDecisionRecord {
+        feedback_wait_id: None,
         review_request: None,
         schema: "transist.gate_decision.v1".to_string(),
         run_id: run_id.to_string(),

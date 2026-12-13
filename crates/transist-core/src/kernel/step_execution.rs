@@ -253,6 +253,17 @@ impl RuntimeKernel {
                         }
                         Ok(None) => {
                             status = "blocked".to_string();
+                            if GateKind::from_primitive(&primitive) == Some(GateKind::Feedback)
+                                && transist_protocol::gate_review_documents(step)
+                                    .is_ok_and(|docs| docs.is_empty())
+                            {
+                                let id = previous
+                                    .filter(|r| r.status == "blocked")
+                                    .and_then(super::gates::feedback_wait_id)
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| format!("{run_id}/{}/{execution}", step.id));
+                                output["feedback_wait_id"] = id.into();
+                            }
                         }
                         Err(error) => {
                             status = "failed".to_string();

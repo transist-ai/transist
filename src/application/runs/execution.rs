@@ -714,7 +714,7 @@ pub fn export_run_evidence(home_dir: &Path, run_id: &str) -> Result<RunEvidenceE
             provenance_path.display()
         )
     })?;
-    let provenance: RunProvenanceRecord = serde_json::from_str(&raw)
+    let mut provenance: RunProvenanceRecord = serde_json::from_str(&raw)
         .with_context(|| format!("invalid run provenance json: {}", provenance_path.display()))?;
     if provenance.schema != transist_core::RUN_PROVENANCE_SCHEMA_V1 {
         anyhow::bail!(
@@ -724,6 +724,7 @@ pub fn export_run_evidence(home_dir: &Path, run_id: &str) -> Result<RunEvidenceE
             transist_core::RUN_PROVENANCE_SCHEMA_V1
         );
     }
+    provenance.approval_summary = transist_core::collect_approval_provenance(&run_store, &record)?;
     let gates = collect_run_tree_gate_evidence(home_dir, run_id, &provenance)?;
     let markdown = render_run_evidence_markdown(&record, &provenance, &provenance_path, &gates);
     Ok(RunEvidenceExport {
@@ -938,13 +939,15 @@ fn collect_run_tree_gate_evidence(
     let mut evidence = RunTreeGateEvidence::default();
     evidence.extend(root_provenance);
     let root_run = transist_storage_local::run_paths::resolve_run_root(home_dir, run_id)?;
-    collect_nested_run_gate_evidence(&root_run, &mut evidence)?;
+    let store = LocalRunStore::new(LocalStorageConfig::new(home_dir));
+    collect_nested_run_gate_evidence(&root_run, &store, &mut evidence)?;
     evidence.skips.sort();
     Ok(evidence)
 }
 
 fn collect_nested_run_gate_evidence(
     run_root: &Path,
+    store: &LocalRunStore,
     evidence: &mut RunTreeGateEvidence,
 ) -> Result<()> {
     let contained_runs = run_root.join("contained_runs");
@@ -970,12 +973,17 @@ fn collect_nested_run_gate_evidence(
                     provenance_path.display()
                 )
             })?;
-            let record: RunProvenanceRecord = serde_json::from_str(&raw).with_context(|| {
-                format!("invalid run provenance json: {}", provenance_path.display())
-            })?;
+            let mut record: RunProvenanceRecord =
+                serde_json::from_str(&raw).with_context(|| {
+                    format!("invalid run provenance json: {}", provenance_path.display())
+                })?;
+            let state = store
+                .load_run(&record.run_id)?
+                .context("missing child run for approval evidence")?;
+            record.approval_summary = transist_core::collect_approval_provenance(store, &state)?;
             evidence.extend(&record);
         }
-        collect_nested_run_gate_evidence(&child_root, evidence)?;
+        collect_nested_run_gate_evidence(&child_root, store, evidence)?;
     }
     Ok(())
 }

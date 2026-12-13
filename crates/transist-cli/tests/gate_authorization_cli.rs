@@ -102,7 +102,22 @@ fn gate_split_feedback_cli_approval_omits_actor_and_reason() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     waiting(&home);
-    let output = cli(&home, &["runs", "gate", "approve", "run"]);
+    let waiting = cli(
+        &home,
+        &["--format", "json", "runs", "gate", "wait-id", "run"],
+    );
+    let waiting: serde_json::Value = serde_json::from_slice(&waiting.stdout).unwrap();
+    let output = cli(
+        &home,
+        &[
+            "runs",
+            "gate",
+            "approve",
+            "run",
+            "--wait-id",
+            waiting["feedback_wait_id"].as_str().unwrap(),
+        ],
+    );
     assert!(output.status.success(), "{output:?}");
     let ctx = transist::TransistContext::with_home(temp.path(), &home);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);

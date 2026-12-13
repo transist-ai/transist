@@ -253,6 +253,7 @@ steps:
     let history_dir = home_dir.join("runs/run_approval-run/gates/history");
     fs::create_dir_all(&history_dir).expect("history dir");
     let record = GateDecisionRecord {
+        feedback_wait_id: None,
         review_request: None,
         schema: "transist.gate.decision.v1".to_string(),
         run_id: "approval-run".to_string(),

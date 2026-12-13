@@ -559,6 +559,14 @@
         "name": "--reason",
         "required": false,
         "short": null
+      },
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
+        "name": "--wait-id",
+        "required": false,
+        "short": null
       }
     ],
     "path": [
@@ -633,6 +641,14 @@
         "name": "--reason",
         "required": false,
         "short": null
+      },
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
+        "name": "--wait-id",
+        "required": false,
+        "short": null
       }
     ],
     "path": [
@@ -705,6 +721,14 @@
         "name": "--reason",
         "required": false,
         "short": null
+      },
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
+        "name": "--wait-id",
+        "required": false,
+        "short": null
       }
     ],
     "path": [
@@ -740,6 +764,23 @@
         "defaults": [],
         "index": null,
         "name": "signed_file",
+        "required": true
+      }
+    ]
+  },
+  {
+    "aliases": [],
+    "options": [],
+    "path": [
+      "runs",
+      "gate",
+      "wait-id"
+    ],
+    "positionals": [
+      {
+        "defaults": [],
+        "index": null,
+        "name": "run_id",
         "required": true
       }
     ]

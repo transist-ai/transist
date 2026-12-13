@@ -159,6 +159,62 @@ impl RuntimeKernel {
                 .get_or_insert_with(|| self.services.clock.now_unix_ms());
             self.check_gate_decision_capability(&run, &recipe, &step.id)?;
             self.bind_gate_review_decision(home_dir, root_run_id, &mut record)?;
+            if record.review_request.is_none() {
+                let state = &run.steps[&step.id];
+                let committed = store
+                    .load_step_execution(&run.run_id, &step.id, state.executions)?
+                    .context("missing committed feedback wait")?;
+                let wait = committed
+                    .result
+                    .as_ref()
+                    .filter(|r| {
+                        committed.status == "blocked"
+                            && r.status == "blocked"
+                            && r.execution == state.executions
+                            && r.run_id == run.run_id
+                            && r.step_id == step.id
+                    })
+                    .context("invalid committed feedback wait")?;
+                let id = feedback_wait_id(wait)
+                    .context("wait predates feedback binding; start a fresh run")?;
+                let expected = record
+                    .feedback_wait_id
+                    .as_deref()
+                    .with_context(|| format!("plain feedback requires --wait-id {id}"))?;
+                if expected != id {
+                    bail!(
+                        "stale feedback wait; inspect the current wait and use --wait-id {id} for a new decision"
+                    );
+                }
+                let mut current = None;
+                for bytes in
+                    store.load_gate_decision_history(home_dir, &run.run_id, &record.gate_id)?
+                {
+                    let prior: transist_protocol::GateDecisionRecord =
+                        serde_json::from_slice(&bytes)?;
+                    validate_gate_decision_record(&prior)?;
+                    if prior.run_id != run.run_id
+                        || prior.step_id != step.id
+                        || prior.gate_id != record.gate_id
+                    {
+                        bail!("feedback history identity mismatch");
+                    }
+                    let same = prior.decision == record.decision
+                        && prior.actor == record.actor
+                        && prior.actor_source == record.actor_source
+                        && prior.reason == record.reason;
+                    if prior.feedback_wait_id.as_deref() == Some(id)
+                        && (!same || current.replace(prior).is_some())
+                    {
+                        bail!("feedback wait already has a different or ambiguous decision");
+                    }
+                }
+                if let Some(prior) = current {
+                    record = prior;
+                }
+            } else if record.feedback_wait_id.is_some() {
+                bail!("--wait-id applies to plain feedback only");
+            }
             self.services
                 .run_store
                 .store_gate_decision(home_dir, &record)
@@ -220,6 +276,13 @@ impl RuntimeKernel {
         }
         if let Some(record) = feedback.as_mut() {
             normalize_feedback_decision(record)?;
+            if let Some(id) = &record.feedback_wait_id
+                && !state.last_result.as_ref().is_some_and(|r| {
+                    r.status == "blocked" && feedback_wait_id(r) == Some(id.as_str())
+                })
+            {
+                return Ok(None);
+            }
         }
         Ok(feedback.map(|record| (None, record)))
     }
@@ -782,6 +845,13 @@ pub(crate) fn loop_body_steps(step: &transist_protocol::RecipeStep) -> Vec<Strin
         .collect()
 }
 
+pub(super) fn feedback_wait_id(result: &ExecutionResult) -> Option<&str> {
+    result
+        .output
+        .get("feedback_wait_id")
+        .and_then(serde_json::Value::as_str)
+}
+
 fn feedback_cleanup_digest(decision: &transist_protocol::GateDecisionRecord) -> Result<String> {
     Ok(super::sha256_hex(&serde_json::to_vec(decision)?))
 }
@@ -1204,6 +1274,7 @@ mod tests {
         let home = tmp.path();
         std::fs::create_dir_all(home.join("runs/run_run-1")).expect("create run root");
         let record = |run_id: &str, gate_id: &str| transist_protocol::GateDecisionRecord {
+            feedback_wait_id: None,
             review_request: None,
             schema: "transist.gate_decision.v1".to_string(),
             run_id: run_id.to_string(),
@@ -1277,6 +1348,7 @@ mod tests {
         let home = tmp.path();
         std::fs::create_dir_all(home.join("runs/run_run-1")).expect("create run root");
         let base = || transist_protocol::GateDecisionRecord {
+            feedback_wait_id: None,
             review_request: None,
             schema: "transist.gate_decision.v1".to_string(),
             run_id: "run-1".to_string(),
@@ -1334,6 +1406,7 @@ mod tests {
     #[test]
     fn gate_decision_history_selection_returns_the_newest_exact_record() {
         let record = |decision: &str, decided_at_ms: u64| transist_protocol::GateDecisionRecord {
+            feedback_wait_id: None,
             review_request: None,
             schema: "transist.gate_decision.v1".to_string(),
             run_id: "run-1".to_string(),
@@ -1364,6 +1437,7 @@ mod tests {
     #[test]
     fn gate_decision_history_ignores_ties_older_than_the_unique_latest_record() {
         let record = |decision: &str, decided_at_ms: u64| transist_protocol::GateDecisionRecord {
+            feedback_wait_id: None,
             review_request: None,
             schema: "transist.gate_decision.v1".to_string(),
             run_id: "run-1".to_string(),
@@ -1395,6 +1469,7 @@ mod tests {
     #[test]
     fn gate_decision_history_selection_rejects_timestamp_ties_and_identity_mismatches() {
         let record = |step_id: &str, decided_at_ms: u64| transist_protocol::GateDecisionRecord {
+            feedback_wait_id: None,
             review_request: None,
             schema: "transist.gate_decision.v1".to_string(),
             run_id: "run-1".to_string(),

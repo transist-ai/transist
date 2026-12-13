@@ -13,6 +13,7 @@ fn approve_feedback(ctx: &transist::TransistContext) {
         "gov-positive-run",
         "plan-review",
         transist::GateDecisionInput {
+            feedback_wait_id: ctx.waiting_feedback_id("gov-positive-run").unwrap(),
             actor: Some("test-reviewer".into()),
             actor_source: Some("fixture".into()),
             reason: Some("integration test approval".into()),

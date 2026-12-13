@@ -225,6 +225,7 @@ mod tests {
         let store = LocalRunStore::new(LocalStorageConfig::new(tmp.path()));
         store.create_run(&sample_record("1")).expect("create");
         let record = transist_protocol::GateDecisionRecord {
+            feedback_wait_id: None,
             review_request: None,
             schema: "transist.gate_decision.v1".to_string(),
             run_id: "1".to_string(),
@@ -277,6 +278,7 @@ mod tests {
                 .store_gate_decision(
                     tmp.path(),
                     &transist_protocol::GateDecisionRecord {
+                        feedback_wait_id: None,
                         review_request: None,
                         schema: "transist.gate_decision.v1".to_string(),
                         run_id: "1".to_string(),

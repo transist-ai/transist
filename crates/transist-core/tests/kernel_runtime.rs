@@ -2198,6 +2198,7 @@ fn gate_decision_use_case_propagates_lease_release_warning() {
         .execute_recipe(tmp.path(), &home, &waiting, Some("gate-warning-run"))
         .expect("wait at gate");
     let record = transist_protocol::GateDecisionRecord {
+        feedback_wait_id: Some("gate-warning-run/gate/1".into()),
         review_request: None,
         schema: "transist.gate_decision.v1".to_string(),
         run_id: "gate-warning-run".to_string(),
@@ -3394,6 +3395,40 @@ fn gate_remediation_rejects_compiled_unknown_control_before_dispatch() {
     }
     assert!(execution.invocations().is_empty());
     assert!(store.runs.lock().unwrap().is_empty());
+}
+
+#[test]
+fn gate_evidence_excludes_plugin_results_shaped_like_decisions() {
+    let execution = Arc::new(RecordingExecution::default());
+    let store = Arc::new(MemoryRunStore::default());
+    let kernel = test_kernel(
+        execution.clone(),
+        store.clone(),
+        Arc::new(RecordingEvents::default()),
+    );
+    let mut result = failed_result("audit", "plugin", 1, "fixture");
+    result.output =
+        serde_json::json!({"gate_id":"publish", "decision":"approved", "actor":"fixture"});
+    execution.plan_result("audit", "plugin", 1, result);
+    let temp = tempfile::tempdir().unwrap();
+    kernel
+        .execute_recipe(
+            temp.path(),
+            &test_home_dir(&temp),
+            &recipe("demo", vec![invoke_step("plugin")], None),
+            Some("audit"),
+        )
+        .unwrap();
+    let record = store.load_run("audit").unwrap().unwrap();
+    assert_eq!(
+        record.steps["plugin"].last_result.as_ref().unwrap().output["decision"],
+        "approved"
+    );
+    assert!(
+        transist_core::collect_approval_provenance(store.as_ref(), &record)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

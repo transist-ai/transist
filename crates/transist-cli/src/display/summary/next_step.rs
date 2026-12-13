@@ -84,12 +84,24 @@ pub(crate) fn build_blocked_summary_content(
     let (mut suggested_actions, plain_action_lines, interactive_action_lines) = match requirement {
         Ok(FeedbackWait) => {
             let actor = transist::resolve_gate_actor_identity_in_home(context.home_dir())?;
+            let mut menu = gate_picker_suggested_actions(
+                root_run_id,
+                Some(&actionable.run_id),
+                actor.as_deref(),
+            );
+            let wait_id = context.waiting_feedback_id(&actionable.run_id)?;
+            for action in &mut menu {
+                if matches!(
+                    action.execution,
+                    SuggestedActionExecution::Approve { .. }
+                        | SuggestedActionExecution::Reject { .. }
+                        | SuggestedActionExecution::RequestChanges { .. }
+                ) {
+                    action.feedback_wait_id.clone_from(&wait_id);
+                }
+            }
             (
-                gate_picker_suggested_actions(
-                    root_run_id,
-                    Some(&actionable.run_id),
-                    actor.as_deref(),
-                ),
+                menu,
                 blocked_gate_plain_action_lines(root_run_id),
                 blocked_gate_interactive_action_lines(context, actionable, &gate.step_id),
             )

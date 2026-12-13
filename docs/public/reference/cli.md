@@ -395,6 +395,14 @@ Retire the identity and key, and remove all their grants.
 
 Rotate the public key without changing the grants or disabled status.
 
+### `runs gate wait-id <run-id>`
+
+For plain feedback, read the current `feedback_wait_id` before deciding. Pass that
+ID with `--wait-id` to approve, reject, or request changes. Keep the same ID
+when retrying a submission: a later iteration has a different ID. The TUI
+captures the displayed wait for you. Document-review gates use their exact
+review requests instead; sign-offs use signed requests.
+
 ### `runs gate request <run-id> [<gate-id>] --output <file>`
 
 For a verified wait, `transist runs gate request <run-id> --output request.json`

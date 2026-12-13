@@ -21,6 +21,7 @@ pub(crate) fn format_runs_show_command(run_id: &str, filter: RunsShowStepFilter)
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SuggestedAction {
+    pub(crate) feedback_wait_id: Option<String>,
     pub(crate) display_command: String,
     pub(crate) execution: SuggestedActionExecution,
 }
@@ -28,6 +29,7 @@ pub(crate) struct SuggestedAction {
 impl SuggestedAction {
     pub(crate) fn new(execution: SuggestedActionExecution) -> Self {
         Self {
+            feedback_wait_id: None,
             display_command: execution.render_command(),
             execution,
         }
@@ -352,6 +354,7 @@ pub(crate) enum SuggestedActionOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedSuggestedAction {
+    pub(crate) feedback_wait_id: Option<String>,
     pub(crate) display_command: String,
     pub(crate) execution: SuggestedActionExecution,
 }
@@ -486,6 +489,7 @@ pub(crate) fn resolve_selected_action(
     }
 
     Ok(Some(ResolvedSuggestedAction {
+        feedback_wait_id: action.feedback_wait_id.clone(),
         display_command: execution.render_command(),
         execution,
     }))

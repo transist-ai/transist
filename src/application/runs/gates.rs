@@ -54,6 +54,8 @@ impl GateDecision {
 /// User-supplied metadata attached to a new manual-gate decision.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GateDecisionInput {
+    /// Expected plain feedback wait ID from the waiting step's output. Reuse it for retries.
+    pub feedback_wait_id: Option<String>,
     /// Optional actor identity for the decision record.
     pub actor: Option<String>,
     /// Optional source label that explains where the actor came from.
@@ -74,6 +76,7 @@ pub fn resolve_gate_actor_identity_in_home(home_dir: &Path) -> Result<Option<Str
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BlockedGateResolution {
+    pub(crate) feedback_wait_id: Option<String>,
     pub(crate) run_id: String,
     pub(crate) step_id: String,
     pub(crate) gate_id: String,
@@ -481,6 +484,9 @@ fn resolve_blocked_gate_recursive(
     }
 
     Ok(BlockedGateResolution {
+        feedback_wait_id: steps[&step_id]["last_result"]["output"]["feedback_wait_id"]
+            .as_str()
+            .map(str::to_owned),
         run_id: run_id.to_string(),
         step_id: step_id.clone(),
         gate_id: gate_id_for_step(step)?,
@@ -509,6 +515,7 @@ fn persist_gate_decision(
         .decided_at_ms
         .ok_or_else(|| anyhow::anyhow!("validated gate decision is missing its timestamp"))?;
     let payload = GateDecisionRecord {
+        feedback_wait_id: input.feedback_wait_id,
         review_request: None,
         schema: "transist.gate_decision.v1".to_string(),
         run_id: target.run_id.clone(),
@@ -549,6 +556,7 @@ fn validate_gate_decision_input(
     )?;
 
     Ok(GateDecisionInput {
+        feedback_wait_id: input.feedback_wait_id,
         actor,
         actor_source,
         reason,
@@ -699,6 +707,7 @@ mod tests {
             tmp.path(),
             "request_changes",
             GateDecisionInput {
+                feedback_wait_id: None,
                 actor: Some("alice".to_string()),
                 actor_source: Some("flag".to_string()),
                 reason: Some("   ".to_string()),
@@ -755,6 +764,7 @@ mod tests {
             tmp.path(),
             "approved",
             GateDecisionInput {
+                feedback_wait_id: None,
                 actor: None,
                 actor_source: Some("config".to_string()),
                 reason: Some("approved".to_string()),
@@ -826,6 +836,7 @@ mod tests {
             tmp.path(),
             "approved",
             GateDecisionInput {
+                feedback_wait_id: None,
                 actor: None,
                 actor_source: None,
                 reason: Some("approved".to_string()),
@@ -1008,6 +1019,7 @@ steps:
             },
             "approved",
             GateDecisionInput {
+                feedback_wait_id: blocked_gate.feedback_wait_id,
                 actor: Some("reviewer@example.com".to_string()),
                 actor_source: Some("flag".to_string()),
                 reason: Some("looks good".to_string()),

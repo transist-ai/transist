@@ -214,7 +214,15 @@ workflow_grants:
     }
     fn decide(&self, decision: GateDecision) {
         self.ctx
-            .record_gate_decision_with_input("run", None, decision, input())
+            .record_gate_decision_with_input(
+                "run",
+                None,
+                decision,
+                GateDecisionInput {
+                    feedback_wait_id: self.ctx.waiting_feedback_id("run").unwrap(),
+                    ..input()
+                },
+            )
             .unwrap();
     }
     fn history(&self) -> PathBuf {
@@ -291,6 +299,101 @@ fn gate_remediation_recovers_feedback_reset_with_or_without_active_record() {
 }
 
 #[test]
+fn gate_evidence_export_reverifies_receipt_on_each_read() {
+    let f = Fixture::governed();
+    f.start("", &(verified_gate() + CONSUME));
+    let raw = f.ctx.gate_authorization_request("run", None).unwrap();
+    let signed = sign_gate(&f, &raw, transist::GateOutcome::Approved);
+    f.ctx.record_signed_gate_decision(&signed).unwrap();
+    assert_eq!(f.resume(), "success");
+    assert!(
+        f.ctx
+            .run_evidence_export("run")
+            .unwrap()
+            .markdown
+            .contains("verified sign-off")
+    );
+    let path = fs::read_dir(f.run_root().join("gates/accepted"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::remove_file(&path).unwrap();
+    let error = f.ctx.run_evidence_export("run").unwrap_err();
+    assert!(
+        format!("{error:#}").contains("missing receipt"),
+        "{error:#}"
+    );
+    fs::write(&path, b"{}").unwrap();
+    let error = f.ctx.run_evidence_export("run").unwrap_err();
+    assert!(
+        format!("{error:#}").contains("invalid signed gate receipt"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn plain_feedback_retry_never_resets_a_new_wait() {
+    let f = Fixture::new();
+    let steps = "  - id: repeat\n    control: control.noop\n    loop:\n      body: [{ref: review}]\n      until: 'steps.review.out.decision == \"approved\"'\n      max_iters: 4\n  - id: review\n    control: control.gate.manual\n";
+    f.start(
+        "",
+        &format!("{steps}{}", CONSUME.replace(", reviewed_by: review", "")),
+    );
+    let wait = || {
+        f.state()["steps"]["review"]["last_result"]["output"]["feedback_wait_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let submit = |id| {
+        f.ctx.record_gate_decision_with_input(
+            "run",
+            None,
+            GateDecision::RequestChanges,
+            GateDecisionInput {
+                feedback_wait_id: id,
+                ..input()
+            },
+        )
+    };
+    let original = wait();
+    submit(Some(original.clone())).unwrap();
+    submit(Some(original.clone())).unwrap();
+    assert_eq!(f.resume(), "blocked");
+    let next = wait();
+    assert_ne!(original, next);
+    assert!(
+        submit(Some(original))
+            .unwrap_err()
+            .to_string()
+            .contains("stale feedback wait")
+    );
+    assert!(
+        submit(None)
+            .unwrap_err()
+            .to_string()
+            .contains("requires --wait-id")
+    );
+    assert_eq!(wait(), next);
+    assert_eq!(
+        fs::read_dir(f.run_root().join("gates/history"))
+            .unwrap()
+            .count(),
+        1
+    );
+    submit(Some(next)).unwrap();
+    assert_eq!(f.resume(), "blocked");
+    assert_eq!(
+        fs::read_dir(f.run_root().join("gates/history"))
+            .unwrap()
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn gate_split_operator_walkthrough_waits_or_skips_before_the_marker() {
     let loop_and_gate = r#"  - id: repeat
     control: control.noop
@@ -314,6 +417,7 @@ fn gate_split_operator_walkthrough_waits_or_skips_before_the_marker() {
             .request_changes_current_gate_with_input(
                 "run",
                 GateDecisionInput {
+                    feedback_wait_id: f.ctx.waiting_feedback_id("run").unwrap(),
                     reason: Some("review the draft again".into()),
                     ..Default::default()
                 },
@@ -322,7 +426,16 @@ fn gate_split_operator_walkthrough_waits_or_skips_before_the_marker() {
         assert_eq!(review.status, "blocked");
         let next = f
             .ctx
-            .approve_current_gate_with_input("run", Default::default())
+            .approve_current_gate_with_input(
+                "run",
+                GateDecisionInput {
+                    feedback_wait_id:
+                        f.state()["steps"]["feedback"]["last_result"]["output"]["feedback_wait_id"]
+                            .as_str()
+                            .map(str::to_owned),
+                    ..Default::default()
+                },
+            )
             .unwrap();
         if mode == RuntimeOperatingMode::Governed {
             assert_eq!(next.status, "blocked");

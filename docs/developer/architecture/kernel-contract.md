@@ -30,6 +30,13 @@ This contract protects the local runtime behavior that must not drift silently w
 
 ### Gate contract revision
 
+- Every plain feedback submission identifies the wait shown to the reviewer.
+  A retry against the same wait can restore the same decision; a new activation
+  requires its own wait ID. The ID is not a credential and is not sent to plugins.
+- Approval evidence comes from committed executions of pinned gate steps. A
+  signed decision requires a valid matching receipt, including during export.
+  Missing or corrupt signed evidence is an error, not self-asserted feedback.
+
 - Request changes commits the loop reset and the accepted decision's digest
   together before removing the active decision. Restart removes only the
   matching decision and continues the committed reset. Older state without a

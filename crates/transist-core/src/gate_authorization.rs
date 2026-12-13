@@ -122,6 +122,7 @@ impl AcceptedGateDecision {
             GateOutcome::RequestChanges => "request_changes",
         };
         let record = transist_protocol::GateDecisionRecord {
+            feedback_wait_id: None,
             schema: "transist.gate_decision.v1".into(),
             run_id: request.run_id.clone(),
             step_id: request.step_id.clone(),

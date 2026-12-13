@@ -190,6 +190,7 @@ async fn document_reviews_review3_authored_reserved_metadata_never_becomes_revie
                         .reject_current_gate_with_input(
                             "plain-run",
                             transist::GateDecisionInput {
+                                feedback_wait_id: f.ctx.waiting_feedback_id("plain-run").unwrap(),
                                 actor: Some("fixture".into()),
                                 reason: Some("test rejection".into()),
                                 ..Default::default()

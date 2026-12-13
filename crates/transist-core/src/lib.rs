@@ -59,6 +59,7 @@ pub use input_binding::{
 };
 pub use invocation_paths::{runtime_temp_parent, validate_runtime_temp_parent};
 pub use kernel::bind_deferred_subflow_inputs;
+pub use kernel::collect_approval_provenance;
 pub use kernel::{
     BoundWorkflow, GATE_MODE_SKIP, GateDisposition, RuntimeKernel, RuntimeServiceParts,
     RuntimeServices, bind_and_materialize_recipe, build_gate_policy_descriptor,

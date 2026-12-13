@@ -166,7 +166,10 @@ fn build_run_provenance_record(
         })
         .unwrap_or_default();
     let providers = collect_provider_provenance(home_dir, record);
-    let approvals = collect_approval_provenance(run_store, home_dir, record);
+    let approvals = match run_store {
+        Some(store) => collect_approval_provenance(store, record)?,
+        None => Vec::new(),
+    };
     let denied = trust_decision
         .filter(|decision| decision.denied())
         .map(build_denied_provenance);
@@ -349,14 +352,46 @@ fn provider_kind_for_request(
         .unwrap_or(transist_protocol::ProviderKind::External)
 }
 
-fn collect_approval_provenance(
-    run_store: Option<&dyn RunStorePort>,
-    home_dir: &Path,
+/// Reconstructs local approval evidence from pinned gate steps and their immutable executions.
+/// A signed execution requires its original valid receipt, including during read-only export.
+pub fn collect_approval_provenance(
+    store: &dyn RunStorePort,
     record: &PersistedRunRecord,
-) -> Vec<RunApprovalProvenance> {
+) -> Result<Vec<RunApprovalProvenance>> {
+    use transist_protocol::runtime::GateKind;
     let mut approvals = Vec::new();
-    for step in record.steps.values() {
-        let Some(result) = step.last_result.as_ref() else {
+    if record.steps.values().all(|step| step.executions == 0) {
+        return Ok(approvals);
+    }
+    let snapshot = record
+        .recipe_snapshot
+        .as_ref()
+        .context("missing pinned recipe for approval evidence")?;
+    let yaml = store.load_recipe_snapshot(&record.run_id)?;
+    if super::sha256_hex(yaml.as_bytes()) != snapshot.sha256 {
+        bail!("pinned recipe digest mismatch for approval evidence");
+    }
+    let recipe: Recipe = yaml_serde::from_str(&yaml)?;
+    for pinned in &recipe.steps {
+        let Some(kind) = GateKind::from_execution(&pinned.execution) else {
+            continue;
+        };
+        let Some(step) = record.steps.get(&pinned.id) else {
+            continue;
+        };
+        let Some(projected) = step.last_result.as_ref() else {
+            continue;
+        };
+        let committed = store
+            .load_step_execution(&record.run_id, &pinned.id, projected.execution)?
+            .context("missing committed gate execution for approval evidence")?;
+        if committed.run_id != record.run_id
+            || committed.step_id != pinned.id
+            || committed.execution != projected.execution
+        {
+            bail!("committed gate execution identity mismatch");
+        }
+        let Some(result) = committed.result.as_ref() else {
             continue;
         };
         let Some(gate_id) = result
@@ -393,53 +428,50 @@ fn collect_approval_provenance(
             .and_then(serde_json::Value::as_u64)
             .or(step.finished_at_ms)
             .or(step.started_at_ms);
-        let verified = run_store.and_then(|store| {
+        if validated_gate_id_for_step(pinned)? != gate_id
+            || result.run_id != record.run_id
+            || result.step_id != pinned.id
+            || result.execution != committed.execution
+        {
+            bail!("gate decision evidence identity mismatch");
+        }
+        let signed = result.output.get(super::gate_requests::APPLIED_REQUEST);
+        let verified = if kind == GateKind::Signoff || signed.is_some() {
             use crate::gate_authorization::{AcceptedGateDecision, VerifiedGateAuthorization};
-            let id = result
-                .output
-                .get(super::gate_requests::APPLIED_REQUEST)?
-                .as_str()?;
+            let id = signed
+                .and_then(serde_json::Value::as_str)
+                .context("signed gate evidence missing request identity")?;
             let raw = store
-                .load_accepted_gate_decision(&record.run_id, id)
-                .ok()
-                .flatten()?;
-            let accepted: AcceptedGateDecision = serde_json::from_slice(&raw).ok()?;
-            let (request, projection) = accepted.projection().ok()?;
+                .load_accepted_gate_decision(&record.run_id, id)?
+                .context("signed gate evidence missing receipt")?;
+            let accepted: AcceptedGateDecision =
+                serde_json::from_slice(&raw).context("invalid signed gate receipt")?;
+            let (request, projection) = accepted
+                .projection()
+                .context("invalid signed gate receipt")?;
             if request.run_id != record.run_id
                 || request.step_id != step.step_id
                 || request.request_id != id
-                || request.installation_id != store.gate_installation_id().ok()?
+                || request.installation_id != store.gate_installation_id()?
                 || projection.gate_id != gate_id
                 || projection.decision != decision
             {
-                return None;
+                bail!("signed gate evidence receipt context mismatch");
             }
             Some(VerifiedGateAuthorization::from_receipt(&accepted, &request))
-        });
-        let persisted = run_store.filter(|_| verified.is_none()).and_then(|store| {
-            load_gate_decision_record(store, home_dir, &record.run_id, gate_id)
-                .ok()
-                .flatten()
-        });
+        } else {
+            None
+        };
         approvals.push(RunApprovalProvenance {
             verified,
             gate_id: gate_id.to_string(),
             decision: decision.to_string(),
-            actor: persisted
-                .as_ref()
-                .and_then(|decision| decision.actor.clone())
-                .or(actor),
-            reason: persisted
-                .as_ref()
-                .and_then(|decision| decision.reason.clone())
-                .or(reason),
-            decided_at_ms: persisted
-                .as_ref()
-                .and_then(|decision| decision.decided_at_ms)
-                .or(decided_at_ms),
+            actor,
+            reason,
+            decided_at_ms,
         });
     }
-    approvals
+    Ok(approvals)
 }
 
 fn build_denied_provenance(decision: &crate::types::TrustDecisionRecord) -> RunProvenanceDenied {

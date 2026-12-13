@@ -238,6 +238,7 @@ steps:
             "gate-decision-run",
             "implementation-review",
             transist::GateDecisionInput {
+                feedback_wait_id: context.waiting_feedback_id("gate-decision-run").unwrap(),
                 actor: Some("reviewer@example.com".to_string()),
                 actor_source: Some("test".to_string()),
                 reason: Some("retain the boundary regression".to_string()),
@@ -275,6 +276,7 @@ steps:
             "gate-decision-run",
             "implementation-review",
             transist::GateDecisionInput {
+                feedback_wait_id: context.waiting_feedback_id("gate-decision-run").unwrap(),
                 actor: Some("reviewer@example.com".to_string()),
                 actor_source: Some("test".to_string()),
                 reason: Some("approved".to_string()),

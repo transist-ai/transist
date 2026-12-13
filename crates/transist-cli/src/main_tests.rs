@@ -2356,6 +2356,7 @@ steps:
 
     let mut prompt = ScriptedPrompt::default();
     let action = ResolvedSuggestedAction {
+        feedback_wait_id: None,
         display_command: "transist runs show run-show-demo".to_string(),
         execution: SuggestedActionExecution::RunsShow {
             run_id: "run-show-demo".to_string(),
@@ -2418,6 +2419,7 @@ steps:
 
     let mut prompt = ScriptedPrompt::default();
     let action = ResolvedSuggestedAction {
+        feedback_wait_id: None,
         display_command: "transist runs preflight run-preflight-demo".to_string(),
         execution: SuggestedActionExecution::RunsPreflight {
             run_id: "run-preflight-demo".to_string(),
@@ -4821,6 +4823,7 @@ steps:
             &root_run_id,
             "review-cycle-decision",
             transist::GateDecisionInput {
+                feedback_wait_id: context.waiting_feedback_id(&root_run_id).unwrap(),
                 actor: Some("reviewer@example.com".to_string()),
                 actor_source: Some("flag".to_string()),
                 reason: Some("run one review cycle".to_string()),
@@ -4835,6 +4838,7 @@ steps:
             &root_run_id,
             "review-plan-revision",
             transist::GateDecisionInput {
+                feedback_wait_id: context.waiting_feedback_id(&root_run_id).unwrap(),
                 actor: Some("reviewer@example.com".to_string()),
                 actor_source: Some("flag".to_string()),
                 reason: Some("approved nested review gate".to_string()),
