@@ -230,6 +230,7 @@ mod tests {
 
     fn graph_recipe() -> Recipe {
         Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: "wf".to_string(),
@@ -301,6 +302,7 @@ mod tests {
     #[test]
     fn runnable_frontier_blocks_retry_wait_before_deadline() {
         let recipe = Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: "wf".to_string(),
@@ -360,6 +362,7 @@ mod tests {
     #[test]
     fn runnable_frontier_blocks_steps_after_dependency_failed_skip() {
         let recipe = Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: "wf".to_string(),
@@ -410,6 +413,7 @@ mod tests {
     #[test]
     fn runnable_frontier_allows_entry_before_loop_back_edge_has_run() {
         let recipe = Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: "wf".to_string(),
@@ -503,6 +507,7 @@ mod tests {
     #[test]
     fn runnable_frontier_allows_join_after_taken_branch_succeeds() {
         let recipe = Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: "wf".to_string(),

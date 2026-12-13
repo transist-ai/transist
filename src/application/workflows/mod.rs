@@ -2160,6 +2160,8 @@ pub(crate) fn prepare_workflow_in_home_with_trust_and_cache(
     workflow_inputs: BTreeMap<String, KernelValue>,
     modes: runs::execution::RunModes,
 ) -> Result<PrepareReport> {
+    let (recipe, recipe_path) = load_compiled_recipe(home_dir, workflow_ref)?;
+    recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
     reject_deterministic_pre_dispatch_blockers(
         repo_root,
         home_dir,
@@ -2168,7 +2170,6 @@ pub(crate) fn prepare_workflow_in_home_with_trust_and_cache(
         workflow_inputs.clone(),
         modes,
     )?;
-    let (recipe, recipe_path) = load_compiled_recipe(home_dir, workflow_ref)?;
     let bound_inputs = bind_workflow_inputs(&recipe, &recipe_path, workflow_inputs)?;
     runs::execution::prepare_recipe_with_trust_and_cache(
         repo_root,
@@ -2212,6 +2213,8 @@ pub(crate) fn launch_workflow_in_home_with_trust_and_cache(
     workflow_inputs: BTreeMap<String, KernelValue>,
     modes: runs::execution::RunModes,
 ) -> Result<RunReport> {
+    let (recipe, recipe_path) = load_compiled_recipe(home_dir, workflow_ref)?;
+    recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
     reject_deterministic_pre_dispatch_blockers(
         repo_root,
         home_dir,
@@ -2220,7 +2223,6 @@ pub(crate) fn launch_workflow_in_home_with_trust_and_cache(
         workflow_inputs.clone(),
         modes,
     )?;
-    let (recipe, recipe_path) = load_compiled_recipe(home_dir, workflow_ref)?;
     let bound_inputs = bind_workflow_inputs(&recipe, &recipe_path, workflow_inputs)?;
     runs::execution::run_recipe_with_inputs_and_trust_and_cache(
         repo_root,

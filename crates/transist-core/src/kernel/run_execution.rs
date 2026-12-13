@@ -846,6 +846,7 @@ impl RuntimeKernel {
             )
         })?;
 
+        recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
         let lease = self.acquire_mutation_lease(home_dir, run_id)?;
         let operation = (|| {
             // Re-read after lease acquisition. The pre-lease state may have
@@ -954,6 +955,7 @@ impl RuntimeKernel {
     ) -> Result<KernelOperationOutcome<()>> {
         let initial = load_run_record(self.services.run_store.as_ref(), run_id)?
             .ok_or_else(|| anyhow::anyhow!("run '{}' not found", run_id))?;
+        initial.require_gate_contract()?;
         if !initial.trusted_execution_mode && !trusted_execution {
             return Ok(KernelOperationOutcome {
                 value: (),
@@ -1036,6 +1038,7 @@ impl RuntimeKernel {
     pub fn cancel_step(&self, run_id: &str, step_id: &str) -> Result<ExecutionCancelResult> {
         let record = load_run_record(self.services.run_store.as_ref(), run_id)?
             .ok_or_else(|| anyhow::anyhow!("run '{}' not found", run_id))?;
+        record.require_gate_contract()?;
         let step = record
             .steps
             .get(step_id)
@@ -1060,6 +1063,7 @@ impl RuntimeKernel {
             .services
             .run_store
             .resolve_root_run_id(home_dir, run_id)?;
+        self.require_existing_gate_contracts(run_id, &root_run_id)?;
         self.services.control.request_cancel(&root_run_id)
     }
 
@@ -2004,6 +2008,7 @@ impl RuntimeKernel {
         preset_asset_locks: Option<(u32, Vec<crate::types::AssetLock>)>,
         preset_workflow_assets: Option<(Vec<u8>, Vec<WorkflowAssetBlob>)>,
     ) -> Result<PersistedRunRecord> {
+        recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
         let measurement_scope = crate::PreflightMeasurementScope::RunBirth;
         let _total_measurement =
             crate::phase_span(measurement_scope, crate::PreflightMeasurementPhase::Total);
@@ -2058,6 +2063,7 @@ impl RuntimeKernel {
                     .ok_or_else(|| {
                         anyhow::anyhow!("root run '{}' not found", lineage.root_run_id)
                     })?;
+            root_record.require_gate_contract()?;
             self.policy_workflow_ref(&root_record)?
         };
         let run_decision = self
@@ -2170,6 +2176,7 @@ impl RuntimeKernel {
         record.capability_enforcement = self.posture.capability_enforcement.clone();
         record.test_mode = crate::kernel::test_mode::is_test_workflow(&recipe.workflow.version);
         record.capability_authority_version = 1;
+        record.gate_contract_version = recipe.gate_contract_version;
         record.workspace = recipe.workspace.clone();
         if record
             .trust_decision
@@ -4628,9 +4635,23 @@ impl RuntimeKernel {
             .services
             .run_store
             .resolve_root_run_id(home_dir, run_id)?;
+        self.require_existing_gate_contracts(run_id, &root_run_id)?;
         self.services
             .lease
             .acquire_root_run_tree_lease(&root_run_id)
+    }
+
+    fn require_existing_gate_contracts(&self, run_id: &str, root_run_id: &str) -> Result<()> {
+        let store = self.services.run_store.as_ref();
+        if let Some(record) = store.load_run(root_run_id)? {
+            record.require_gate_contract()?;
+        }
+        if run_id != root_run_id
+            && let Some(record) = store.load_run(run_id)?
+        {
+            record.require_gate_contract()?;
+        }
+        Ok(())
     }
 
     pub(crate) fn release_mutation_lease(&self, lease: &LeaseHandle) -> Result<()> {
@@ -5663,6 +5684,7 @@ mod tests {
 
     fn asset_recipe(id: &str, source_dir: &str, prompt: Option<&str>) -> Recipe {
         Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: id.to_string(),

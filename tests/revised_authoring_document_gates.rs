@@ -127,6 +127,154 @@ fn verified_gate() -> String {
     )
 }
 
+#[test]
+fn gate_split_version_checks_installed_recipe_and_stamps_child_birth() {
+    let f = Fixture::new();
+    let module = f.root.join("child.yaml");
+    fs::write(&module, "schema: transist.module.v1\nid: child\nversion: 0.1.0\nsteps:\n- id: review\n  control: control.gate.manual\n").unwrap();
+    f.start(
+        "modules: {child: {path: child.yaml}}\n",
+        &format!(
+            "  - id: child\n    module: child\n{}",
+            CONSUME.replace(", reviewed_by: review", "")
+        ),
+    );
+    for id in ["run", "run__child"] {
+        assert_eq!(f.ctx.persisted_recipe(id).unwrap().gate_contract_version, 1);
+        assert_eq!(
+            read(&f.ctx.run_root(id).unwrap().join("state.json"))["gate_contract_version"],
+            1
+        );
+    }
+
+    let path = f.home.join("registry/recipes/reviews-0.1.0.yaml");
+    let current = fs::read_to_string(&path).unwrap();
+    for legacy in [
+        current.replacen("gate_contract_version: 1\n", "", 1),
+        current.replace("gate_contract_version: 1", "gate_contract_version: 9"),
+    ] {
+        fs::write(&path, legacy).unwrap();
+        let error = f
+            .ctx
+            .prepare_workflow("reviews@0.1.0", Some("legacy"), BTreeMap::new())
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("unsupported gate contract version"),
+            "{error:#}"
+        );
+        assert!(!f.ctx.runs_list().unwrap().iter().any(|id| id == "legacy"));
+    }
+}
+
+#[test]
+fn gate_split_version_preserves_legacy_state_and_evidence() {
+    for stage in ["prepared", "blocked", "self_asserted", "accepted"] {
+        let f = Fixture::new();
+        let signed_gate = verified_gate();
+        let gate = if stage == "accepted" {
+            &signed_gate
+        } else {
+            GATE
+        };
+        let steps = format!("{gate}{CONSUME}");
+        if stage == "prepared" {
+            f.ctx.compile_flow_file(&f.flow("", &steps)).unwrap();
+            f.ctx
+                .prepare_workflow("reviews@0.1.0", Some("run"), BTreeMap::new())
+                .unwrap();
+        } else {
+            f.start("", &steps);
+        }
+        let signed = if stage == "accepted" {
+            let raw = f.ctx.gate_authorization_request("run", None).unwrap();
+            let signed = sign_gate(&f, &raw, transist::GateOutcome::Approved);
+            let receipt = f.ctx.record_signed_gate_decision(&signed).unwrap().value;
+            Some((signed, receipt.verify().unwrap().0.request_id))
+        } else {
+            None
+        };
+        if stage == "self_asserted" {
+            f.decide(GateDecision::Approved);
+            assert_eq!(f.resume(), "success");
+        }
+        let state_path = f.run_root().join("state.json");
+        let mut state = f.state();
+        assert_eq!(
+            state
+                .as_object_mut()
+                .unwrap()
+                .remove("gate_contract_version"),
+            Some(json!(1))
+        );
+        write(&state_path, &state);
+        let before = gate_split_version_snapshot(&f.run_root());
+
+        for error in [
+            f.ctx.run_started_run("run").unwrap_err(),
+            f.ctx.run_prepared_run("run").unwrap_err(),
+            f.ctx.runs_resume("run").unwrap_err(),
+            f.ctx.runs_replay("run", Some("replay")).unwrap_err(),
+            f.ctx.runs_cleanup("run").unwrap_err(),
+        ] {
+            assert!(
+                format!("{error:#}").contains("unsupported gate contract version"),
+                "{stage}: {error:#}"
+            );
+        }
+        if matches!(stage, "blocked" | "accepted") {
+            assert!(
+                f.ctx
+                    .record_gate_decision_with_input("run", None, GateDecision::Approved, input())
+                    .is_err()
+            );
+            assert!(f.ctx.gate_authorization_request("run", None).is_err());
+        }
+        if let Some((signed, request_id)) = signed {
+            let error = f.ctx.record_signed_gate_decision(&signed).unwrap_err();
+            assert!(
+                format!("{error:#}").contains("unsupported gate contract version"),
+                "{error:#}"
+            );
+            assert!(
+                !f.ctx
+                    .gate_authorization_evidence("run", &request_id)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        if stage == "self_asserted" {
+            let ctx = TransistContext::with_home(&f.workspace, &f.home);
+            let gates = ctx.inspection().list_gates("run").unwrap().unwrap();
+            assert!(gates.iter().any(|gate| {
+                gate.decision
+                    .as_ref()
+                    .is_some_and(|decision| decision.verified.is_none())
+            }));
+        }
+        assert_eq!(
+            gate_split_version_snapshot(&f.run_root()),
+            before,
+            "{stage}"
+        );
+    }
+}
+
+fn gate_split_version_snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn visit(path: &Path, snapshot: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                visit(&entry.path(), snapshot);
+            } else {
+                snapshot.insert(entry.path(), fs::read(entry.path()).unwrap());
+            }
+        }
+    }
+    let mut snapshot = BTreeMap::new();
+    visit(root, &mut snapshot);
+    snapshot
+}
+
 fn sign_gate(f: &Fixture, raw: &[u8], decision: transist::GateOutcome) -> Vec<u8> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use ed25519_dalek::{Signer, SigningKey};

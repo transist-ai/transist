@@ -27,7 +27,9 @@ pub(crate) fn compile_gate_decision_binding(
             )
         })?;
     let primitive = gate_step.control.as_deref().unwrap_or_default().trim();
-    if primitive != "control.gate.manual" {
+    if transist_protocol::runtime::GateKind::from_primitive(primitive)
+        != Some(transist_protocol::runtime::GateKind::Feedback)
+    {
         bail!(
             "flow.steps[{step_idx}] '{}' gate_decision.step '{}' must reference a control.gate.manual step",
             step.id,

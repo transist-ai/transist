@@ -370,6 +370,8 @@ fn loop_cap_routing_recovery_replay_preserves_marked_and_frozen_legacy_snapshots
         } else {
             serde_json::from_str(include_str!("legacy.recipe.json")).unwrap()
         };
+        // Keep the historical loop routing while testing it under the current gate contract.
+        recipe.gate_contract_version = transist_protocol::runtime::GATE_CONTRACT_VERSION;
         kernel
             .start_recipe(tmp.path(), &home, &recipe, Some("source"), BTreeMap::new())
             .unwrap();

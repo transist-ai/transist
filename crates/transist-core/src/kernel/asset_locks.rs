@@ -302,6 +302,7 @@ mod tests {
 
     fn recipe(steps: Vec<RecipeStep>, source_dir: Option<String>) -> Recipe {
         Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: "test_wf".to_string(),
@@ -569,6 +570,7 @@ mod tests {
             workflow_asset_snapshot: false,
             test_mode: false,
             capability_authority_version: 0,
+            gate_contract_version: 0,
             created_at_ms: 0,
             updated_at_ms: 0,
         };

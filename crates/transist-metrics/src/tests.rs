@@ -1155,6 +1155,7 @@ fn blocked_wait_duration_comes_from_gate_decision_intervals() {
     store.create_run(&record).expect("create");
 
     let recipe_yaml = serde_json::to_string(&transist_protocol::Recipe {
+        gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
         schema: "transist.recipe.v1".to_string(),
         workflow: transist_protocol::WorkflowRef {
             id: "wf".to_string(),

@@ -1451,6 +1451,7 @@ mod tests {
             effective_network_policy_source: Some(transist_protocol::NetworkPolicySource::Builtin),
         };
         let mut recipe = Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: "demo".to_string(),
@@ -1508,6 +1509,7 @@ mod tests {
         let home = tempfile::tempdir().expect("home");
         let workspace = tempfile::tempdir().expect("workspace");
         let recipe = Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: "static-demo".to_string(),
@@ -1606,6 +1608,7 @@ mod tests {
             effective_network_policy_source: Some(transist_protocol::NetworkPolicySource::Builtin),
         };
         let mut recipe = Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: "authority-input".to_string(),
@@ -1918,6 +1921,7 @@ mod tests {
             effective_network_policy_source: Some(transist_protocol::NetworkPolicySource::Builtin),
         };
         Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: "authority-test".to_string(),

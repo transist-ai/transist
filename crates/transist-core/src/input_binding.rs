@@ -227,6 +227,7 @@ mod tests {
         inputs: BTreeMap<String, transist_protocol::RecipeInputSpec>,
     ) -> Recipe {
         Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: workflow_id.to_string(),

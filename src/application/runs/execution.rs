@@ -161,6 +161,7 @@ pub(crate) fn prepare_recipe_with_trust_and_cache(
     workflow_inputs: std::collections::BTreeMap<String, KernelValue>,
     modes: RunModes,
 ) -> Result<PrepareReport> {
+    recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
     let trusted_execution =
         crate::runtime_policy::trusted_execution_enabled(home_dir, modes.trusted_execution)?;
     validate_run_ref(run_ref)?;
@@ -208,6 +209,7 @@ pub(crate) fn run_recipe_with_inputs_and_trust_and_cache(
     workflow_inputs: std::collections::BTreeMap<String, KernelValue>,
     modes: RunModes,
 ) -> Result<RunReport> {
+    recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
     let trusted_execution =
         crate::runtime_policy::trusted_execution_enabled(home_dir, modes.trusted_execution)?;
     validate_run_ref(run_ref)?;
@@ -954,6 +956,7 @@ mod tests {
     fn run_recipe_executes_control_step() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let recipe = Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: "wf".to_string(),

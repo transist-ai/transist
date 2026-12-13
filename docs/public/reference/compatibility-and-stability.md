@@ -79,6 +79,13 @@ output is never reinterpreted as executable workflow syntax.
 
 ## Gate Authorization Wire Formats (Next Minor)
 
+New compiled recipes and run records pin `gate_contract_version: 1`. The next
+minor can inspect old state and verify its evidence, but cannot prepare from an
+old compiled recipe or start, retry, resume, replay, rerun, clean up, or decide
+an old run. Preserve the matching binary and home for old runs. To adopt the
+new contract, install reviewed workflow definitions and start a fresh run in a
+compatible new home.
+
 The [authorization request](../../../schemas/runtime/gate-authorization-request.v1.schema.json)
 describes one waiting gate. Its `review_request` is the exact committed document
 review, or `null` for a non-document gate. SHA-256 covers the original UTF-8 file,

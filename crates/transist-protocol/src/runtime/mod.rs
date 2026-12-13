@@ -365,9 +365,53 @@ pub enum RecipeLoopRouteRole {
     Exit,
 }
 
+/// Gate behavior revision pinned at compilation and run birth.
+pub const GATE_CONTRACT_VERSION: u32 = 1;
+
+/// Rejects missing or unsupported gate revisions at execution boundaries.
+pub fn require_gate_contract_version(version: u32) -> Result<(), String> {
+    if version != GATE_CONTRACT_VERSION {
+        return Err(format!(
+            "unsupported gate contract version {version} (expected {GATE_CONTRACT_VERSION}); preserve the original binary and home, or install reviewed definitions and start a fresh run in a compatible new home"
+        ));
+    }
+    Ok(())
+}
+
+/// The authored role of a gate, independent of policy and stored evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateKind {
+    /// Direct implementation feedback.
+    Feedback,
+    /// Signed approval or rejection in a governed home.
+    Signoff,
+}
+
+impl GateKind {
+    /// Classifies a control primitive by its exact wire name.
+    pub fn from_primitive(primitive: &str) -> Option<Self> {
+        match primitive {
+            "control.gate.manual" => Some(Self::Feedback),
+            "control.gate.signoff" => Some(Self::Signoff),
+            _ => None,
+        }
+    }
+
+    /// Classifies only persisted control steps, never invoke or subflow steps.
+    pub fn from_execution(execution: &StepExecutionDescriptor) -> Option<Self> {
+        match execution {
+            StepExecutionDescriptor::Control { primitive } => Self::from_primitive(primitive),
+            _ => None,
+        }
+    }
+}
+
 /// Fully compiled workflow recipe consumed by the runtime kernel.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Recipe {
+    /// Zero represents a historical recipe without a gate contract revision.
+    #[serde(default, skip_serializing_if = "is_zero_gate_contract_version")]
+    pub gate_contract_version: u32,
     /// Root-lexical managed document declarations, distinct from action data and authority.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub documents: BTreeMap<String, DocumentDeclaration>,
@@ -414,6 +458,32 @@ pub struct Recipe {
     /// born from a materialized recipe fails closed if its map is altered.
     #[serde(default)]
     pub capabilities_persisted: bool,
+}
+
+fn is_zero_gate_contract_version(version: &u32) -> bool {
+    *version == 0
+}
+
+impl Recipe {
+    /// Checks the execution revision of the recipe and all embedded recipes.
+    pub fn require_gate_contract(&self) -> Result<(), String> {
+        require_gate_contract_version(self.gate_contract_version).map_err(|error| {
+            format!(
+                "recipe {}@{}: {error}",
+                self.workflow.id, self.workflow.version
+            )
+        })?;
+        for step in self
+            .steps
+            .iter()
+            .chain(self.cleanup.iter().map(|cleanup| &cleanup.step))
+        {
+            if let StepExecutionDescriptor::Subflow { recipe } = &step.execution {
+                recipe.require_gate_contract()?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Marks whether a visited invoke step came from the cleanup section.
@@ -579,6 +649,7 @@ mod tests {
 
     fn recipe_with(steps: Vec<RecipeStep>, cleanup: Vec<RecipeCleanupStep>) -> Recipe {
         Recipe {
+            gate_contract_version: GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: "demo".to_string(),

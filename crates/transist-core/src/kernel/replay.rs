@@ -77,6 +77,7 @@ impl RuntimeKernel {
         run_id: &str,
         record: &PersistedRunRecord,
     ) -> Result<Recipe> {
+        record.require_gate_contract()?;
         record.validate_contract_versions()?;
         if record.recipe_snapshot.is_none() || record.asset_lock_version == 0 {
             bail!(
@@ -103,6 +104,7 @@ impl RuntimeKernel {
                 run_id
             )
         })?;
+        parsed.require_gate_contract().map_err(anyhow::Error::msg)?;
         transist_protocol::validate_recipe_loop_routing(&parsed).map_err(anyhow::Error::msg)?;
         if parsed.workspace != record.workspace {
             bail!(

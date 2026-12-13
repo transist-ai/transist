@@ -65,10 +65,8 @@ impl RuntimeKernel {
             .iter()
             .find(|step| {
                 step.id == step_id
-                    && matches!(
-                        &step.execution, StepExecutionDescriptor::Control { primitive }
-                        if primitive == ControlStepKind::GateManual.as_wire_str()
-                    )
+                    && transist_protocol::runtime::GateKind::from_execution(&step.execution)
+                        == Some(transist_protocol::runtime::GateKind::Feedback)
             })
             .context("manual gate not found")?;
         Ok(self.gate_requires_verification(&run, step))
@@ -204,6 +202,7 @@ impl RuntimeKernel {
     ) -> Result<Vec<u8>> {
         let store = self.services.run_store.as_ref();
         let run = store.load_run(run_id)?.context("gate run missing")?;
+        run.require_gate_contract()?;
         if run.run_id != run_id || run.status != KernelRunStatus::Blocked {
             bail!("gate run is not waiting");
         }

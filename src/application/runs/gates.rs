@@ -887,7 +887,7 @@ mod tests {
         let home = tmp.path().join("home");
         crate::init_home_dir_with_mode(&home, transist_core::RuntimeOperatingMode::Standalone)
             .unwrap();
-        let recipe: Recipe = yaml_serde::from_str("schema: transist.recipe.v1\nworkflow: {id: test, version: v1}\nsteps:\n- id: review\n  execution: {kind: control, primitive: control.gate.manual}\n  with: {verified_authorization: true}\n").unwrap();
+        let recipe: Recipe = yaml_serde::from_str("schema: transist.recipe.v1\ngate_contract_version: 1\nworkflow: {id: test, version: v1}\nsteps:\n- id: review\n  execution: {kind: control, primitive: control.gate.manual}\n  with: {verified_authorization: true}\n").unwrap();
         let router = RouterCache::local();
         let kernel =
             crate::composition::default_runtime_kernel(&router, tmp.path(), &home).unwrap();
@@ -986,6 +986,7 @@ mod tests {
         let recipe: Recipe = yaml_serde::from_str(
             r#"
 schema: transist.recipe.v1
+gate_contract_version: 1
 workflow:
   id: gate-records
   version: v1

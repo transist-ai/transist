@@ -816,6 +816,9 @@ pub struct PersistedRunRecord {
     /// capability projection on current non-test recipe snapshots.
     #[serde(default)]
     pub capability_authority_version: u32,
+    /// Gate behavior pinned at run birth. Zero denotes a historical run.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub gate_contract_version: u32,
     /// Record creation timestamp in Unix milliseconds.
     #[serde(default)]
     pub created_at_ms: u64,
@@ -870,6 +873,7 @@ impl PersistedRunRecord {
             workflow_asset_snapshot: false,
             test_mode: false,
             capability_authority_version: 0,
+            gate_contract_version: 0,
             created_at_ms,
             updated_at_ms,
         }
@@ -894,6 +898,12 @@ impl PersistedRunRecord {
             );
         }
         Ok(())
+    }
+
+    /// Checks the run's gate revision before execution or mutation, not inspection.
+    pub fn require_gate_contract(&self) -> anyhow::Result<()> {
+        transist_protocol::runtime::require_gate_contract_version(self.gate_contract_version)
+            .map_err(|error| anyhow::anyhow!("run '{}': {error}", self.run_id))
     }
 
     /// Returns whether this record requires captured workflow assets.

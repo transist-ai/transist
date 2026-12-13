@@ -59,6 +59,7 @@ impl RuntimeKernel {
         let status = if let Some(record) =
             load_run_record(self.services.run_store.as_ref(), &child_run_id)?
         {
+            record.require_gate_contract()?;
             let rebound = match bind_recipe_inputs(recipe, provided_child_inputs.clone()) {
                 Ok(inputs) => inputs,
                 Err(error) => {
@@ -843,6 +844,7 @@ mod tests {
 
     fn minimal_recipe(id: &str, version: &str) -> Recipe {
         Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: transist_protocol::WorkflowRef {
                 id: id.to_string(),

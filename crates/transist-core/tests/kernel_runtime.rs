@@ -2061,6 +2061,7 @@ fn looping_child_recipe(workflow_id: &str) -> Recipe {
 
 fn recipe(workflow_id: &str, steps: Vec<RecipeStep>, graph: Option<RecipeGraph>) -> Recipe {
     Recipe {
+        gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
         schema: "transist.recipe.v1".to_string(),
         workflow: WorkflowRef {
             id: workflow_id.to_string(),
@@ -3341,6 +3342,13 @@ fn unsupported_contract_versions_reject_all_reentry_without_mutation() {
     }
 }
 
+#[test]
+fn gate_split_version_kernel_refuses_missing_and_unknown_run_revisions() {
+    for version in [0, 2, u32::MAX] {
+        assert_unsupported_contract_reentry("gate_contract_version", version, true, true);
+    }
+}
+
 fn assert_unsupported_contract_reentry(field: &str, version: u32, marker: bool, test_mode: bool) {
     let execution = Arc::new(RecordingExecution::default());
     let run_store = Arc::new(MemoryRunStore {
@@ -3395,10 +3403,10 @@ fn assert_unsupported_contract_reentry(field: &str, version: u32, marker: bool, 
             .replay_run(tmp.path(), &home_dir, &run_id, Some("unsupported-replay"))
             .expect_err("replay"),
     ] {
-        let contract = if field == "asset_lock_version" {
-            "asset lock"
-        } else {
-            "capability authority"
+        let contract = match field {
+            "asset_lock_version" => "asset lock",
+            "gate_contract_version" => "gate contract",
+            _ => "capability authority",
         };
         assert!(
             error
@@ -4220,6 +4228,7 @@ fn run_prepared_run_rejects_stale_preflight_with_custom_filesystem_mode() {
     );
     record.asset_lock_version = 1;
     record.preflight = Some(PersistedPreflightRecord::from_checks(1, vec![]));
+    record.gate_contract_version = custom_recipe.gate_contract_version;
     seed_run_locator(&home_dir, "stale-custom-run");
     run_store.inject_record(record);
 
@@ -4770,6 +4779,8 @@ fn legacy_record(run_id: &str, step_ids: &[String]) -> PersistedRunRecord {
         PersistedRunRecord::from_snapshot(snapshot, None, None, BTreeMap::new(), 0, 1, 1);
     record.recipe_snapshot = None;
     record.asset_lock_version = 0;
+    // Isolate the older asset-lock guard from gate compatibility.
+    record.gate_contract_version = transist_protocol::runtime::GATE_CONTRACT_VERSION;
     record
 }
 
@@ -7481,6 +7492,7 @@ fn resume_recovers_failed_looping_run_that_has_no_failed_steps() {
         1,
     );
     record.asset_lock_version = 1;
+    record.gate_contract_version = recipe.gate_contract_version;
     seed_run_locator(&home_dir, "stuck-loop-run");
     run_store.inject_record(record);
 
@@ -7579,6 +7591,7 @@ fn recovering_parent_step_reuses_successful_child_subflow() {
         1,
     );
     parent_record.asset_lock_version = 1;
+    parent_record.gate_contract_version = parent_recipe.gate_contract_version;
     seed_run_locator(&home_dir, "parent-run");
     run_store.inject_record(parent_record);
 

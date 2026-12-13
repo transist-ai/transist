@@ -562,6 +562,7 @@ mod tests {
     #[test]
     fn build_execution_graph_creates_linear_edges_without_explicit_graph() {
         let recipe = Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: "wf".to_string(),
@@ -590,6 +591,7 @@ mod tests {
     #[test]
     fn build_execution_graph_preserves_explicit_edges() {
         let recipe = Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: "wf".to_string(),
@@ -633,6 +635,7 @@ mod tests {
     #[test]
     fn reachability_keeps_runtime_dependent_branches_without_a_snapshot() {
         let mut recipe = Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: "wf".to_string(),

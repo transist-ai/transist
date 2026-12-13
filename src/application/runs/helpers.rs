@@ -266,8 +266,12 @@ pub(super) fn resume_or_reenter_run_with_cache(
 }
 
 pub(super) fn run_status(home_dir: &Path, run_id: &str) -> Result<String> {
-    let run = serde_json::Value::from(execution::show_run(home_dir, run_id)?);
-    Ok(run["status"].as_str().unwrap_or_default().to_string())
+    let store = LocalRunStore::new(LocalStorageConfig::new(home_dir));
+    let run = store
+        .load_run(run_id)?
+        .with_context(|| format!("run '{run_id}' not found"))?;
+    run.require_gate_contract()?;
+    Ok(run.status.as_str().to_string())
 }
 
 fn step_sort_key(step: &serde_json::Value) -> u64 {

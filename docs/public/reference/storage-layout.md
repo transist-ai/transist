@@ -6,6 +6,10 @@ This document describes the on-disk storage layout for a Transist home directory
 
 ## The Transist Home Directory
 
+Run state and recipe snapshots from the next minor store `gate_contract_version: 1`.
+Old records without this field remain readable for inspection. Recovery and gate
+decisions require a supported revision; the runtime does not upgrade these files.
+
 Transist uses a single "home" directory for runtime-managed data, including
 installed plugins, run history, configuration, accepted artifacts/evidence and
 managed document revisions. Maintained delivery workflows use bounded root

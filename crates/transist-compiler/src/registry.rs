@@ -144,6 +144,7 @@ mod tests {
 
     fn recipe(id: &str, version: &str, source_dir: PathBuf) -> Recipe {
         Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: crate::RECIPE_SCHEMA_V1.to_string(),
             workflow: WorkflowRef {
                 id: id.to_string(),

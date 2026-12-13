@@ -209,6 +209,7 @@ fn flow_graph_builder_derives_if_and_loop_edges() {
 #[test]
 fn recipe_graph_builder_classifies_edges() {
     let recipe = Recipe {
+        gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
         schema: RECIPE_SCHEMA_V1.to_string(),
         workflow: WorkflowRef {
             id: "recipe-graph-demo".to_string(),
