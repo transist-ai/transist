@@ -259,10 +259,10 @@ impl RuntimeKernel {
                             {
                                 let id = previous
                                     .filter(|r| r.status == "blocked")
-                                    .and_then(super::gates::feedback_wait_id)
+                                    .and_then(super::gates::review_id)
                                     .map(str::to_owned)
                                     .unwrap_or_else(|| format!("{run_id}/{}/{execution}", step.id));
-                                output["feedback_wait_id"] = id.into();
+                                output["review_id"] = id.into();
                             }
                         }
                         Err(error) => {

@@ -560,7 +560,7 @@ where
 pub struct GateDecisionRecord {
     /// Local identity of a plain feedback wait. Omitted from plugin inputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub feedback_wait_id: Option<String>,
+    pub review_id: Option<String>,
     /// Record schema version string.
     pub schema: String,
     /// Run id that owns the gate decision.
@@ -1034,7 +1034,7 @@ mod tests {
     #[test]
     fn gate_decision_record_round_trips_actor_fields() {
         let record = GateDecisionRecord {
-            feedback_wait_id: None,
+            review_id: None,
             review_request: None,
             schema: "transist.gate_decision.v1".to_string(),
             run_id: "run-1".to_string(),

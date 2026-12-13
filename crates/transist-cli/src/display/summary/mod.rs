@@ -9,7 +9,7 @@ pub(crate) use actions::{
     ResolvedSuggestedAction, RunsShowStepFilter, SuggestedAction, SuggestedActionExecution,
     SuggestedActionOutcome, dedupe_suggested_actions, format_runs_show_command,
     gate_picker_suggested_actions, gate_suggested_actions, resolve_selected_action,
-    verified_gate_actions,
+    verified_gate_actions, with_review_id,
 };
 #[allow(unused_imports)]
 pub(crate) use advice::{

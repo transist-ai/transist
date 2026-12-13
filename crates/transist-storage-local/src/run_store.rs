@@ -1420,8 +1420,7 @@ impl RunStorePort for LocalRunStore {
                 )
             })?;
         }
-        let history_write = if record.review_request.is_some() || record.feedback_wait_id.is_some()
-        {
+        let history_write = if record.review_request.is_some() || record.review_id.is_some() {
             write_new_file_if_identical(&history_path, &serde_json::to_vec_pretty(record)?)
         } else {
             write_json_create_new(&history_path, record)

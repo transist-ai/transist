@@ -703,8 +703,8 @@ def run_plan_gate(session, wf):
     blocked = session.wait_status(run_id, lambda st: st == "blocked", timeout=120)
     if blocked != "blocked":
         raise WorkflowError(f"gate run did not block as designed (status={blocked!r})")
-    wait = session.cli(["--format", "json", "runs", "gate", "wait-id", run_id], cwd=session.workspace)
-    approval_args = ["runs", "gate", "approve", run_id, "--wait-id", json.loads(wait.stdout)["feedback_wait_id"], "--reason", "covered-approval"]
+    review = session.cli(["--format", "json", "runs", "gate", "review-id", run_id], cwd=session.workspace)
+    approval_args = ["runs", "gate", "approve", run_id, "--review-id", json.loads(review.stdout)["review_id"], "--reason", "covered-approval"]
     approval = None
     for _ in range(20):
         approval = session.cli(

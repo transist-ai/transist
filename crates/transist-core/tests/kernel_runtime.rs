@@ -2198,7 +2198,7 @@ fn gate_decision_use_case_propagates_lease_release_warning() {
         .execute_recipe(tmp.path(), &home, &waiting, Some("gate-warning-run"))
         .expect("wait at gate");
     let record = transist_protocol::GateDecisionRecord {
-        feedback_wait_id: Some("gate-warning-run/gate/1".into()),
+        review_id: Some("gate-warning-run/gate/1".into()),
         review_request: None,
         schema: "transist.gate_decision.v1".to_string(),
         run_id: "gate-warning-run".to_string(),

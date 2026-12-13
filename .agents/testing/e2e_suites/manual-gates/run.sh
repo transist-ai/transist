@@ -90,9 +90,9 @@ submit_decision() {
     request_changes) action=request-changes ;;
     *) return 1 ;;
   esac
-  local wait_id
-  wait_id="$("$TRANSIST_BIN" --home "$TRANSIST_HOME" --format json runs gate wait-id "$run_id" | jq -er .feedback_wait_id)"
-  "$TRANSIST_BIN" --home "$TRANSIST_HOME" runs gate "$action" "$run_id" review-gate --wait-id "$wait_id" --reason "$reason"
+  local review_id
+  review_id="$("$TRANSIST_BIN" --home "$TRANSIST_HOME" --format json runs gate review-id "$run_id" | jq -er .review_id)"
+  "$TRANSIST_BIN" --home "$TRANSIST_HOME" runs gate "$action" "$run_id" review-gate --review-id "$review_id" --reason "$reason"
 }
 
 [ -f "$TRANSIST_HOME/registry/recipes/demo_08_manual_gate-0.1.0.yaml" ] && echo "OK: manual gate compiled" || { echo "FAIL: missing manual gate recipe"; exit 1; }

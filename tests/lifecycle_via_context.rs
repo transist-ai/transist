@@ -110,7 +110,7 @@ fn install_shell_plugin(ctx: &TransistContext) {
 
 fn manual_gate_input(reason: &str) -> GateDecisionInput {
     GateDecisionInput {
-        feedback_wait_id: None,
+        review_id: None,
         actor: Some("reviewer@example.com".to_string()),
         actor_source: Some("flag".to_string()),
         reason: Some(reason.to_string()),
@@ -123,7 +123,7 @@ fn approve_gate(ctx: &TransistContext, run_id: &str, gate_id: &str) -> transist:
         run_id,
         gate_id,
         GateDecisionInput {
-            feedback_wait_id: ctx.waiting_feedback_id(run_id).unwrap(),
+            review_id: ctx.current_feedback_review_id(run_id).unwrap(),
             ..manual_gate_input("approved")
         },
     )
@@ -134,7 +134,7 @@ fn approve_current_gate(ctx: &TransistContext, run_id: &str) -> transist::RunRep
     ctx.approve_current_gate_with_input(
         run_id,
         GateDecisionInput {
-            feedback_wait_id: ctx.waiting_feedback_id(run_id).unwrap(),
+            review_id: ctx.current_feedback_review_id(run_id).unwrap(),
             ..manual_gate_input("approved")
         },
     )
@@ -151,7 +151,7 @@ fn request_changes_gate(
         run_id,
         gate_id,
         GateDecisionInput {
-            feedback_wait_id: ctx.waiting_feedback_id(run_id).unwrap(),
+            review_id: ctx.current_feedback_review_id(run_id).unwrap(),
             ..manual_gate_input(reason)
         },
     )
@@ -166,7 +166,7 @@ fn request_changes_current_gate(
     ctx.request_changes_current_gate_with_input(
         run_id,
         GateDecisionInput {
-            feedback_wait_id: ctx.waiting_feedback_id(run_id).unwrap(),
+            review_id: ctx.current_feedback_review_id(run_id).unwrap(),
             ..manual_gate_input(reason)
         },
     )

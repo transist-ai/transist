@@ -89,7 +89,10 @@ pub(crate) fn build_blocked_summary_content(
                 Some(&actionable.run_id),
                 actor.as_deref(),
             );
-            let wait_id = context.waiting_feedback_id(&actionable.run_id)?;
+            let review_id = context.current_feedback_review_id(&actionable.run_id)?;
+            if let Some(id) = &review_id {
+                body_lines.push(format!("Review ID: {id}"));
+            }
             for action in &mut menu {
                 if matches!(
                     action.execution,
@@ -97,12 +100,16 @@ pub(crate) fn build_blocked_summary_content(
                         | SuggestedActionExecution::Reject { .. }
                         | SuggestedActionExecution::RequestChanges { .. }
                 ) {
-                    action.feedback_wait_id.clone_from(&wait_id);
+                    action.review_id.clone_from(&review_id);
+                    action.display_command = super::actions::with_review_id(
+                        action.execution.render_command(),
+                        review_id.as_deref(),
+                    );
                 }
             }
             (
                 menu,
-                blocked_gate_plain_action_lines(root_run_id),
+                blocked_gate_plain_action_lines(root_run_id, review_id.as_deref()),
                 blocked_gate_interactive_action_lines(context, actionable, &gate.step_id),
             )
         }
@@ -222,16 +229,17 @@ fn blocked_without_gate_summary(
     }
 }
 
-fn blocked_gate_plain_action_lines(root_run_id: &str) -> Vec<String> {
+fn blocked_gate_plain_action_lines(root_run_id: &str, review_id: Option<&str>) -> Vec<String> {
+    let command = |line| super::actions::with_review_id(line, review_id);
     vec![
         String::new(),
         "Continue:".to_string(),
-        format!("  transist runs gate approve {}", root_run_id),
-        format!(
+        command(format!("  transist runs gate approve {}", root_run_id)),
+        command(format!(
             "  transist runs gate request-changes {} --reason \"...\"",
             root_run_id
-        ),
-        format!("  transist runs gate reject {}", root_run_id),
+        )),
+        command(format!("  transist runs gate reject {}", root_run_id)),
     ]
 }
 

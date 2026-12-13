@@ -1215,7 +1215,8 @@ fn snapshot_gate_from_gate(
         decision.review_request = None;
         decision.verified = None;
     }
-    let request_summary = gate.request_summary;
+    let mut request_summary = gate.request_summary;
+    request_summary.remove("review_id");
     let mut request_keys = request_summary.keys().cloned().collect::<Vec<_>>();
     request_keys.sort();
 

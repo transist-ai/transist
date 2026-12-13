@@ -520,7 +520,7 @@ pub enum RunsSubcommand {
 #[derive(Debug, Subcommand)]
 pub enum GateSubcommand {
     /// Read the ID of the current plain feedback wait (including a waiting child).
-    WaitId { run_id: String },
+    ReviewId { run_id: String },
     /// Export the exact waiting authorization request and report its SHA-256 digest.
     Request {
         run_id: String,
@@ -542,7 +542,7 @@ pub enum GateSubcommand {
     Approve {
         /// Identity of the displayed plain feedback wait. Reuse this value when retrying.
         #[arg(long)]
-        wait_id: Option<String>,
+        review_id: Option<String>,
         /// Run id to target. The top-level/root run id is usually enough.
         run_id: String,
         /// Optional specific gate id. Omit to decide the current blocked gate.
@@ -556,7 +556,7 @@ pub enum GateSubcommand {
     Reject {
         /// Identity of the displayed plain feedback wait. Reuse this value when retrying.
         #[arg(long)]
-        wait_id: Option<String>,
+        review_id: Option<String>,
         /// Run id to target. The top-level/root run id is usually enough.
         run_id: String,
         /// Optional specific gate id. Omit to decide the current blocked gate.
@@ -570,7 +570,7 @@ pub enum GateSubcommand {
     RequestChanges {
         /// Identity of the displayed plain feedback wait. Reuse this value when retrying.
         #[arg(long)]
-        wait_id: Option<String>,
+        review_id: Option<String>,
         /// Run id to target. The top-level/root run id is usually enough.
         run_id: String,
         /// Optional specific gate id. Omit to decide the current blocked gate.

@@ -313,7 +313,7 @@ pub(crate) fn execute_suggested_action(
                 gate_id.as_deref(),
                 transist::GateDecision::Approved,
                 transist::GateDecisionInput {
-                    feedback_wait_id: action.feedback_wait_id.clone(),
+                    review_id: action.review_id.clone(),
                     reason: reason.clone(),
                     ..Default::default()
                 },
@@ -339,7 +339,7 @@ pub(crate) fn execute_suggested_action(
                 gate_id.as_deref(),
                 transist::GateDecision::Rejected,
                 transist::GateDecisionInput {
-                    feedback_wait_id: action.feedback_wait_id.clone(),
+                    review_id: action.review_id.clone(),
                     reason: reason.clone(),
                     ..Default::default()
                 },
@@ -365,7 +365,7 @@ pub(crate) fn execute_suggested_action(
                 gate_id.as_deref(),
                 transist::GateDecision::RequestChanges,
                 transist::GateDecisionInput {
-                    feedback_wait_id: action.feedback_wait_id.clone(),
+                    review_id: action.review_id.clone(),
                     reason: reason.clone(),
                     ..Default::default()
                 },

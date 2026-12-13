@@ -169,11 +169,33 @@ fn build_compact_run_status_advice_with_progress(
                             detail_lines.push("Signed decision required.".into());
                             super::actions::verified_gate_actions(&actionable.root_run_id)
                         }
-                        Ok(FeedbackWait) => gate_suggested_actions(
-                            &actionable.root_run_id,
-                            None,
-                            gate_actor.as_deref(),
-                        ),
+                        Ok(FeedbackWait) => match context
+                            .current_feedback_review_id(&actionable.run_id)
+                        {
+                            Ok(review_id) => {
+                                if let Some(id) = &review_id {
+                                    detail_lines.push(format!("Review ID: {id}"));
+                                }
+                                gate_suggested_actions(
+                                    &actionable.root_run_id,
+                                    None,
+                                    gate_actor.as_deref(),
+                                )
+                                .into_iter()
+                                .map(|mut action| {
+                                    action.display_command = super::actions::with_review_id(
+                                        action.display_command,
+                                        review_id.as_deref(),
+                                    );
+                                    action
+                                })
+                                .collect()
+                            }
+                            Err(error) => {
+                                detail_lines.push(format!("Gate actions unavailable: {error:#}"));
+                                Vec::new()
+                            }
+                        },
                         Ok(ModeSkip(_)) => Vec::new(),
                         Err(error) => {
                             detail_lines.push(format!("Gate actions unavailable: {error:#}"));

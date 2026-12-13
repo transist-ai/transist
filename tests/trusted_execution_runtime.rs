@@ -160,7 +160,7 @@ fn gate_split_feedback_accepts_direct_decision_with_forced_trust() -> Result<()>
     let report = restarted.approve_current_gate_with_input(
         "trusted-run",
         GateDecisionInput {
-            feedback_wait_id: restarted.waiting_feedback_id("trusted-run")?,
+            review_id: restarted.current_feedback_review_id("trusted-run")?,
             ..Default::default()
         },
     )?;
@@ -191,7 +191,7 @@ fn gate_split_feedback_routes_governed_child_with_root_grant() -> Result<()> {
         None,
         transist::GateDecision::Approved,
         GateDecisionInput {
-            feedback_wait_id: ctx.waiting_feedback_id(run)?,
+            review_id: ctx.current_feedback_review_id(run)?,
             ..Default::default()
         },
     )?;
@@ -338,7 +338,7 @@ steps:
 
 fn gate_decision_input(reason: &str) -> GateDecisionInput {
     GateDecisionInput {
-        feedback_wait_id: None,
+        review_id: None,
         actor: Some("reviewer@example.com".to_string()),
         actor_source: Some("test".to_string()),
         reason: Some(reason.to_string()),

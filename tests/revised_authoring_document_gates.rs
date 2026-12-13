@@ -219,7 +219,7 @@ workflow_grants:
                 None,
                 decision,
                 GateDecisionInput {
-                    feedback_wait_id: self.ctx.waiting_feedback_id("run").unwrap(),
+                    review_id: self.ctx.current_feedback_review_id("run").unwrap(),
                     ..input()
                 },
             )
@@ -342,7 +342,7 @@ fn plain_feedback_retry_never_resets_a_new_wait() {
         &format!("{steps}{}", CONSUME.replace(", reviewed_by: review", "")),
     );
     let wait = || {
-        f.state()["steps"]["review"]["last_result"]["output"]["feedback_wait_id"]
+        f.state()["steps"]["review"]["last_result"]["output"]["review_id"]
             .as_str()
             .unwrap()
             .to_owned()
@@ -353,7 +353,7 @@ fn plain_feedback_retry_never_resets_a_new_wait() {
             None,
             GateDecision::RequestChanges,
             GateDecisionInput {
-                feedback_wait_id: id,
+                review_id: id,
                 ..input()
             },
         )
@@ -368,13 +368,13 @@ fn plain_feedback_retry_never_resets_a_new_wait() {
         submit(Some(original))
             .unwrap_err()
             .to_string()
-            .contains("stale feedback wait")
+            .contains("stale feedback review")
     );
     assert!(
         submit(None)
             .unwrap_err()
             .to_string()
-            .contains("requires --wait-id")
+            .contains("requires --review-id")
     );
     assert_eq!(wait(), next);
     assert_eq!(
@@ -417,7 +417,7 @@ fn gate_split_operator_walkthrough_waits_or_skips_before_the_marker() {
             .request_changes_current_gate_with_input(
                 "run",
                 GateDecisionInput {
-                    feedback_wait_id: f.ctx.waiting_feedback_id("run").unwrap(),
+                    review_id: f.ctx.current_feedback_review_id("run").unwrap(),
                     reason: Some("review the draft again".into()),
                     ..Default::default()
                 },
@@ -429,10 +429,9 @@ fn gate_split_operator_walkthrough_waits_or_skips_before_the_marker() {
             .approve_current_gate_with_input(
                 "run",
                 GateDecisionInput {
-                    feedback_wait_id:
-                        f.state()["steps"]["feedback"]["last_result"]["output"]["feedback_wait_id"]
-                            .as_str()
-                            .map(str::to_owned),
+                    review_id: f.state()["steps"]["feedback"]["last_result"]["output"]["review_id"]
+                        .as_str()
+                        .map(str::to_owned),
                     ..Default::default()
                 },
             )

@@ -375,13 +375,18 @@ List current and disabled approvers.
 
 Show one approver and their exact grants.
 
-### `approvers grant <id> --workflow <id@version> --gate <gate> --decision <value>`
+### `approvers grant <id> --workflow <id@version> (--gate <gate> | --all-signoffs) (--decision <value> | --all-decisions)`
 
-Add one exact grant.
+Add the selected exact grants in one registry write. For example, grant approval
+and rejection on every sign-off in `release@0.1.0`:
 
-### `approvers revoke <id> --workflow <id@version> --gate <gate> --decision <value>`
+```bash
+transist approvers grant alice --workflow release@0.1.0 --all-signoffs --all-decisions
+```
 
-Remove one exact grant.
+### `approvers revoke <id> --workflow <id@version> (--gate <gate> | --all-signoffs) (--decision <value> | --all-decisions)`
+
+Remove the selected exact grants in one registry write.
 
 ### `approvers disable <id>`
 
@@ -401,10 +406,10 @@ For `approvers grant` and `approvers revoke`, select exactly one of `--gate` or
 modules. `--all-decisions` selects `approved` and `rejected`. Each operation
 reports `changed_grants`; repeating it leaves that list empty.
 
-### `runs gate wait-id <run-id>`
+### `runs gate review-id <run-id>`
 
-For plain feedback, read the current `feedback_wait_id` before deciding. Pass that
-ID with `--wait-id` to approve, reject, or request changes. Keep the same ID
+For plain feedback, read the current `review_id` before deciding. Pass that
+ID with `--review-id` to approve, reject, or request changes. Keep the same ID
 when retrying a submission: a later iteration has a different ID. The TUI
 captures the displayed wait for you. Document-review gates use their exact
 review requests instead; sign-offs use signed requests.

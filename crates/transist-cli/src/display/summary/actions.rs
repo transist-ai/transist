@@ -21,7 +21,7 @@ pub(crate) fn format_runs_show_command(run_id: &str, filter: RunsShowStepFilter)
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SuggestedAction {
-    pub(crate) feedback_wait_id: Option<String>,
+    pub(crate) review_id: Option<String>,
     pub(crate) display_command: String,
     pub(crate) execution: SuggestedActionExecution,
 }
@@ -29,7 +29,7 @@ pub(crate) struct SuggestedAction {
 impl SuggestedAction {
     pub(crate) fn new(execution: SuggestedActionExecution) -> Self {
         Self {
-            feedback_wait_id: None,
+            review_id: None,
             display_command: execution.render_command(),
             execution,
         }
@@ -354,7 +354,7 @@ pub(crate) enum SuggestedActionOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedSuggestedAction {
-    pub(crate) feedback_wait_id: Option<String>,
+    pub(crate) review_id: Option<String>,
     pub(crate) display_command: String,
     pub(crate) execution: SuggestedActionExecution,
 }
@@ -489,10 +489,18 @@ pub(crate) fn resolve_selected_action(
     }
 
     Ok(Some(ResolvedSuggestedAction {
-        feedback_wait_id: action.feedback_wait_id.clone(),
-        display_command: execution.render_command(),
+        review_id: action.review_id.clone(),
+        display_command: with_review_id(execution.render_command(), action.review_id.as_deref()),
         execution,
     }))
+}
+
+pub(crate) fn with_review_id(mut command: String, review_id: Option<&str>) -> String {
+    if let Some(id) = review_id {
+        command.push_str(" --review-id ");
+        command.push_str(&shell_words::quote(id));
+    }
+    command
 }
 
 #[cfg(test)]

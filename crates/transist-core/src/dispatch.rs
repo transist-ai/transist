@@ -661,7 +661,7 @@ fn inject_gate_decision_record(
             binding.decision_field
         );
     }
-    record.feedback_wait_id = None;
+    record.review_id = None;
     input.insert(
         binding.decision_field,
         KernelValue::from(serde_json::to_value(record).context("serialize gate decision")?),
@@ -1584,7 +1584,7 @@ mod tests {
             &mut input,
             binding,
             transist_protocol::GateDecisionRecord {
-                feedback_wait_id: None,
+                review_id: None,
                 review_request: None,
                 schema: "transist.gate_decision.v1".to_string(),
                 run_id: "run-1".to_string(),

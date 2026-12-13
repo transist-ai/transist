@@ -546,15 +546,15 @@ steps:
     assert_eq!(summary.suggested_actions.len(), 4);
     assert_eq!(
         summary.suggested_actions[0].display_command,
-        "transist runs gate approve demo-run --actor \"Reviewer <reviewer@example.com>\""
+        "transist runs gate approve demo-run --actor \"Reviewer <reviewer@example.com>\" --review-id demo-run/review/1"
     );
     assert_eq!(
         summary.suggested_actions[1].display_command,
-        "transist runs gate request-changes demo-run --actor \"Reviewer <reviewer@example.com>\" --reason \"...\""
+        "transist runs gate request-changes demo-run --actor \"Reviewer <reviewer@example.com>\" --reason \"...\" --review-id demo-run/review/1"
     );
     assert_eq!(
         summary.suggested_actions[2].display_command,
-        "transist runs gate reject demo-run --actor \"Reviewer <reviewer@example.com>\""
+        "transist runs gate reject demo-run --actor \"Reviewer <reviewer@example.com>\" --review-id demo-run/review/1"
     );
     assert_eq!(summary.suggested_actions[3].display_command, "exit the run");
 }
@@ -2356,7 +2356,7 @@ steps:
 
     let mut prompt = ScriptedPrompt::default();
     let action = ResolvedSuggestedAction {
-        feedback_wait_id: None,
+        review_id: None,
         display_command: "transist runs show run-show-demo".to_string(),
         execution: SuggestedActionExecution::RunsShow {
             run_id: "run-show-demo".to_string(),
@@ -2419,7 +2419,7 @@ steps:
 
     let mut prompt = ScriptedPrompt::default();
     let action = ResolvedSuggestedAction {
-        feedback_wait_id: None,
+        review_id: None,
         display_command: "transist runs preflight run-preflight-demo".to_string(),
         execution: SuggestedActionExecution::RunsPreflight {
             run_id: "run-preflight-demo".to_string(),
@@ -4823,7 +4823,7 @@ steps:
             &root_run_id,
             "review-cycle-decision",
             transist::GateDecisionInput {
-                feedback_wait_id: context.waiting_feedback_id(&root_run_id).unwrap(),
+                review_id: context.current_feedback_review_id(&root_run_id).unwrap(),
                 actor: Some("reviewer@example.com".to_string()),
                 actor_source: Some("flag".to_string()),
                 reason: Some("run one review cycle".to_string()),
@@ -4838,7 +4838,7 @@ steps:
             &root_run_id,
             "review-plan-revision",
             transist::GateDecisionInput {
-                feedback_wait_id: context.waiting_feedback_id(&root_run_id).unwrap(),
+                review_id: context.current_feedback_review_id(&root_run_id).unwrap(),
                 actor: Some("reviewer@example.com".to_string()),
                 actor_source: Some("flag".to_string()),
                 reason: Some("approved nested review gate".to_string()),

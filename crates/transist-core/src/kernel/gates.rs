@@ -175,16 +175,14 @@ impl RuntimeKernel {
                             && r.step_id == step.id
                     })
                     .context("invalid committed feedback wait")?;
-                let id = feedback_wait_id(wait)
-                    .context("wait predates feedback binding; start a fresh run")?;
+                let id =
+                    review_id(wait).context("wait predates feedback binding; start a fresh run")?;
                 let expected = record
-                    .feedback_wait_id
+                    .review_id
                     .as_deref()
-                    .with_context(|| format!("plain feedback requires --wait-id {id}"))?;
+                    .with_context(|| format!("plain feedback requires --review-id {id}"))?;
                 if expected != id {
-                    bail!(
-                        "stale feedback wait; inspect the current wait and use --wait-id {id} for a new decision"
-                    );
+                    bail!("stale feedback review; use --review-id {id} for a new decision");
                 }
                 let mut current = None;
                 for bytes in
@@ -203,7 +201,7 @@ impl RuntimeKernel {
                         && prior.actor == record.actor
                         && prior.actor_source == record.actor_source
                         && prior.reason == record.reason;
-                    if prior.feedback_wait_id.as_deref() == Some(id)
+                    if prior.review_id.as_deref() == Some(id)
                         && (!same || current.replace(prior).is_some())
                     {
                         bail!("feedback wait already has a different or ambiguous decision");
@@ -212,8 +210,8 @@ impl RuntimeKernel {
                 if let Some(prior) = current {
                     record = prior;
                 }
-            } else if record.feedback_wait_id.is_some() {
-                bail!("--wait-id applies to plain feedback only");
+            } else if record.review_id.is_some() {
+                bail!("--review-id applies to plain feedback only");
             }
             self.services
                 .run_store
@@ -276,10 +274,11 @@ impl RuntimeKernel {
         }
         if let Some(record) = feedback.as_mut() {
             normalize_feedback_decision(record)?;
-            if let Some(id) = &record.feedback_wait_id
-                && !state.last_result.as_ref().is_some_and(|r| {
-                    r.status == "blocked" && feedback_wait_id(r) == Some(id.as_str())
-                })
+            if let Some(id) = &record.review_id
+                && !state
+                    .last_result
+                    .as_ref()
+                    .is_some_and(|r| r.status == "blocked" && review_id(r) == Some(id.as_str()))
             {
                 return Ok(None);
             }
@@ -845,10 +844,10 @@ pub(crate) fn loop_body_steps(step: &transist_protocol::RecipeStep) -> Vec<Strin
         .collect()
 }
 
-pub(super) fn feedback_wait_id(result: &ExecutionResult) -> Option<&str> {
+pub(super) fn review_id(result: &ExecutionResult) -> Option<&str> {
     result
         .output
-        .get("feedback_wait_id")
+        .get("review_id")
         .and_then(serde_json::Value::as_str)
 }
 
@@ -1274,7 +1273,7 @@ mod tests {
         let home = tmp.path();
         std::fs::create_dir_all(home.join("runs/run_run-1")).expect("create run root");
         let record = |run_id: &str, gate_id: &str| transist_protocol::GateDecisionRecord {
-            feedback_wait_id: None,
+            review_id: None,
             review_request: None,
             schema: "transist.gate_decision.v1".to_string(),
             run_id: run_id.to_string(),
@@ -1348,7 +1347,7 @@ mod tests {
         let home = tmp.path();
         std::fs::create_dir_all(home.join("runs/run_run-1")).expect("create run root");
         let base = || transist_protocol::GateDecisionRecord {
-            feedback_wait_id: None,
+            review_id: None,
             review_request: None,
             schema: "transist.gate_decision.v1".to_string(),
             run_id: "run-1".to_string(),
@@ -1406,7 +1405,7 @@ mod tests {
     #[test]
     fn gate_decision_history_selection_returns_the_newest_exact_record() {
         let record = |decision: &str, decided_at_ms: u64| transist_protocol::GateDecisionRecord {
-            feedback_wait_id: None,
+            review_id: None,
             review_request: None,
             schema: "transist.gate_decision.v1".to_string(),
             run_id: "run-1".to_string(),
@@ -1437,7 +1436,7 @@ mod tests {
     #[test]
     fn gate_decision_history_ignores_ties_older_than_the_unique_latest_record() {
         let record = |decision: &str, decided_at_ms: u64| transist_protocol::GateDecisionRecord {
-            feedback_wait_id: None,
+            review_id: None,
             review_request: None,
             schema: "transist.gate_decision.v1".to_string(),
             run_id: "run-1".to_string(),
@@ -1469,7 +1468,7 @@ mod tests {
     #[test]
     fn gate_decision_history_selection_rejects_timestamp_ties_and_identity_mismatches() {
         let record = |step_id: &str, decided_at_ms: u64| transist_protocol::GateDecisionRecord {
-            feedback_wait_id: None,
+            review_id: None,
             review_request: None,
             schema: "transist.gate_decision.v1".to_string(),
             run_id: "run-1".to_string(),

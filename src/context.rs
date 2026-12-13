@@ -63,11 +63,8 @@ impl TransistContext {
     }
 
     /// Returns the ID to retain with a plain feedback submission; document and signed waits return None.
-    pub fn waiting_feedback_id(&self, run_id: &str) -> Result<Option<String>> {
-        Ok(
-            crate::application::runs::resolve_blocked_gate(self.home_dir(), run_id)?
-                .feedback_wait_id,
-        )
+    pub fn current_feedback_review_id(&self, run_id: &str) -> Result<Option<String>> {
+        Ok(crate::application::runs::resolve_blocked_gate(self.home_dir(), run_id)?.review_id)
     }
 
     /// Reads the runtime disposition of the current gate, including a contained wait.

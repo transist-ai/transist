@@ -942,15 +942,15 @@ pub(crate) fn dispatch(
                     return Ok(0);
                 }
                 RunsSubcommand::Gate { command } => {
-                    let (run_id, gate_id, actor, reason, wait_id, decision) = match command {
-                        GateSubcommand::WaitId { run_id } => {
+                    let (run_id, gate_id, actor, reason, review_id, decision) = match command {
+                        GateSubcommand::ReviewId { run_id } => {
                             let id = context
-                                .waiting_feedback_id(&run_id)?
+                                .current_feedback_review_id(&run_id)?
                                 .context("not waiting for plain feedback")?;
                             emit_json_output(
                                 prompt,
-                                "transist runs gate wait-id",
-                                &serde_json::json!({"feedback_wait_id":id}),
+                                "transist runs gate review-id",
+                                &serde_json::json!({"review_id":id}),
                             )?;
                             return Ok(0);
                         }
@@ -1022,7 +1022,7 @@ pub(crate) fn dispatch(
                             return Ok(0);
                         }
                         GateSubcommand::Approve {
-                            wait_id,
+                            review_id,
                             run_id,
                             gate_id,
                             actor,
@@ -1032,11 +1032,11 @@ pub(crate) fn dispatch(
                             gate_id,
                             actor,
                             reason,
-                            wait_id,
+                            review_id,
                             transist::GateDecision::Approved,
                         ),
                         GateSubcommand::Reject {
-                            wait_id,
+                            review_id,
                             run_id,
                             gate_id,
                             actor,
@@ -1046,11 +1046,11 @@ pub(crate) fn dispatch(
                             gate_id,
                             actor,
                             reason,
-                            wait_id,
+                            review_id,
                             transist::GateDecision::Rejected,
                         ),
                         GateSubcommand::RequestChanges {
-                            wait_id,
+                            review_id,
                             run_id,
                             gate_id,
                             actor,
@@ -1060,7 +1060,7 @@ pub(crate) fn dispatch(
                             gate_id,
                             actor,
                             reason,
-                            wait_id,
+                            review_id,
                             transist::GateDecision::RequestChanges,
                         ),
                     };
@@ -1076,7 +1076,7 @@ pub(crate) fn dispatch(
                         gate_id.as_deref(),
                         decision,
                         transist::GateDecisionInput {
-                            feedback_wait_id: wait_id,
+                            review_id,
                             ..resolve_gate_decision_input(
                                 &context,
                                 actor.as_deref(),
@@ -2240,7 +2240,7 @@ fn resolve_gate_decision_input(
     );
 
     Ok(transist::GateDecisionInput {
-        feedback_wait_id: None,
+        review_id: None,
         actor,
         actor_source,
         reason,

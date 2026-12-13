@@ -1863,7 +1863,7 @@ fn document_review_request_and_decision_schema_require_exact_revision_metadata()
         file_count: 1,
     };
     let decision = transist_protocol::GateDecisionRecord {
-        feedback_wait_id: None,
+        review_id: None,
         schema: "transist.gate_decision.v1".into(),
         run_id: "child".into(),
         gate_id: "review".into(),

@@ -596,7 +596,7 @@
         "aliases": [],
         "defaults": [],
         "global": false,
-        "name": "--wait-id",
+        "name": "--review-id",
         "required": false,
         "short": null
       }
@@ -678,7 +678,7 @@
         "aliases": [],
         "defaults": [],
         "global": false,
-        "name": "--wait-id",
+        "name": "--review-id",
         "required": false,
         "short": null
       }
@@ -758,7 +758,7 @@
         "aliases": [],
         "defaults": [],
         "global": false,
-        "name": "--wait-id",
+        "name": "--review-id",
         "required": false,
         "short": null
       }
@@ -789,13 +789,13 @@
     "path": [
       "runs",
       "gate",
-      "submit"
+      "review-id"
     ],
     "positionals": [
       {
         "defaults": [],
         "index": null,
-        "name": "signed_file",
+        "name": "run_id",
         "required": true
       }
     ]
@@ -806,13 +806,13 @@
     "path": [
       "runs",
       "gate",
-      "wait-id"
+      "submit"
     ],
     "positionals": [
       {
         "defaults": [],
         "index": null,
-        "name": "run_id",
+        "name": "signed_file",
         "required": true
       }
     ]

@@ -244,7 +244,7 @@ pub(crate) fn build_gates(
             .filter(|(key, _)| {
                 !matches!(
                     key.as_str(),
-                    "review_request" | "review_document_count" | "review_decision"
+                    "review_request" | "review_document_count" | "review_decision" | "review_id"
                 )
             })
             .map(|(key, value)| {
@@ -254,6 +254,16 @@ pub(crate) fn build_gates(
                 )
             })
             .collect();
+        if kind == transist_protocol::runtime::GateKind::Feedback
+            && !document_gate
+            && let Some(id) = step_state
+                .filter(|state| state.status == KernelStepStatus::Blocked)
+                .and_then(|state| state.last_result.as_ref())
+                .and_then(|result| result.output.get("review_id"))
+                .and_then(serde_json::Value::as_str)
+        {
+            request_summary.insert("review_id".into(), KernelValue::String(id.to_owned()));
+        }
         let mut current_review = None;
         if let Some(state) = step_state.filter(|_| document_gate) {
             let executions = store.list_step_executions(run_id, &step.id)?;
