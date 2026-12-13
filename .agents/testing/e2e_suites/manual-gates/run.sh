@@ -10,9 +10,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 TRANSIST_BIN="${TRANSIST_BIN:-$REPO_ROOT/target/debug/transist}"
 TRANSIST_ADMIN_BIN="${TRANSIST_ADMIN_BIN:-$REPO_ROOT/target/debug/transist-admin}"
 export SUITE_ID=manual-gates
-export TRANSIST_HOME="$(mktemp -d -t ".transist-${SUITE_ID}-XXXXXX")"
+export TRANSIST_HOME="$(mktemp -d "${TMPDIR:-/tmp}/gate-home.XXXXXX")"
 export TRANSIST_HOME="$(cd "$TRANSIST_HOME" && pwd -P)"
-work_root="$(mktemp -d -t "transist-${SUITE_ID}-XXXXXX")"
+work_root="$(mktemp -d "${TMPDIR:-/tmp}/gate-work.XXXXXX")"
 
 cleanup() {
   rm -rf "$TRANSIST_HOME" "$work_root" 2>/dev/null || true
@@ -82,21 +82,15 @@ policy_files=("$TRANSIST_HOME"/policy/workflow-authorizations/*.yaml)
 [ "${#policy_files[@]}" -eq 1 ] && echo "OK: generated policy fragment applied" || { echo "FAIL: generated policy fragment missing"; exit 1; }
 shopt -u nullglob
 
-review_key="$work_root/review.key"
-review_public="$work_root/review.pub"
-"$TRANSIST_ADMIN_BIN" key generate --name offline-review --private-key-file "$review_key" >/dev/null
-"$TRANSIST_ADMIN_BIN" key export-public --private-key-file "$review_key" --trust-root-file "$review_public" >/dev/null
-"$TRANSIST_BIN" --home "$TRANSIST_HOME" approvers register offline-review --display 'Offline reviewer' --public-key "$review_public" >/dev/null
-for outcome in approved rejected request_changes; do
-  "$TRANSIST_BIN" --home "$TRANSIST_HOME" approvers grant offline-review --workflow demo_08_manual_gate@0.1.0 --gate review-gate --decision "$outcome" >/dev/null
-done
-
 submit_decision() {
-  local run_id="$1" decision="$2" reason="$3" digest
-  local request="$work_root/$run_id.request.json" signed="$work_root/$run_id.signed.json"
-  digest="$("$TRANSIST_BIN" --home "$TRANSIST_HOME" --format json runs gate request "$run_id" review-gate --output "$request" | jq -er .sha256)"
-  printf 'sign\n' | "$TRANSIST_ADMIN_BIN" gate sign --request "$request" --expected-sha256 "$digest" --private-key-file "$review_key" --decision "$decision" --reason "$reason" --output "$signed"
-  "$TRANSIST_BIN" --home "$TRANSIST_HOME" runs gate submit "$signed"
+  local run_id="$1" decision="$2" reason="$3" action
+  case "$decision" in
+    approved) action=approve ;;
+    rejected) action=reject ;;
+    request_changes) action=request-changes ;;
+    *) return 1 ;;
+  esac
+  "$TRANSIST_BIN" --home "$TRANSIST_HOME" runs gate "$action" "$run_id" review-gate --reason "$reason"
 }
 
 [ -f "$TRANSIST_HOME/registry/recipes/demo_08_manual_gate-0.1.0.yaml" ] && echo "OK: manual gate compiled" || { echo "FAIL: missing manual gate recipe"; exit 1; }
@@ -141,11 +135,11 @@ mismatch_run_id="gate-mismatch-$(now_ms)"
 $TRANSIST_BIN --home "$TRANSIST_HOME" workflows run demo_08_manual_gate@0.1.0 --run-ref "$mismatch_run_id" --trusted-execution --local-only
 wait_for_blocked "$mismatch_run_id"
 set +e
-mismatch_out="$($TRANSIST_BIN --home "$TRANSIST_HOME" runs gate request "$mismatch_run_id" wrong-gate-id --output "$work_root/mismatch.json" 2>&1)"
+mismatch_out="$($TRANSIST_BIN --home "$TRANSIST_HOME" runs gate approve "$mismatch_run_id" wrong-gate-id 2>&1)"
 mismatch_rc=$?
 set -e
 
 [ "$mismatch_rc" -ne 0 ] && echo "OK: wrong gate id rejected" || { echo "FAIL: wrong gate id accepted"; exit 1; }
-printf '%s' "$mismatch_out" | grep -Fq 'requested gate is not currently waiting' && echo "OK: mismatch token present"
+printf '%s' "$mismatch_out" | grep -Fq "not 'wrong-gate-id'" && echo "OK: mismatch token present"
 
 echo "PASS: $SUITE_ID"

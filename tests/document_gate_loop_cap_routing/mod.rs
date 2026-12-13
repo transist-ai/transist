@@ -46,8 +46,12 @@ steps:
   control: control.finish
 "#
         .replace(
-            "with: {review_documents: [file]}",
-            &format!("with: {{review_documents: [file], verified_authorization: {verified}}}"),
+            "control.gate.manual",
+            if verified {
+                "control.gate.signoff"
+            } else {
+                "control.gate.manual"
+            },
         ),
     )
     .unwrap();

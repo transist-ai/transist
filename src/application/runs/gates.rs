@@ -867,21 +867,28 @@ mod tests {
 
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
-        crate::init_home_dir_with_mode(&home, transist_core::RuntimeOperatingMode::Standalone)
+        crate::init_home_dir_with_mode(&home, transist_core::RuntimeOperatingMode::Governed)
             .unwrap();
-        let recipe: Recipe = yaml_serde::from_str("schema: transist.recipe.v1\ngate_contract_version: 1\nworkflow: {id: test, version: v1}\nsteps:\n- id: review\n  execution: {kind: control, primitive: control.gate.manual}\n  with: {verified_authorization: true}\n").unwrap();
-        let router = RouterCache::local();
-        let kernel =
-            crate::composition::default_runtime_kernel(&router, tmp.path(), &home).unwrap();
+        fs::write(home.join("policy/workflows/review.yaml"), "schema: transist.policy_fragment.v1\ngrant_sets:\n  review:\n    capabilities:\n    - {capability: approval, resource: test/review, operations: [request, decide]}\nworkflow_grants:\n- {workflow: test@0.1.0, use: [review]}\n").unwrap();
+        let flow = tmp.path().join("workflow.yaml");
+        let workload_key = tmp.path().join("workload.key");
+        let workload_public = tmp.path().join("workload.pub");
+        fs::write(&flow, "schema: transist.flow.v1\nid: test\nversion: 0.1.0\nsteps:\n- id: review\n  control: control.gate.signoff\n").unwrap();
+        transist_admin::generate_key("test-workload", &workload_key).unwrap();
+        transist_admin::export_public_key(&workload_key, &workload_public).unwrap();
+        crate::import_trust_root_file(&home, &workload_public).unwrap();
+        transist_admin::sign_workflow(&flow, &workload_key, &crate::signature_sidecar_path(&flow))
+            .unwrap();
+        let ctx = crate::TransistContext::with_home(tmp.path(), &home);
+        ctx.compile_flow_file(&flow).unwrap();
         assert_eq!(
-            kernel
-                .execute_recipe(tmp.path(), &home, &recipe, Some("run"))
+            ctx.launch_workflow("test@0.1.0", Some("run"), Default::default())
                 .unwrap()
                 .status,
-            transist_core::KernelRunStatus::Blocked
+            "blocked"
         );
-        let request_bytes = kernel
-            .gate_authorization_request("run", "review", "review")
+        let request_bytes = ctx
+            .gate_authorization_request("run", Some("review"))
             .unwrap();
         let request = parse_gate_authorization_request(&request_bytes).unwrap();
         let signing_key = SigningKey::from_bytes(&[129; 32]);
@@ -918,7 +925,7 @@ mod tests {
             .unwrap()
         };
         let raw = sign(&payload);
-        let denied = kernel.record_signed_gate_decision(&home, &raw).unwrap_err();
+        let denied = ctx.record_signed_gate_decision(&raw).unwrap_err();
         assert!(
             format!("{denied:#}").contains("not_authorized"),
             "{denied:#}"
@@ -939,20 +946,13 @@ mod tests {
             gate_id: request.gate_id,
             decision: GateOutcome::Approved,
         }));
-        let accepted = kernel
-            .record_signed_gate_decision(&home, &raw)
-            .unwrap()
-            .value;
+        let accepted = ctx.record_signed_gate_decision(&raw).unwrap().value;
         update(ApproverUpdate::Remove);
-        let retried = kernel
-            .record_signed_gate_decision(&home, &raw)
-            .unwrap()
-            .value;
+        let retried = ctx.record_signed_gate_decision(&raw).unwrap().value;
         assert_eq!(retried, accepted);
         payload.reason = "different".into();
         assert!(
-            kernel
-                .record_signed_gate_decision(&home, &sign(&payload))
+            ctx.record_signed_gate_decision(&sign(&payload))
                 .unwrap_err()
                 .to_string()
                 .contains("already_decided")

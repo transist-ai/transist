@@ -3,10 +3,24 @@
 mod gov_demo_support;
 
 use gov_demo_support::{
-    approve_gate_with_identity, context, export_evidence, init_gov_repo,
-    install_signed_external_plugin, install_signed_local_plugin, kernel_inputs,
-    read_latest_gate_history, read_provenance, read_state, sign_workflow, write_positive_workflow,
+    context, export_evidence, init_gov_repo, install_signed_external_plugin,
+    install_signed_local_plugin, kernel_inputs, read_latest_gate_history, read_provenance,
+    read_state, sign_workflow, write_positive_workflow,
 };
+
+fn approve_feedback(ctx: &transist::TransistContext) {
+    ctx.approve_gate_with_input(
+        "gov-positive-run",
+        "plan-review",
+        transist::GateDecisionInput {
+            actor: Some("test-reviewer".into()),
+            actor_source: Some("fixture".into()),
+            reason: Some("integration test approval".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
 
 fn launch_blocked_positive_run() -> (
     tempfile::TempDir,
@@ -59,11 +73,11 @@ fn positive_flow_records_verified_decision() {
 fn positive_flow_records_approver_identity() {
     let (_repo, home, ctx) = launch_blocked_positive_run();
 
-    approve_gate_with_identity(&ctx, "gov-positive-run", "plan-review");
+    approve_feedback(&ctx);
 
     let gate = read_latest_gate_history(&home, "gov-positive-run", "plan-review");
     assert_eq!(gate["actor"], "test-reviewer");
-    assert_eq!(gate["actor_source"], "verified_credential");
+    assert_eq!(gate["actor_source"], "fixture");
     assert_eq!(gate["gate_id"], "plan-review");
     assert_eq!(gate["decision"], "approved");
     assert_eq!(gate["reason"], "integration test approval");
@@ -77,7 +91,7 @@ fn positive_flow_records_approver_identity() {
 fn positive_flow_evidence_export_summarizes_run() {
     let (_repo, home, ctx) = launch_blocked_positive_run();
 
-    approve_gate_with_identity(&ctx, "gov-positive-run", "plan-review");
+    approve_feedback(&ctx);
 
     let exported = export_evidence(&home, "gov-positive-run");
     assert_eq!(exported.run_id, "gov-positive-run");

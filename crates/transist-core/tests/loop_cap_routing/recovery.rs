@@ -6,6 +6,7 @@ use transist_protocol::{RecipeLoopRoute, RecipeLoopRouteRole};
 
 fn bounded_recipe(cap: u32) -> Recipe {
     let mut recipe: Recipe = serde_json::from_str(include_str!("legacy.recipe.json")).unwrap();
+    recipe.gate_contract_version = transist_protocol::runtime::GATE_CONTRACT_VERSION;
     recipe.steps[0].with.insert(
         "__transist_loop".into(),
         serde_json::json!({
