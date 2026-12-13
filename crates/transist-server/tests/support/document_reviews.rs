@@ -568,8 +568,9 @@ async fn document_reviews_child_gate_preview_uses_owning_run_and_escapes_text() 
     let root_html = read_text(f.get("/inspect/runs/plain-run").await).await;
     assert!(root_html.contains("Suggested next commands"));
     for action in ["approve", "request-changes", "reject"] {
-        assert!(root_html.contains(&format!("transist runs gate {action} --actor")));
+        assert!(root_html.contains(&format!("transist runs gate {action} ")));
     }
+    assert!(!root_html.contains("--actor"));
     assert_eq!(root_html.matches("-- plain-run</code>").count(), 3);
     assert!(!root_html.contains("id=\"needs-review\""));
     assert!(root_html.contains(&format!("href=\"{owner_url}#needs-review\">Review gate")));

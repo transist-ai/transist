@@ -5733,7 +5733,7 @@ mod tests {
             steps: vec![RecipeStep {
                 id: "step".to_string(),
                 execution: StepExecutionDescriptor::Control {
-                    primitive: "noop".to_string(),
+                    primitive: "control.noop".to_string(),
                 },
                 with: BTreeMap::new(),
                 prompt_binding: prompt.map(|path| RecipePromptBinding {
