@@ -128,6 +128,57 @@ fn verified_gate() -> String {
 }
 
 #[test]
+fn gate_split_feedback_records_optional_fields_and_all_outcomes() {
+    for (outcome, reason, status) in [
+        (GateDecision::Approved, None, "success"),
+        (GateDecision::Rejected, Some("   "), "failed"),
+        (
+            GateDecision::RequestChanges,
+            Some("  revise notes  "),
+            "failed",
+        ),
+    ] {
+        let f = Fixture::new();
+        f.start("", &format!("{GATE}{CONSUME}"));
+        let comment = reason.map(str::to_owned);
+        let supplied = outcome == GateDecision::RequestChanges;
+        f.ctx
+            .record_gate_decision_with_input(
+                "run",
+                None,
+                outcome,
+                GateDecisionInput {
+                    reason: comment,
+                    actor: supplied.then(|| "  reviewer  ".to_owned()),
+                    actor_source: supplied.then(|| "flag".to_owned()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let history = read(&f.history());
+        let expected = supplied.then_some("revise notes");
+        let fallback = transist::resolve_gate_actor_identity_in_home(&f.home).unwrap();
+        assert_eq!(history.get("reason").and_then(Value::as_str), expected);
+        assert_eq!(
+            history.get("actor").and_then(Value::as_str),
+            if supplied {
+                Some("reviewer")
+            } else {
+                fallback.as_deref()
+            }
+        );
+        if supplied {
+            assert_eq!(history["actor_source"], "flag");
+        } else if fallback.is_none() {
+            assert!(history.get("actor_source").is_none());
+        }
+        assert!(history["decided_at_ms"].as_u64().unwrap() > 0);
+        assert_eq!(f.resume(), status);
+        assert!(!f.run_root().join("gates/accepted").exists());
+    }
+}
+
+#[test]
 fn gate_split_version_checks_installed_recipe_and_stamps_child_birth() {
     let f = Fixture::new();
     let module = f.root.join("child.yaml");

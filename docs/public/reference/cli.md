@@ -43,7 +43,6 @@ These flags can be used with any `transist` command:
 
 - **`TRANSIST_HOME`**: An alternative way to set the home directory path.
 - **`TRANSIST_ACTOR`**: Fallback operator identity for manual gate decisions.
-- **`TRANSIST_REASON`**: Fallback decision reason for manual gate decisions.
 - **`TRANSIST_PROGRESS_RENDER=plain`**: Disables the rich UI (same as `--ui plain`).
 - **`TRANSIST_UI`**: Alternative way to set UI mode (`plain` or `tui`).
 - **`TRANSIST_PREFLIGHT_PROBE_CONCURRENCY`**: Maximum sandbox-isolated process
@@ -837,7 +836,12 @@ When a workflow is blocked on a `control.gate.manual` step, use these commands t
 - **`reject <run-id> [<gate-id>] --actor "Reviewer <reviewer@example.com>" --reason "Stop the run"`**: Rejects the gate, stopping the workflow.
 - **`request-changes <run-id> [<gate-id>] --actor "Reviewer <reviewer@example.com>" --reason "Needs another pass"`**: Sends the workflow back for changes (often resetting a loop).
 
-`--reason` is required for all three decisions. Actor resolution precedence is `--actor`, then `TRANSIST_ACTOR`, then `manual_gates.actor` in `<home>/config.yaml`, then `identity.actor` in the user settings file:
+Feedback does not require an actor. Approve and Reject accept an omitted reason.
+Request changes requires an explicit nonblank `--reason`; `TRANSIST_REASON`
+does not supply a comment. If you provide an actor, it is self-asserted. Actor
+resolution precedence is `--actor`, then `TRANSIST_ACTOR`, then
+`manual_gates.actor` in `<home>/config.yaml`, then `identity.actor` in the user
+settings file:
 
 ```yaml
 manual_gates:

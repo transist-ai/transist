@@ -2,11 +2,11 @@
 //! Binds offline authorization requests to immutable manual gate waits.
 
 use super::{document_reviews::review_from_result, *};
-use crate::ControlStepKind;
 use crate::gate_authorization::parse_gate_authorization_request;
 use transist_protocol::gate_authorization::{
     GATE_AUTHORIZATION_REQUEST_SCHEMA_V1, GateAuthorizationRequest, GateOutcome,
 };
+use transist_protocol::runtime::GateKind;
 
 const REQUEST: &str = "gate_authorization_request_bytes";
 pub(super) const APPLIED_REQUEST: &str = "applied_gate_request_id";
@@ -63,11 +63,7 @@ impl RuntimeKernel {
         let step = recipe
             .steps
             .iter()
-            .find(|step| {
-                step.id == step_id
-                    && transist_protocol::runtime::GateKind::from_execution(&step.execution)
-                        == Some(transist_protocol::runtime::GateKind::Feedback)
-            })
+            .find(|step| step.id == step_id && GateKind::from_execution(&step.execution).is_some())
             .context("manual gate not found")?;
         Ok(self.gate_requires_verification(&run, step))
     }
@@ -145,15 +141,10 @@ impl RuntimeKernel {
     }
     pub(super) fn gate_requires_verification(
         &self,
-        run: &PersistedRunRecord,
+        _run: &PersistedRunRecord,
         step: &transist_protocol::RecipeStep,
     ) -> bool {
-        run_gate_floor(run)
-            || self.posture.operating_mode == crate::RuntimeOperatingMode::Governed
-            || matches!(
-                step.with.get("verified_authorization"),
-                Some(KernelValue::Bool(true))
-            )
+        GateKind::from_execution(&step.execution) == Some(GateKind::Signoff)
     }
 
     pub(super) fn attach_gate_authorization_request(
@@ -163,6 +154,9 @@ impl RuntimeKernel {
         state: &KernelStepState,
         result: &mut ExecutionResult,
     ) -> Result<()> {
+        if !self.gate_requires_verification(run, step) {
+            return Ok(());
+        }
         if let Some(previous) = state.last_result.as_ref().filter(|previous| {
             previous.status == "blocked"
                 && previous.execution > state.activation_executions_baseline
@@ -171,7 +165,7 @@ impl RuntimeKernel {
             if let Some(raw) = previous.output.get(REQUEST) {
                 result.output[REQUEST] = raw.clone();
             }
-        } else if self.gate_requires_verification(run, step) {
+        } else {
             let request = GateAuthorizationRequest {
                 schema: GATE_AUTHORIZATION_REQUEST_SCHEMA_V1.into(),
                 request_id: self.services.ids.generate_run_id(),
@@ -210,16 +204,13 @@ impl RuntimeKernel {
         let step = recipe
             .steps
             .iter()
-            .find(|step| {
-                step.id == step_id
-                    && matches!(
-                        &step.execution, StepExecutionDescriptor::Control { primitive }
-                        if primitive == ControlStepKind::GateManual.as_wire_str()
-                    )
-            })
+            .find(|step| step.id == step_id && GateKind::from_execution(&step.execution).is_some())
             .context("manual gate not found")?;
         if validated_gate_id_for_step(step)? != gate_id {
             bail!("gate identity mismatch");
+        }
+        if !self.gate_requires_verification(&run, step) {
+            bail!("feedback gates do not have signed authorization requests");
         }
         let state = run.steps.get(step_id).context("gate state missing")?;
         self.waiting_gate_request(&run, step, state)
@@ -242,11 +233,7 @@ impl RuntimeKernel {
                 .steps
                 .iter()
                 .find(|step| {
-                    step.id == step_id
-                        && matches!(
-                            &step.execution, StepExecutionDescriptor::Control { primitive }
-                            if primitive == ControlStepKind::GateManual.as_wire_str()
-                        )
+                    step.id == step_id && GateKind::from_execution(&step.execution).is_some()
                 })
                 .context("manual gate not found")?;
             let state = run.steps.get(step_id).context("gate state missing")?;
@@ -258,7 +245,7 @@ impl RuntimeKernel {
                 return self.gate_authorization_request(run_id, step_id, gate_id);
             }
             if !self.gate_requires_verification(&run, step) {
-                bail!("this gate does not require verified authorization");
+                bail!("feedback gates do not have signed authorization requests");
             }
             let checked = (|| -> Result<Vec<u8>> {
                 if run.run_id != run_id

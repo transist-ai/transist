@@ -7,6 +7,7 @@ use crate::domain::taxonomy::LOOP_META_KEY;
 use crate::gate_authorization::{
     AcceptedGateDecision, parse_signed_gate_decision, verify_gate_decision_context,
 };
+use transist_protocol::runtime::GateKind;
 
 impl RuntimeKernel {
     /// Commits a signed decision without re-entering the run. Identical retries return
@@ -35,6 +36,22 @@ impl RuntimeKernel {
         let store = self.services.run_store.as_ref();
         let lease = self.acquire_mutation_lease(home_dir, &payload.run_id)?;
         let operation = (|| {
+            let run = store
+                .load_run(&payload.run_id)?
+                .context("gate_run_missing")?;
+            let recipe = self.load_persisted_recipe(&run.run_id, &run)?;
+            let step = recipe
+                .steps
+                .iter()
+                .find(|step| {
+                    GateKind::from_execution(&step.execution).is_some()
+                        && validated_gate_id_for_step(step)
+                            .is_ok_and(|gate| gate == payload.gate_id)
+                })
+                .context("gate_missing")?;
+            if GateKind::from_execution(&step.execution) != Some(GateKind::Signoff) {
+                bail!("feedback gates do not accept signed decisions");
+            }
             if let Some(raw) =
                 store.load_accepted_gate_decision(&payload.run_id, &payload.request_id)?
             {
@@ -42,6 +59,7 @@ impl RuntimeKernel {
                     .map_err(|_| anyhow::anyhow!("invalid_gate_acceptance"))?;
                 let (request, prior) = accepted.verify()?;
                 if request.run_id != payload.run_id
+                    || request.step_id != step.id
                     || request.request_id != payload.request_id
                     || request.installation_id != store.gate_installation_id()?
                 {
@@ -54,23 +72,15 @@ impl RuntimeKernel {
                 }
                 return Ok((accepted, None));
             }
-            let run = store
-                .load_run(&payload.run_id)?
-                .context("gate_run_missing")?;
             if run.status != KernelRunStatus::Blocked || run.run_id != payload.run_id {
                 bail!("gate_not_waiting");
             }
-            let recipe = self.load_persisted_recipe(&run.run_id, &run)?;
-            let mut candidates = recipe.steps.iter().filter(|step| {
-                matches!(&step.execution, StepExecutionDescriptor::Control { primitive } if primitive == ControlStepKind::GateManual.as_wire_str())
-                    && validated_gate_id_for_step(step).is_ok_and(|gate| gate == payload.gate_id)
-                    && run.steps.get(&step.id).is_some_and(|state| state.status == KernelStepStatus::Blocked)
-            });
-            let step = candidates.next().context("gate_not_waiting")?;
-            if candidates.next().is_some() {
-                bail!("ambiguous_waiting_gate");
-            }
-            let request_bytes = self.waiting_gate_request(&run, step, &run.steps[&step.id])?;
+            let state = run
+                .steps
+                .get(&step.id)
+                .filter(|state| state.status == KernelStepStatus::Blocked)
+                .context("gate_not_waiting")?;
+            let request_bytes = self.waiting_gate_request(&run, step, state)?;
             let request = verify_gate_decision_context(&decision, &request_bytes)?;
             self.check_gate_decision_capability(&run, &recipe, &step.id)?;
             let mut receipt = None;
@@ -104,9 +114,10 @@ impl RuntimeKernel {
         record: &transist_protocol::GateDecisionRecord,
     ) -> Result<KernelOperationOutcome<()>> {
         validate_gate_decision_record(record)?;
+        let mut record = record.clone();
+        normalize_feedback_decision(&mut record)?;
         let lease = self.acquire_mutation_lease(home_dir, root_run_id)?;
         let operation = (|| {
-            let mut record = record.clone();
             let store = self.services.run_store.as_ref();
             let run = store
                 .load_run(&record.run_id)?
@@ -119,11 +130,7 @@ impl RuntimeKernel {
                 .steps
                 .iter()
                 .find(|step| {
-                    step.id == record.step_id
-                        && matches!(
-                            &step.execution, StepExecutionDescriptor::Control { primitive }
-                            if primitive == ControlStepKind::GateManual.as_wire_str()
-                        )
+                    step.id == record.step_id && GateKind::from_execution(&step.execution).is_some()
                 })
                 .context("manual_gate_missing")?;
             if validated_gate_id_for_step(step)? != record.gate_id
@@ -135,11 +142,14 @@ impl RuntimeKernel {
             {
                 bail!("gate_not_waiting");
             }
-            if self.gate_requires_verification(&run, step) {
+            if GateKind::from_execution(&step.execution) != Some(GateKind::Feedback) {
                 bail!(
                     "verified_gate_decision_required: export the gate request and submit a signed decision"
                 );
             }
+            record
+                .decided_at_ms
+                .get_or_insert_with(|| self.services.clock.now_unix_ms());
             self.check_gate_decision_capability(&run, &recipe, &step.id)?;
             self.bind_gate_review_decision(home_dir, root_run_id, &mut record)?;
             self.services
@@ -177,25 +187,27 @@ impl RuntimeKernel {
         step: &transist_protocol::RecipeStep,
         state: &KernelStepState,
     ) -> Result<Option<(Option<String>, transist_protocol::GateDecisionRecord)>> {
-        if let Some((id, record)) = self.verified_gate_projection(run, step, state)? {
-            return Ok(Some((Some(id), record)));
+        if GateKind::from_execution(&step.execution) != Some(GateKind::Feedback) {
+            return Ok(self
+                .verified_gate_projection(run, step, state)?
+                .map(|(id, record)| (Some(id), record)));
         }
-        if self.gate_requires_verification(run, step) {
-            return Ok(None);
-        }
-        let legacy = load_gate_decision_record(
+        let mut feedback = load_gate_decision_record(
             self.services.run_store.as_ref(),
             home,
             &run.run_id,
             &validated_gate_id_for_step(step)?,
         )?;
-        if legacy
+        if feedback
             .as_ref()
             .is_some_and(|record| record.step_id != step.id)
         {
             bail!("gate decision step identity mismatch");
         }
-        Ok(legacy.map(|record| (None, record)))
+        if let Some(record) = feedback.as_mut() {
+            normalize_feedback_decision(record)?;
+        }
+        Ok(feedback.map(|record| (None, record)))
     }
 
     pub(crate) fn evaluate_step_loop_state(
@@ -533,6 +545,26 @@ impl RuntimeKernel {
     }
 }
 
+fn normalize_feedback_decision(record: &mut transist_protocol::GateDecisionRecord) -> Result<()> {
+    fn normalize(value: &mut Option<String>) {
+        *value = value
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+    }
+    normalize(&mut record.reason);
+    if record.decision == "request_changes" && record.reason.is_none() {
+        bail!("Request changes requires a non-empty comment; provide --reason");
+    }
+    normalize(&mut record.actor);
+    normalize(&mut record.actor_source);
+    if record.actor.is_none() {
+        record.actor_source = None;
+    }
+    Ok(())
+}
+
 fn step_is_in_loop_body(recipe: &Recipe, step_id: &str) -> bool {
     recipe.steps.iter().any(|step| {
         loop_body_steps(step)
@@ -717,6 +749,23 @@ pub(crate) fn load_latest_gate_decision_history_record(
     gate_id: &str,
 ) -> Result<Option<transist_protocol::GateDecisionRecord>> {
     if let Some(run) = run_store.load_run(run_id)? {
+        let recipe: Recipe = yaml_serde::from_str(&run_store.load_recipe_snapshot(run_id)?)?;
+        let step = recipe
+            .steps
+            .iter()
+            .find(|step| step.id == gate_step_id)
+            .context("gate decision binding references a missing step")?;
+        let kind = GateKind::from_execution(&step.execution)
+            .context("gate decision binding did not reference a gate")?;
+        if kind == GateKind::Feedback {
+            let records = run_store.load_gate_decision_history(home_dir, run_id, gate_id)?;
+            return select_latest_gate_decision_history_record(
+                records,
+                run_id,
+                gate_step_id,
+                gate_id,
+            );
+        }
         let current = run
             .steps
             .get(gate_step_id)
@@ -734,9 +783,7 @@ pub(crate) fn load_latest_gate_decision_history_record(
                 accepted_gate_projection(run_store, run_id, gate_step_id, id)?.1,
             ));
         }
-        if super::gate_requests::run_gate_floor(&run) {
-            return Ok(None);
-        }
+        return Ok(None);
     }
     let records = run_store.load_gate_decision_history(home_dir, run_id, gate_id)?;
     select_latest_gate_decision_history_record(records, run_id, gate_step_id, gate_id)

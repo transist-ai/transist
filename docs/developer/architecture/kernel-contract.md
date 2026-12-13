@@ -37,6 +37,12 @@ This contract protects the local runtime behavior that must not drift silently w
   gate mutations, and recovery refuse them before probing or rewriting history.
   The runtime does not convert waits or decisions from a prior gate contract.
 
+- Feedback accepts direct decisions in every home mode, including forced
+  workload trust. The pinned `approval:decide` capability still applies.
+  Approve and Reject need no actor or comment. Request changes requires this
+  decision's explicit nonblank comment. Feedback never issues signed requests
+  or accepts signed receipts.
+
 ### Verified gate request binding (next minor)
 
 - Run birth stores a verification floor for governed or trusted execution.

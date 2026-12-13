@@ -217,30 +217,15 @@ impl RuntimeKernel {
                                 output[super::gate_requests::APPLIED_REQUEST] = id.clone().into();
                             }
                             output["decision"] = serde_json::Value::String(record.decision.clone());
-                            output["actor"] = serde_json::Value::String(
-                                record
-                                    .actor
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .unwrap_or("")
-                                    .to_string(),
-                            );
-                            output["actor_source"] = serde_json::Value::String(
-                                record
-                                    .actor_source
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .unwrap_or("")
-                                    .to_string(),
-                            );
-                            output["reason"] = serde_json::Value::String(
-                                record
-                                    .reason
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .unwrap_or("")
-                                    .to_string(),
-                            );
+                            for (field, value) in [
+                                ("actor", &record.actor),
+                                ("actor_source", &record.actor_source),
+                                ("reason", &record.reason),
+                            ] {
+                                if let Some(value) = value {
+                                    output[field] = value.clone().into();
+                                }
+                            }
                             if let Some(decided_at_ms) = record.decided_at_ms {
                                 output["decided_at_ms"] =
                                     serde_json::Value::Number(decided_at_ms.into());

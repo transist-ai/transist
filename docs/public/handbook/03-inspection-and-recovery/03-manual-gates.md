@@ -8,10 +8,10 @@ When a workflow hits a `control.gate.manual` step, the runner stops and waits fo
 
 ## Recording a Decision
 
-Governed homes and trusted runs require a signed decision. Standalone manual
-gates can also opt in with `with.verified_authorization: true`. A signed decision
-still requires the workflow's pinned `approval:decide` capability and a current
-grant for the reviewer's key, workflow version, gate, and exact outcome.
+`control.gate.manual` is for direct feedback in every home mode. Use the
+separate `control.gate.signoff` primitive for signed approval. In governed mode,
+a signed decision requires the workflow's pinned `approval:decide` capability
+and a current grant for the reviewer's key, workflow version, gate, and outcome.
 
 In the fullscreen TUI, open the blocked run and select **Export review
 request…**. Enter a new file path. The result shows the saved path and SHA-256
@@ -83,15 +83,19 @@ verification. Export a fresh request if the runtime can prove the old wait and
 review. Otherwise preserve the old home and start a fresh reviewed run in a
 compatible new home. Do not downgrade an upgraded home.
 
-### Self-asserted decisions in standalone mode
+### Direct feedback
 
-For standalone gates that do not require verification, there are three options:
+Feedback gates accept three outcomes:
 
-1. **`transist runs gate approve <run-id> [gate-id] --actor "Reviewer <reviewer@example.com>" --reason "Reviewed output and approved"`**: The workflow proceeds to the next step.
-2. **`transist runs gate reject <run-id> [gate-id] --actor "Reviewer <reviewer@example.com>" --reason "..."`**: The workflow stops through the rejection path.
-3. **`transist runs gate request-changes <run-id> [gate-id] --actor "Reviewer <reviewer@example.com>" --reason "..."`**: The workflow records that changes are needed, often inside a loop-backed review path.
+1. **`transist runs gate approve <run-id> [gate-id]`**: The workflow proceeds to the next step.
+2. **`transist runs gate reject <run-id> [gate-id]`**: The workflow stops through the rejection path.
+3. **`transist runs gate request-changes <run-id> [gate-id] --reason "..."`**: The workflow records the requested changes, often inside a review loop.
 
-Each of these commands creates a permanent record in the `gates/` folder of the run directory. New decisions require a non-empty reason. Actor resolution precedence is `--actor`, then `TRANSIST_ACTOR`, then `manual_gates.actor` in `<home>/config.yaml`, then `identity.actor` in the user settings file.
+Each decision creates a record in the run's `gates/` folder. Approve and Reject
+allow an omitted reason. Request changes requires this decision's explicit
+comment. Actor identity is optional and self-asserted. The runtime checks
+`--actor`, then `TRANSIST_ACTOR`, then `manual_gates.actor` in `<home>/config.yaml`,
+then `identity.actor` in user settings.
 
 Gate decisions are stored under the **exact validated gate id**: every authored and persisted gate id must satisfy the identifier rule (ASCII alphanumerics plus `.`, `_`, and `-` after a mandatory alphanumeric first character). No lossy slug normalization is applied, so `review-a`, `review_a`, and `review.a` remain distinct gates. A decision record is only honored when its stored `run_id` and `gate_id` match the request; a mismatched record fails closed rather than being treated as a decision for a different run or gate.
 

@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::Path;
 use transist_core::LeaseReleaseWarning;
+use transist_protocol::runtime::GateKind;
 use transist_protocol::{GateDecisionRecord, KernelValue, Recipe, RecipeStep};
 
 use super::execution;
@@ -57,7 +58,7 @@ pub struct GateDecisionInput {
     pub actor: Option<String>,
     /// Optional source label that explains where the actor came from.
     pub actor_source: Option<String>,
-    /// Optional human rationale. New decisions require a non-empty value.
+    /// Optional comment; Request changes requires a nonblank comment.
     pub reason: Option<String>,
     /// Optional precomputed timestamp. When absent, the runtime stamps `now`.
     pub decided_at_ms: Option<u64>,
@@ -67,14 +68,7 @@ pub struct GateDecisionInput {
 /// the same fallback order as gate decision validation.
 pub fn resolve_gate_actor_identity_in_home(home_dir: &Path) -> Result<Option<String>> {
     let actor_env = std::env::var("TRANSIST_ACTOR").ok();
-    let (actor, _, _) = resolve_gate_decision_input_sources(
-        home_dir,
-        None,
-        None,
-        None,
-        actor_env.as_deref(),
-        None,
-    )?;
+    let (actor, _) = resolve_gate_actor_sources(home_dir, None, None, actor_env.as_deref())?;
     Ok(actor)
 }
 
@@ -83,6 +77,18 @@ pub(crate) struct BlockedGateResolution {
     pub(crate) run_id: String,
     pub(crate) step_id: String,
     pub(crate) gate_id: String,
+    pub(crate) kind: GateKind,
+}
+
+impl BlockedGateResolution {
+    fn require_feedback(&self) -> Result<()> {
+        if self.kind != GateKind::Feedback {
+            bail!(
+                "sign-off requires a signed decision; export the gate request and submit a signed decision"
+            );
+        }
+        Ok(())
+    }
 }
 
 /// Result of recording a gate decision without re-entering its run.
@@ -105,6 +111,7 @@ pub(crate) fn decide_gate_in_home_with_cache(
 ) -> Result<RunReport> {
     let resolution = resolve_blocked_gate(home_dir, run_id)?;
     validate_and_match_gate_id(run_id, gate_id, &resolution.gate_id)?;
+    resolution.require_feedback()?;
     let root_run_id = ensure_gate_decision_capability(
         repo_root,
         home_dir,
@@ -163,6 +170,7 @@ pub(crate) fn record_gate_decision_in_home_with_cache(
 ) -> Result<GateDecisionReport> {
     let resolution = resolve_blocked_gate(home_dir, run_id)?;
     validate_and_match_gate_id(run_id, gate_id, &resolution.gate_id)?;
+    resolution.require_feedback()?;
     let root_run_id = ensure_gate_decision_capability(
         repo_root,
         home_dir,
@@ -199,6 +207,7 @@ fn ensure_gate_decision_capability(
     router_cache: &RouterCache,
 ) -> Result<String> {
     let recipe = load_persisted_recipe(home_dir, run_id)?;
+    recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
     // Select the persisted `approval:decide` checkpoint capability for this
     // gate step directly from the pinned recipe, mirroring the kernel's own
     // gate-dispatch selection (`persisted_capabilities_for_step`). This must
@@ -475,6 +484,7 @@ fn resolve_blocked_gate_recursive(
         run_id: run_id.to_string(),
         step_id: step_id.clone(),
         gate_id: gate_id_for_step(step)?,
+        kind: GateKind::from_execution(&step.execution).context("blocked step is not a gate")?,
     })
 }
 
@@ -494,7 +504,7 @@ fn persist_gate_decision(
     input: GateDecisionInput,
     router_cache: &RouterCache,
 ) -> Result<Option<LeaseReleaseWarning>> {
-    let input = validate_gate_decision_input(home_dir, input)?;
+    let input = validate_gate_decision_input(home_dir, decision, input)?;
     let decided_at_ms = input
         .decided_at_ms
         .ok_or_else(|| anyhow::anyhow!("validated gate decision is missing its timestamp"))?;
@@ -510,81 +520,66 @@ fn persist_gate_decision(
         reason: input.reason,
         decided_at_ms: Some(decided_at_ms),
     };
-    let kernel = crate::composition::default_runtime_kernel(router_cache, repo_root, home_dir)?;
+    let kernel = execution::kernel_for_run_with_local_only(
+        home_dir,
+        repo_root,
+        router_cache,
+        &target.run_id,
+        false,
+    )?;
     let outcome = kernel.record_gate_decision(home_dir, &target.root_run_id, &payload)?;
     Ok(outcome.lease_release_warning)
 }
 
 fn validate_gate_decision_input(
     home_dir: &Path,
+    decision: &str,
     input: GateDecisionInput,
 ) -> Result<GateDecisionInput> {
+    let reason = normalize_optional_string(input.reason.as_deref());
+    if decision == "request_changes" && reason.is_none() {
+        bail!("Request changes requires a non-empty comment; provide --reason");
+    }
     let actor_env = std::env::var("TRANSIST_ACTOR").ok();
-    let reason_env = std::env::var("TRANSIST_REASON").ok();
-    let (actor, actor_source, reason) = resolve_gate_decision_input_sources(
+    let (actor, actor_source) = resolve_gate_actor_sources(
         home_dir,
         input.actor.as_deref(),
         input.actor_source.as_deref(),
-        input.reason.as_deref(),
         actor_env.as_deref(),
-        reason_env.as_deref(),
     )?;
 
-    let Some(actor) = actor else {
-        bail!(
-            "manual gate decisions require actor identity; provide --actor, set TRANSIST_ACTOR, configure manual_gates.actor in <home>/config.yaml, or set identity.actor in user settings"
-        );
-    };
-    let Some(reason) = reason else {
-        bail!(
-            "manual gate decisions require a non-empty reason; provide --reason or set TRANSIST_REASON"
-        );
-    };
-
     Ok(GateDecisionInput {
-        actor: Some(actor),
+        actor,
         actor_source,
-        reason: Some(reason),
+        reason,
         decided_at_ms: Some(input.decided_at_ms.unwrap_or_else(current_unix_ms)),
     })
 }
 
-fn resolve_gate_decision_input_sources(
+fn resolve_gate_actor_sources(
     home_dir: &Path,
     actor: Option<&str>,
     actor_source: Option<&str>,
-    reason: Option<&str>,
     actor_env: Option<&str>,
-    reason_env: Option<&str>,
-) -> Result<(Option<String>, Option<String>, Option<String>)> {
+) -> Result<(Option<String>, Option<String>)> {
     let actor = normalize_optional_string(actor);
     let actor_source = normalize_optional_string(actor_source);
-    let reason = normalize_optional_string(reason);
     let actor_env = normalize_optional_string(actor_env);
-    let reason_env = normalize_optional_string(reason_env);
 
     if let Some(actor) = actor {
-        return Ok((Some(actor), actor_source, reason.or(reason_env)));
+        return Ok((Some(actor), actor_source));
     }
     if let Some(actor) = actor_env {
-        return Ok((Some(actor), Some("env".to_string()), reason.or(reason_env)));
+        return Ok((Some(actor), Some("env".to_string())));
     }
     if let Some(actor) = load_gate_actor_from_config(home_dir)? {
-        return Ok((
-            Some(actor),
-            Some("config".to_string()),
-            reason.or(reason_env),
-        ));
+        return Ok((Some(actor), Some("config".to_string())));
     }
     if let Some(actor) = crate::load_user_gate_actor()? {
-        return Ok((
-            Some(actor),
-            Some("user-settings".to_string()),
-            reason.or(reason_env),
-        ));
+        return Ok((Some(actor), Some("user-settings".to_string())));
     }
 
-    Ok((None, None, reason.or(reason_env)))
+    Ok((None, None))
 }
 
 fn normalize_optional_string(value: Option<&str>) -> Option<String> {
@@ -698,10 +693,11 @@ mod tests {
     }
 
     #[test]
-    fn validate_gate_decision_input_rejects_missing_reason() {
+    fn gate_split_feedback_rejects_blank_request_changes_comment() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let error = validate_gate_decision_input(
             tmp.path(),
+            "request_changes",
             GateDecisionInput {
                 actor: Some("alice".to_string()),
                 actor_source: Some("flag".to_string()),
@@ -711,11 +707,11 @@ mod tests {
         )
         .expect_err("missing reason must fail");
 
-        assert!(error.to_string().contains("require a non-empty reason"));
+        assert!(error.to_string().contains("requires a non-empty comment"));
     }
 
     #[test]
-    fn validate_gate_decision_input_rejects_missing_actor_from_all_sources() {
+    fn gate_split_feedback_accepts_absent_actor_and_optional_reason() {
         let _guard = env_lock().lock().expect("env lock");
         let tmp = tempfile::tempdir().expect("tempdir");
         let config_home = tempfile::tempdir().expect("config-home");
@@ -728,18 +724,9 @@ mod tests {
             std::env::set_var("XDG_CONFIG_HOME", config_home.path());
         }
 
-        let error = validate_gate_decision_input(
-            tmp.path(),
-            GateDecisionInput {
-                actor: None,
-                actor_source: None,
-                reason: Some("approved".to_string()),
-                decided_at_ms: None,
-            },
-        )
-        .expect_err("missing actor must fail");
-
-        assert!(error.to_string().contains("require actor identity"));
+        let (actor, source) =
+            resolve_gate_actor_sources(tmp.path(), None, Some("orphan"), None).unwrap();
+        assert_eq!((actor, source), (None, None));
 
         // SAFETY: `env_lock` is held; restoring prior values under the same
         // guarded test section before the lock is released.
@@ -766,6 +753,7 @@ mod tests {
 
         let validated = validate_gate_decision_input(
             tmp.path(),
+            "approved",
             GateDecisionInput {
                 actor: None,
                 actor_source: Some("config".to_string()),
@@ -790,19 +778,12 @@ mod tests {
         )
         .expect("write config");
 
-        let (actor, actor_source, reason) = resolve_gate_decision_input_sources(
-            tmp.path(),
-            None,
-            Some("flag"),
-            Some("approved"),
-            Some("env@example.com"),
-            None,
-        )
-        .expect("resolve decision sources");
+        let (actor, actor_source) =
+            resolve_gate_actor_sources(tmp.path(), None, Some("flag"), Some("env@example.com"))
+                .expect("resolve decision sources");
 
         assert_eq!(actor.as_deref(), Some("env@example.com"));
         assert_eq!(actor_source.as_deref(), Some("env"));
-        assert_eq!(reason.as_deref(), Some("approved"));
     }
 
     #[test]
@@ -843,6 +824,7 @@ mod tests {
 
         let validated = validate_gate_decision_input(
             tmp.path(),
+            "approved",
             GateDecisionInput {
                 actor: None,
                 actor_source: None,

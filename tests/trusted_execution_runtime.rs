@@ -86,7 +86,7 @@ steps:
 }
 
 #[test]
-fn gate_authorization_request_retains_forced_trust_in_standalone() -> Result<()> {
+fn gate_split_feedback_accepts_direct_decision_with_forced_trust() -> Result<()> {
     let temp = tempdir()?;
     let repo = temp.path();
     let home = transist::repo_local_home_dir(repo);
@@ -103,14 +103,44 @@ fn gate_authorization_request_retains_forced_trust_in_standalone() -> Result<()>
     )?;
     let restarted = TransistContext::with_home(repo, &home);
     assert_eq!(restarted.run_started_run("trusted-run")?.status, "blocked");
-    let raw = restarted.gate_authorization_request("trusted-run", None)?;
-    let request: serde_json::Value = serde_json::from_slice(&raw)?;
-    assert_eq!(request["gate_id"], "review");
-    assert_eq!(request["run_id"], "trusted-run");
-    assert_eq!(
-        serde_json::to_value(restarted.runs_show("trusted-run")?)?["verified_gate_authorization"],
-        true
+    assert!(!restarted.gate_authorization_required("trusted-run")?);
+    assert!(
+        restarted
+            .gate_authorization_request("trusted-run", None)
+            .is_err()
     );
+    let report = restarted.approve_current_gate_with_input("trusted-run", Default::default())?;
+    assert_eq!(report.status, "success");
+    assert!(!home.join("policy/approvers.json").exists());
+    Ok(())
+}
+
+#[test]
+fn gate_split_feedback_routes_governed_child_with_root_grant() -> Result<()> {
+    let temp = tempdir()?;
+    let (home, ctx) = prepare_governed_nested_gate(temp.path())?;
+    let run = "feedback-parent";
+    assert_eq!(
+        ctx.launch_workflow_with_trust(
+            "governed_root@v1",
+            Some(run),
+            Default::default(),
+            true,
+            false
+        )?
+        .status,
+        "blocked"
+    );
+    assert!(!ctx.gate_authorization_required(run)?);
+    let accepted = ctx.record_gate_decision_with_input(
+        run,
+        None,
+        transist::GateDecision::Approved,
+        Default::default(),
+    )?;
+    assert_eq!(accepted.root_run_id, run);
+    assert_eq!(ctx.run_started_run(run)?.status, "success");
+    assert!(!home.join("policy/approvers.json").exists());
     Ok(())
 }
 

@@ -2188,14 +2188,12 @@ fn resolve_gate_decision_input(
     reason_flag: Option<&str>,
 ) -> Result<transist::GateDecisionInput> {
     let actor_env = std::env::var("TRANSIST_ACTOR").ok();
-    let reason_env = std::env::var("TRANSIST_REASON").ok();
     let config_actor = load_gate_actor_from_home_config(context.home_dir())?;
     let user_settings_actor = transist::load_user_gate_actor()?;
     let (actor, actor_source, reason) = resolve_gate_decision_input_sources(
         actor_flag,
         reason_flag,
         actor_env.as_deref(),
-        reason_env.as_deref(),
         config_actor.as_deref(),
         user_settings_actor.as_deref(),
     );
@@ -2212,47 +2210,29 @@ fn resolve_gate_decision_input_sources(
     actor_flag: Option<&str>,
     reason_flag: Option<&str>,
     actor_env: Option<&str>,
-    reason_env: Option<&str>,
     config_actor: Option<&str>,
     user_settings_actor: Option<&str>,
 ) -> (Option<String>, Option<String>, Option<String>) {
     let actor_flag = normalize_optional_string(actor_flag);
     let reason_flag = normalize_optional_string(reason_flag);
     let actor_env = normalize_optional_string(actor_env);
-    let reason_env = normalize_optional_string(reason_env);
     let config_actor = normalize_optional_string(config_actor);
     let user_settings_actor = normalize_optional_string(user_settings_actor);
 
     if let Some(actor) = actor_flag {
-        return (
-            Some(actor),
-            Some("flag".to_string()),
-            reason_flag.or(reason_env),
-        );
+        return (Some(actor), Some("flag".to_string()), reason_flag);
     }
     if let Some(actor) = actor_env {
-        return (
-            Some(actor),
-            Some("env".to_string()),
-            reason_flag.or(reason_env),
-        );
+        return (Some(actor), Some("env".to_string()), reason_flag);
     }
     if let Some(actor) = config_actor {
-        return (
-            Some(actor),
-            Some("config".to_string()),
-            reason_flag.or(reason_env),
-        );
+        return (Some(actor), Some("config".to_string()), reason_flag);
     }
     if let Some(actor) = user_settings_actor {
-        return (
-            Some(actor),
-            Some("user-settings".to_string()),
-            reason_flag.or(reason_env),
-        );
+        return (Some(actor), Some("user-settings".to_string()), reason_flag);
     }
 
-    (None, None, reason_flag.or(reason_env))
+    (None, None, reason_flag)
 }
 
 fn normalize_optional_string(value: Option<&str>) -> Option<String> {
@@ -3698,7 +3678,6 @@ mod tests {
             Some("flag@example.com"),
             Some("because"),
             Some("env@example.com"),
-            Some("env-reason"),
             Some("config@example.com"),
             Some("user@example.com"),
         );
@@ -3710,19 +3689,17 @@ mod tests {
             None,
             None,
             Some("env@example.com"),
-            Some("env-reason"),
             Some("config@example.com"),
             Some("user@example.com"),
         );
         assert_eq!(resolved.0.as_deref(), Some("env@example.com"));
         assert_eq!(resolved.1.as_deref(), Some("env"));
-        assert_eq!(resolved.2.as_deref(), Some("env-reason"));
+        assert_eq!(resolved.2, None);
 
         let resolved = resolve_gate_decision_input_sources(
             None,
             Some("cli-reason"),
             None,
-            Some("env-reason"),
             Some("config@example.com"),
             Some("user@example.com"),
         );
@@ -3734,7 +3711,6 @@ mod tests {
             None,
             Some("cli-reason"),
             None,
-            Some("env-reason"),
             None,
             Some("user@example.com"),
         );
