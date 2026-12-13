@@ -709,6 +709,20 @@ pub(crate) async fn run_detail(
             };
             gates.extend(page.data.into_iter().map(|g| {
                 GateRow {
+                    kind_label: match g.kind {
+                        Some(transist::GateKind::Feedback) => "Feedback",
+                        Some(transist::GateKind::Signoff) => "Sign-off",
+                        None => "Historical gate",
+                    },
+                    status_label: match (
+                        g.status.as_str(),
+                        g.decision.as_ref().and_then(|d| d.verified.as_ref()),
+                    ) {
+                        ("skipped_standalone", _) => "Skipped — standalone mode".into(),
+                        ("skipped_development", _) => "Skipped — development mode".into(),
+                        (status, Some(_)) => format!("Verified — {status}"),
+                        (status, None) => status.into(),
+                    },
                     owner: LinkRef {
                         href: format!("/inspect/runs/{}?tab=gates", url_encode(owner_id)),
                         label: workflow_id.to_string(),
@@ -961,6 +975,7 @@ fn resolve_blocked_gate_context(state: &AppState, run: &RunDetail) -> Option<Blo
         return Some(BlockedGateContext {
             owning_run_id: run.run_id.clone(),
             gate: GateSummary {
+                kind: gate.kind,
                 review_documents: gate.review_documents.clone(),
                 run_id: gate.run_id.clone(),
                 gate_id: gate.gate_id.clone(),

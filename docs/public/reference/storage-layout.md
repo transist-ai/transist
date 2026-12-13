@@ -6,7 +6,7 @@ This document describes the on-disk storage layout for a Transist home directory
 
 ## The Transist Home Directory
 
-Run state and recipe snapshots from the next minor store `gate_contract_version: 1`.
+New run state and recipe snapshots store `gate_contract_version: 1`.
 Old records without this field remain readable for inspection. Recovery and gate
 decisions require a supported revision; the runtime does not upgrade these files.
 
@@ -66,7 +66,7 @@ Governed-home initialization creates `<home>/trust/keys` and an empty loaded
 store remains empty until an operator imports a public trust root with `transist
 trust import`; Transist never stores private signing keys in the runtime home.
 
-The next minor adds `policy/approvers.json` for gate credentials. It does not
+`policy/approvers.json` holds public sign-off credentials. It does not
 import keys into workload trust. A missing file grants no authority; an invalid
 file blocks authorization. Use `transist approvers` to update it under the
 policy-directory lock. Removed identities and replaced keys remain reserved.

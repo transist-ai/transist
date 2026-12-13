@@ -265,6 +265,7 @@ fn sample_provenance(
             },
         },
         approval_summary: Vec::new(),
+        signoff_mode_skips: Default::default(),
         decision: "allowed".to_string(),
         denied: None,
         organization_id: None,

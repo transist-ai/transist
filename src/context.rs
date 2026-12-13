@@ -59,13 +59,18 @@ impl TransistContext {
 
     /// Reads the effective verification requirement of the current blocked gate.
     pub fn gate_authorization_required(&self, run_id: &str) -> Result<bool> {
+        Ok(self.waiting_gate_disposition(run_id)? == transist_core::GateDisposition::SignedWait)
+    }
+
+    /// Reads the runtime disposition of the current gate, including a contained wait.
+    pub fn waiting_gate_disposition(&self, run_id: &str) -> Result<transist_core::GateDisposition> {
         let target = crate::application::runs::resolve_blocked_gate(self.home_dir(), run_id)?;
         crate::composition::default_runtime_kernel(
             &self.router_cache,
             self.repo_root(),
             self.home_dir(),
         )?
-        .gate_authorization_required(&target.run_id, &target.step_id)
+        .gate_disposition_for_run(&target.run_id, &target.step_id)
     }
 
     /// Accepts a signed decision and returns a root to re-enter on first acceptance only.

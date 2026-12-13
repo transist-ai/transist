@@ -1382,18 +1382,16 @@ pub(super) fn execute_run_detail_action(
         SuggestedActionExecution::Approve { run_id, reason, .. }
         | SuggestedActionExecution::Reject { run_id, reason, .. }
         | SuggestedActionExecution::RequestChanges { run_id, reason, .. } => {
-            if context.gate_authorization_required(run_id)? {
+            if context.waiting_gate_disposition(run_id)? != transist::GateDisposition::FeedbackWait
+            {
                 return Ok(RunDetailActionOutcome::Stay(Some(
                     "Verified gate decision required. Use runs gate request, transist-admin gate sign, and runs gate submit.".into(),
                 )));
             }
-            let Some(input) = gate_decision_input_for_tui(prompt, context, reason.clone())? else {
-                return Ok(RunDetailActionOutcome::Stay(Some(
-                    "Gate decision canceled. Set a gate actor in user config to avoid this prompt."
-                        .to_string(),
-                )));
-            };
-            Some(input)
+            Some(transist::GateDecisionInput {
+                reason: reason.clone(),
+                ..Default::default()
+            })
         }
         _ => None,
     };
@@ -1609,41 +1607,6 @@ fn spawn_runner_and_request_refresh(
         status_message,
         runner_log_watch,
     })
-}
-
-fn gate_decision_input_for_tui(
-    prompt: &mut FullscreenPrompt,
-    context: &transist::TransistContext,
-    reason: Option<String>,
-) -> Result<Option<transist::GateDecisionInput>> {
-    if transist::resolve_gate_actor_identity_in_home(context.home_dir())?.is_some() {
-        return Ok(Some(transist::GateDecisionInput {
-            reason,
-            ..Default::default()
-        }));
-    }
-
-    let Some(actor) = prompt.run_text_input_modal_with_placeholder(
-        "Gate actor required (can be set in user config)",
-        "Enter submit  Shift+Enter newline (also Alt+Enter)  Esc cancel",
-        "",
-        Some("Reviewer <reviewer@example.com>"),
-        true,
-    )?
-    else {
-        return Ok(None);
-    };
-    let actor = actor.trim();
-    if actor.is_empty() {
-        return Ok(None);
-    }
-
-    Ok(Some(transist::GateDecisionInput {
-        actor: Some(actor.to_string()),
-        actor_source: Some("prompt".to_string()),
-        reason,
-        ..Default::default()
-    }))
 }
 
 /// Outcome returned to `run_run_detail_screen` after handling a picker
@@ -4123,14 +4086,14 @@ fn append_gate_detail_lines(
     let gate_actor = home_dir
         .and_then(|home| transist::resolve_gate_actor_identity_in_home(home).ok())
         .flatten();
-    let requirement = home_dir.map(|home| {
-        TransistContext::with_home(home, home).gate_authorization_required(root_run_id)
-    });
-    let signed = matches!(requirement, Some(Ok(true)));
+    use transist::GateDisposition::{FeedbackWait, ModeSkip, SignedWait};
+    let requirement = home_dir
+        .map(|home| TransistContext::with_home(home, home).waiting_gate_disposition(root_run_id));
+    let signed = matches!(requirement, Some(Ok(SignedWait)));
     let actions = match &requirement {
-        Some(Ok(true)) => crate::display::summary::verified_gate_actions(root_run_id),
-        None | Some(Ok(false)) => gate_suggested_actions(root_run_id, None, gate_actor.as_deref()),
-        Some(Err(_)) => Vec::new(),
+        Some(Ok(SignedWait)) => crate::display::summary::verified_gate_actions(root_run_id),
+        Some(Ok(FeedbackWait)) => gate_suggested_actions(root_run_id, None, gate_actor.as_deref()),
+        None | Some(Ok(ModeSkip(_)) | Err(_)) => Vec::new(),
     };
     let suggested_gate_commands = actions
         .into_iter()
@@ -5642,6 +5605,7 @@ mod run_detail_pane_fingerprint_tests {
 
     fn sample_gate() -> InspectionGate {
         InspectionGate {
+            kind: None,
             gate_id: "gate-1".to_string(),
             status: "blocked".to_string(),
             step_id: "step-a".to_string(),
@@ -5994,6 +5958,7 @@ mod run_detail_pane_fingerprint_tests {
 
         let mut d = detail.clone();
         d.blocked_gates.push(InspectionGate {
+            kind: None,
             gate_id: "gate-2".to_string(),
             status: "blocked".to_string(),
             step_id: "step-a".to_string(),

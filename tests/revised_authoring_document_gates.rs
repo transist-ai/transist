@@ -139,6 +139,9 @@ grant_sets:
         resource: reviews/operator-review
         operations: [request, decide]
       - capability: approval
+        resource: reviews/feedback
+        operations: [request, decide]
+      - capability: approval
         resource: reviews-module-child/operator-review
         operations: [request, decide]
 workflow_grants:
@@ -242,6 +245,69 @@ fn write(path: &Path, value: &Value) {
 
 fn verified_gate() -> String {
     GATE.replace("control.gate.manual", "control.gate.signoff")
+}
+
+#[test]
+fn gate_split_operator_walkthrough_waits_or_skips_before_the_marker() {
+    let loop_and_gate = r#"  - id: repeat
+    control: control.noop
+    loop:
+      body: [{ref: feedback}]
+      until: 'steps.feedback.out.decision == "approved"'
+      max_iters: 3
+  - id: feedback
+    control: control.gate.manual
+"#;
+    for mode in [
+        RuntimeOperatingMode::Governed,
+        RuntimeOperatingMode::Standalone,
+        RuntimeOperatingMode::Development,
+    ] {
+        let f = Fixture::with_mode(mode);
+        let marker = CONSUME.replace(", reviewed_by: review", "");
+        f.start("", &format!("{loop_and_gate}{}{marker}", verified_gate()));
+        let review = f
+            .ctx
+            .request_changes_current_gate_with_input(
+                "run",
+                GateDecisionInput {
+                    reason: Some("review the draft again".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(review.status, "blocked");
+        let next = f
+            .ctx
+            .approve_current_gate_with_input("run", Default::default())
+            .unwrap();
+        if mode == RuntimeOperatingMode::Governed {
+            assert_eq!(next.status, "blocked");
+            assert!(!f.workspace.join("startups").exists());
+            let raw = f.ctx.gate_authorization_request("run", None).unwrap();
+            let signed = sign_gate(&f, &raw, transist::GateOutcome::Approved);
+            f.ctx.record_signed_gate_decision(&signed).unwrap();
+            assert_eq!(f.resume(), "success");
+        } else {
+            assert_eq!(next.status, "success");
+            assert!(!f.run_root().join("gates/accepted").exists());
+        }
+        assert_eq!(f.state()["steps"]["consume"]["executions"], 1);
+        let gates = f.ctx.inspection().list_gates("run").unwrap().unwrap();
+        let signoff = gates
+            .iter()
+            .find(|gate| gate.gate_id == "operator-review")
+            .unwrap();
+        if mode == RuntimeOperatingMode::Governed {
+            assert!(signoff.decision.as_ref().unwrap().verified.is_some());
+        } else {
+            assert_eq!(signoff.status, format!("skipped_{}", mode.as_str()));
+            assert!(signoff.decision.is_none());
+            assert!(signoff.decision_history.is_empty());
+            let provenance = read(&f.run_root().join("provenance.json"));
+            assert_eq!(provenance["signoff_mode_skips"]["review"], mode.as_str());
+        }
+    }
 }
 
 #[test]

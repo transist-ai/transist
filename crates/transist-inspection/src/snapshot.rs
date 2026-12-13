@@ -1976,6 +1976,7 @@ mod tests {
             }),
         };
         let gate = InspectionGate {
+            kind: None,
             gate_id: "review".to_string(),
             status: "blocked".to_string(),
             step_id: "review".to_string(),

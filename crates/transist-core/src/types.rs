@@ -477,6 +477,9 @@ pub struct RunProvenanceRecord {
     /// Manual-gate approval summaries captured for the run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approval_summary: Vec<RunApprovalProvenance>,
+    /// Sign-off steps that continued without a decision, keyed by step ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub signoff_mode_skips: BTreeMap<String, String>,
     /// Run-level outcome: `allowed` or `denied`.
     pub decision: String,
     /// Denial metadata when the run was refused before dispatch.

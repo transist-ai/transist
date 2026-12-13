@@ -1,4 +1,4 @@
-# Manual Gates (Human Decisions)
+# Feedback and Sign-off Gates
 
 A **manual gate** is a first-class feature in Transist that brings human judgment into a workflow run. It is not just a pause; it is a recorded decision point.
 
@@ -61,8 +61,8 @@ transist runs gate submit signed.json
 
 The runtime reports receipt acceptance before it attempts re-entry. Repeating
 the same submission returns the original receipt. If re-entry was interrupted,
-inspect the run and use its recovery command. Use `rejected` to stop the run or
-`request_changes` to ask for a new review, with a separate exact grant for each.
+inspect the run and use its recovery command. Use `rejected` to stop the run.
+Approve and Reject each require their own exact grant.
 
 To audit later, use the owning run and request ID from the receipt, which can
 refer to a child run:
@@ -78,10 +78,13 @@ The receipt remains verifiable after key removal. The signature proves control
 of the key, not human presence or trusted signing time. Keep runtime state
 protected by the local OS, and keep the private key off the runtime machine.
 
-An old unsigned active decision cannot resolve a gate that now requires
-verification. Export a fresh request if the runtime can prove the old wait and
-review. Otherwise preserve the old home and start a fresh reviewed run in a
-compatible new home. Do not downgrade an upgraded home.
+The runtime does not convert an old wait or reissue its request. Preserve the
+old home and its matching binary. To adopt the new gate kinds, reinstall
+reviewed definitions and start a fresh run in a compatible new home.
+
+Standalone and development homes continue past sign-off and record the reason:
+**Skipped — standalone mode** or **Skipped — development mode**. A skipped gate
+has no decision or receipt and cannot satisfy a `reviewed_by` binding.
 
 ### Direct feedback
 
@@ -99,10 +102,12 @@ then `identity.actor` in user settings.
 
 Gate decisions are stored under the **exact validated gate id**: every authored and persisted gate id must satisfy the identifier rule (ASCII alphanumerics plus `.`, `_`, and `-` after a mandatory alphanumeric first character). No lossy slug normalization is applied, so `review-a`, `review_a`, and `review.a` remain distinct gates. A decision record is only honored when its stored `run_id` and `gate_id` match the request; a mismatched record fails closed rather than being treated as a decision for a different run or gate.
 
-The fullscreen TUI uses the same precedence. You can persist a personal reviewer identity through Preferences -> `Set/Unset gate actor`. If no actor resolves, the TUI prompts for a one-off actor before recording the decision and reminds you that the value can be set in user config.
+The fullscreen TUI uses the same optional identity sources without prompting.
+You can save an actor through Preferences → `Set/Unset gate actor`.
 
 When selecting `approve` or `request-changes` in the fullscreen TUI or interactive
-terminal action picker, enter the required reason, then confirm the action. The
+terminal action picker, confirm the action. Only Request changes prompts for a
+comment first. The
 confirmation defaults to **No**. **Yes** records the decision and resumes the
 blocked run; requesting changes may rerun preceding work. **No** (or **Esc** in
 the TUI) returns to the current screen or picker with the gate unchanged. A blank

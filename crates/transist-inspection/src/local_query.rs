@@ -651,6 +651,9 @@ impl InspectionQueryPort for LocalInspectionQuery {
             transist_storage_local::LocalStorageConfig::new(&self.home_dir),
         );
         let result = state.last_result.as_ref();
+        if result.is_some_and(|result| result.output.get(transist_core::GATE_MODE_SKIP).is_some()) {
+            return Ok(None);
+        }
         let pending = result
             .filter(|result| result.status == "blocked" && result.execution == state.executions);
         let pending_request = if let Some(result) = pending {

@@ -1057,6 +1057,7 @@ mod tests {
     fn blocked_gate_is_actionable_with_visible_category_and_code() {
         let mut detail = run_detail("root", "root", "blocked");
         detail.blocked_gates.push(transist::InspectionGate {
+            kind: None,
             gate_id: "review".to_string(),
             status: "blocked".to_string(),
             step_id: "review".to_string(),
@@ -1216,6 +1217,7 @@ mod tests {
 
         let mut gate = run_detail("root", "root", "blocked");
         gate.blocked_gates.push(transist::InspectionGate {
+            kind: None,
             gate_id: "review".to_string(),
             status: "blocked".to_string(),
             step_id: "review".to_string(),

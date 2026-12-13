@@ -871,6 +871,7 @@ fn selected_finished_step_details_render_structured_summary() {
         preflight: None,
         cleanup: None,
         blocked_gates: vec![transist::InspectionGate {
+            kind: None,
             gate_id: "plan-review".to_string(),
             status: "approved".to_string(),
             step_id: "review_plan".to_string(),
@@ -4610,6 +4611,7 @@ fn gate_request_summary_path_strings_are_surfaced_under_gate_request_heading() {
         preflight: None,
         cleanup: None,
         blocked_gates: vec![transist::InspectionGate {
+            kind: None,
             gate_id: "plan-review".to_string(),
             status: "blocked".to_string(),
             step_id: "plan_loop".to_string(),

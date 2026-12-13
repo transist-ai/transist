@@ -157,13 +157,19 @@ The exact normalized capability subset the kernel evaluated for one invoke, carr
 
 Detailed inspection of a failed workflow step surfaced through CLI pagers and the TUI, including its stderr output, runtime events, and associated artifacts.
 
-## Gate (Manual Gate)
+## Feedback Gate
 
-A deliberate pause in a workflow that requires a human to review the progress and provide a "Go/No-Go" decision.
+`control.gate.manual` waits for direct approval, rejection, or a request for
+changes. An actor is optional and self-asserted.
+
+## Sign-off Gate
+
+`control.gate.signoff` waits for signed approval or rejection in a governed
+home. In standalone and development homes it records a skip and continues.
 
 ## Verified Gate Authorization
 
-An Ed25519 decision over the exact request for one waiting manual gate. The
+An Ed25519 decision over the exact request for one waiting sign-off gate. The
 runtime accepts it only when the key is active and has an exact gate grant.
 The immutable receipt preserves the signature and local acceptance record.
 

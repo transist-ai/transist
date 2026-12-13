@@ -28,7 +28,7 @@ This contract protects the local runtime behavior that must not drift silently w
 
 ## Protected v1 Behavior
 
-### Gate contract revision (next minor)
+### Gate contract revision
 
 - The compiler and run birth pin `gate_contract_version: 1` for the root and
   every embedded recipe or child run. The authored control primitive determines
@@ -43,7 +43,7 @@ This contract protects the local runtime behavior that must not drift silently w
   decision's explicit nonblank comment. Feedback never issues signed requests
   or accepts signed receipts.
 
-### Verified gate request binding (next minor)
+### Signed sign-off request binding
 
 - Run birth stores the home mode. Contained runs inherit it. A sign-off run
   refuses re-entry across the governed/non-governed boundary. Forced workload

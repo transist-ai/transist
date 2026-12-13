@@ -18,10 +18,10 @@ pub(crate) fn render_gate_command(
         rendered.push(' ');
         rendered.push_str(gate_id);
     }
-    rendered.push_str(" --actor ");
-    rendered.push_str(&render_display_reason(
-        actor.unwrap_or("Reviewer <reviewer@example.com>"),
-    ));
+    if let Some(actor) = actor {
+        rendered.push_str(" --actor ");
+        rendered.push_str(&render_display_reason(actor));
+    }
     if let Some(reason) = reason {
         rendered.push_str(" --reason ");
         rendered.push_str(&render_display_reason(reason));

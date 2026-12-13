@@ -111,16 +111,23 @@ mod verified_gate_tests {
     use crate::prompt::scripted::ScriptedPrompt;
 
     #[test]
-    fn nested_gate_menu_exports_exact_request_and_blocks_wrong_signed_target() {
+    fn gate_split_operator_nested_gate_menu_exports_exact_request_and_blocks_wrong_signed_target() {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
         use serde_json::json;
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
-        transist::init_home_dir_with_mode(&home, transist::RuntimeOperatingMode::Standalone)
-            .unwrap();
+        transist::init_home_dir_with_mode(&home, transist::RuntimeOperatingMode::Governed).unwrap();
+        std::fs::write(home.join("policy/workflows/demo.yaml"), "schema: transist.policy_fragment.v1\ngrant_sets:\n  signoff:\n    capabilities:\n    - {capability: approval, resource: demo-module-child/review, operations: [request, decide]}\nworkflow_grants:\n- {workflow: demo@0.1.0, use: [signoff]}\n").unwrap();
         let flow = tmp.path().join("workflow.yaml");
         std::fs::write(&flow, "schema: transist.flow.v1\nid: demo\nversion: 0.1.0\nmodules:\n  child: {path: child.yaml}\nsteps:\n- id: child\n  module: child\n").unwrap();
-        std::fs::write(tmp.path().join("child.yaml"), "schema: transist.module.v1\nid: child\nversion: 0.1.0\nsteps:\n- id: review\n  control: control.gate.manual\n  with: {verified_authorization: true}\n").unwrap();
+        std::fs::write(tmp.path().join("child.yaml"), "schema: transist.module.v1\nid: child\nversion: 0.1.0\nsteps:\n- id: review\n  control: control.gate.signoff\n").unwrap();
+        let key = tmp.path().join("workload.key");
+        let public = tmp.path().join("workload.pub");
+        transist_admin::generate_key("fixture-workload", &key).unwrap();
+        transist_admin::export_public_key(&key, &public).unwrap();
+        transist::import_trust_root_file(&home, &public).unwrap();
+        transist_admin::sign_workflow(&flow, &key, &transist::signature_sidecar_path(&flow))
+            .unwrap();
         let context = transist::TransistContext::with_home(tmp.path(), &home);
         context.compile_flow_file(&flow).unwrap();
         context

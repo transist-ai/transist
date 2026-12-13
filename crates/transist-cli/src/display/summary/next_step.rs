@@ -79,9 +79,10 @@ pub(crate) fn build_blocked_summary_content(
         gate,
     )?;
 
-    let requirement = context.gate_authorization_required(root_run_id);
+    use transist::GateDisposition::{FeedbackWait, ModeSkip, SignedWait};
+    let requirement = context.waiting_gate_disposition(root_run_id);
     let (mut suggested_actions, plain_action_lines, interactive_action_lines) = match requirement {
-        Ok(false) => {
+        Ok(FeedbackWait) => {
             let actor = transist::resolve_gate_actor_identity_in_home(context.home_dir())?;
             (
                 gate_picker_suggested_actions(
@@ -95,7 +96,7 @@ pub(crate) fn build_blocked_summary_content(
         }
         other => {
             let actions = match other {
-                Ok(true) => {
+                Ok(SignedWait) => {
                     body_lines.push("Signed decision required.".into());
                     super::actions::verified_gate_actions(root_run_id)
                 }
@@ -103,7 +104,11 @@ pub(crate) fn build_blocked_summary_content(
                     body_lines.push(format!("Gate actions unavailable: {error:#}"));
                     Vec::new()
                 }
-                Ok(false) => unreachable!(),
+                Ok(ModeSkip(mode)) => {
+                    body_lines.push(format!("Skipped — {} mode", mode.as_str()));
+                    Vec::new()
+                }
+                Ok(FeedbackWait) => unreachable!(),
             };
             let plain = actions
                 .iter()
@@ -209,18 +214,12 @@ fn blocked_gate_plain_action_lines(root_run_id: &str) -> Vec<String> {
     vec![
         String::new(),
         "Continue:".to_string(),
+        format!("  transist runs gate approve {}", root_run_id),
         format!(
-            "  transist runs gate approve {} --actor \"Reviewer <reviewer@example.com>\" --reason \"Reviewed output and approved\"",
+            "  transist runs gate request-changes {} --reason \"...\"",
             root_run_id
         ),
-        format!(
-            "  transist runs gate request-changes {} --actor \"Reviewer <reviewer@example.com>\" --reason \"...\"",
-            root_run_id
-        ),
-        format!(
-            "  transist runs gate reject {} --actor \"Reviewer <reviewer@example.com>\" --reason \"stop the run\"",
-            root_run_id
-        ),
+        format!("  transist runs gate reject {}", root_run_id),
     ]
 }
 
@@ -307,7 +306,7 @@ fn render_gate_request_changes_action_line(
         .and_then(|workflow| enclosing_loop_step_summary(workflow, gate_step_id))
         .is_some()
     {
-        "request-changes: rerun this cycle with an optional reason"
+        "request-changes: rerun this cycle with a comment"
     } else {
         "request-changes: rerun the preceding work"
     };

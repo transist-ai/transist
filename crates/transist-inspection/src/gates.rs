@@ -154,11 +154,29 @@ pub(crate) fn build_gates(
 
     let mut gates = Vec::new();
     for step in &recipe.steps {
-        if !is_manual_gate_step(step) {
+        let Some(kind) = transist_protocol::runtime::GateKind::from_execution(&step.execution)
+        else {
             continue;
-        }
+        };
         let gate_id = gate_id_for_step(step);
         let step_state = record.steps.get(&step.id);
+        let skip = if kind == transist_protocol::runtime::GateKind::Signoff {
+            step_state
+                .and_then(|state| state.last_result.as_ref())
+                .and_then(|result| {
+                    match result
+                        .output
+                        .get(transist_core::GATE_MODE_SKIP)
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        Some("standalone") => Some("skipped_standalone"),
+                        Some("development") => Some("skipped_development"),
+                        _ => None,
+                    }
+                })
+        } else {
+            None
+        };
         let mut current_request = None;
         let mut applied_request = None;
         if let Some(state) = step_state
@@ -290,7 +308,9 @@ pub(crate) fn build_gates(
                     .as_ref()
                     .is_some_and(|request| decision.review_request.as_ref() == Some(request))
         });
-        let status = if document_gate && current_review.is_none() {
+        let status = if let Some(skip) = skip {
+            skip.into()
+        } else if document_gate && current_review.is_none() {
             match step_state.map(|s| s.status) {
                 Some(KernelStepStatus::Failed) => "failed".into(),
                 Some(KernelStepStatus::Canceled) => "canceled".into(),
@@ -300,22 +320,29 @@ pub(crate) fn build_gates(
             status
         };
         gates.push(InspectionGate {
+            kind: (recipe.gate_contract_version
+                == transist_protocol::runtime::GATE_CONTRACT_VERSION)
+                .then_some(kind),
             gate_id: gate_id.clone(),
             status,
             step_id: step.id.clone(),
             created_at_ms: step_state.and_then(|state| state.started_at_ms),
-            decision: verified_decision.or_else(|| {
-                decision
-                    .filter(|_| selected_request.is_none())
-                    .map(|decision| InspectionGateDecision {
-                        verified: None,
-                        review_request: decision.review_request.clone(),
-                        state: normalize_gate_decision(&decision.decision).to_string(),
-                        actor: decision.actor.clone(),
-                        reason: decision.reason.clone(),
-                        decided_at_ms: decision.decided_at_ms,
-                    })
-            }),
+            decision: if skip.is_some() {
+                None
+            } else {
+                verified_decision.or_else(|| {
+                    decision
+                        .filter(|_| selected_request.is_none())
+                        .map(|decision| InspectionGateDecision {
+                            verified: None,
+                            review_request: decision.review_request.clone(),
+                            state: normalize_gate_decision(&decision.decision).to_string(),
+                            actor: decision.actor.clone(),
+                            reason: decision.reason.clone(),
+                            decided_at_ms: decision.decided_at_ms,
+                        })
+                })
+            },
             decision_history: history_by_gate.get(&gate_id).cloned().unwrap_or_default(),
             request_summary,
         });
@@ -427,7 +454,7 @@ pub(crate) fn is_manual_gate_step(step: &RecipeStep) -> bool {
     matches!(
         &step.execution,
         transist_protocol::StepExecutionDescriptor::Control { primitive }
-            if primitive == "control.gate.manual"
+            if transist_protocol::runtime::GateKind::from_primitive(primitive).is_some()
     )
 }
 

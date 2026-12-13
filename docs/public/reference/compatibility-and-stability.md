@@ -2,7 +2,7 @@
 
 ## Pre-1.0 (Public Beta) Policy
 
-Transist `0.1.6` is a public beta patch release. No surface is called stable or
+Transist `0.2.0` is a public beta minor release. No surface is called stable or
 production-ready before `1.0.0`.
 
 - Patch releases do not intentionally break documented surfaces except for an
@@ -11,9 +11,9 @@ production-ready before `1.0.0`.
   changelog entry, release note, migration guidance, and contract-fixture updates.
 - Versioned public surfaces are protected within the current minor line.
 - Schema and protocol `v1` identifiers are format versions, not SemVer stability
-  promises. Runtime, admin, and server use `0.1.6`; bundled plugins, workflows,
+  promises. Runtime, admin, and server use `0.2.0`; bundled plugins, workflows,
   modules, and exact catalog pins remain `0.1.0`. See the
-  [current release notes](../releases/0.1.6.md) and the
+  [current release notes](../releases/0.2.0.md) and the
   [0.1.1 release notes](../releases/0.1.1.md) for loop-routing adoption and recovery.
 
 ## Versioned Public Surfaces
@@ -77,10 +77,10 @@ It is not validation, authorization, readiness, semantic equivalence, or executi
 consent. Optional omitted inputs bind as null (`unset_null`); opaque external
 output is never reinterpreted as executable workflow syntax.
 
-## Gate Authorization Wire Formats (Next Minor)
+## Gate Authorization Wire Formats
 
-New compiled recipes and run records pin `gate_contract_version: 1`. The next
-minor can inspect old state and verify its evidence, but cannot prepare from an
+Compiled recipes and run records pin `gate_contract_version: 1`. The runtime
+can inspect old state and verify its evidence, but cannot prepare from an
 old compiled recipe or start, retry, resume, replay, rerun, clean up, or decide
 an old run. Preserve the matching binary and home for old runs. To adopt the
 new contract, install reviewed workflow definitions and start a fresh run in a

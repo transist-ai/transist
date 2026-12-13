@@ -844,6 +844,9 @@ pub struct InspectionGateDecision {
 /// Inspection view of a manual gate step.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InspectionGate {
+    /// Authored gate kind. Historical rows may not carry this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<transist_protocol::runtime::GateKind>,
     /// Stable gate id.
     pub gate_id: String,
     /// Gate status string.
@@ -1100,6 +1103,7 @@ mod tests {
             cleanup: None,
             active_lease: None,
             blocked_gates: vec![InspectionGate {
+                kind: None,
                 gate_id: "review".to_string(),
                 status: "blocked".to_string(),
                 step_id: "step-1".to_string(),

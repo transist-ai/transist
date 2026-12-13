@@ -242,9 +242,7 @@ impl SuggestedActionExecution {
 
     pub(crate) fn reason_prompt(&self) -> Option<&'static str> {
         match self {
-            Self::Approve { .. } => Some("Approval reason (required)"),
-            Self::Reject { .. } => Some("Reject reason (required)"),
-            Self::RequestChanges { .. } => Some("Request-changes reason (required)"),
+            Self::RequestChanges { .. } => Some("Request changes comment (required)"),
             _ => None,
         }
     }
@@ -401,7 +399,7 @@ pub(crate) fn gate_suggested_actions(
             run_id: root_run_id.to_string(),
             gate_id: None,
             actor: actor.map(str::to_string),
-            reason: Some("Reviewed output and approved".to_string()),
+            reason: None,
         }),
         SuggestedAction::new(SuggestedActionExecution::RequestChanges {
             run_id: root_run_id.to_string(),
@@ -413,7 +411,7 @@ pub(crate) fn gate_suggested_actions(
             run_id: root_run_id.to_string(),
             gate_id: None,
             actor: actor.map(str::to_string),
-            reason: Some("stop the run".to_string()),
+            reason: None,
         }),
     ];
     if let Some(gate_run_id) = gate_run_id {

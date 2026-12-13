@@ -10,6 +10,17 @@
 - Add an opt-in, status-only gate summary for managed inspection snapshots.
   See the [draft next-minor release notes](docs/developer/next-minor-gate-authorization.md).
 
+## [0.2.0] — Feedback and Sign-off Gates
+
+- `control.gate.manual` records direct feedback. Actor identity is optional;
+  only Request changes requires a comment.
+- `control.gate.signoff` requires signed approval or rejection in governed mode.
+  Standalone and development modes record a skip and continue.
+- Definitions must replace `with.verified_authorization`. Old runs remain
+  inspectable but cannot execute under the new gate contract.
+
+See the [release notes](docs/public/releases/0.2.0.md) for adoption and recovery.
+
 ## [0.1.6] — Run Inspection and Document Review
 
 - Open stderr directly from a failed step when it was captured, and page

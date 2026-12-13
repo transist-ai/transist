@@ -191,6 +191,7 @@ pub(crate) fn map_gate_summary(
         super::ApiProblem::log_and_storage_query_failure("gate_review_documents", e)
     })?;
     Ok(GateSummary {
+        kind: gate.kind,
         review_documents,
         run_id: run_id.into(),
         gate_id: gate.gate_id,

@@ -74,6 +74,9 @@ pub(crate) fn build_persisted_gate_step_output_blocks(
     let Some(decision) = gate.decision.as_ref() else {
         return Ok(Vec::new());
     };
+    if decision.verified.is_some() {
+        return Ok(Vec::new());
+    }
     let Some(anchor_step_id) =
         progress_top_level_step_id(root_run_id, &actionable.run_id, &gate.step_id)
     else {

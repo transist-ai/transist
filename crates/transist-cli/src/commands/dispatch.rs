@@ -1032,7 +1032,9 @@ pub(crate) fn dispatch(
                             transist::GateDecision::RequestChanges,
                         ),
                     };
-                    if context.gate_authorization_required(&run_id)? {
+                    if context.waiting_gate_disposition(&run_id)?
+                        != transist::GateDisposition::FeedbackWait
+                    {
                         bail!(
                             "verified gate decision required: use 'transist runs gate request', 'transist-admin gate sign', then 'transist runs gate submit'"
                         );

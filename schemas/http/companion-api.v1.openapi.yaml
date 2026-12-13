@@ -1021,13 +1021,14 @@ components:
       additionalProperties: false
       required: [run_id, gate_id, status, step_id, request_summary, review_documents]
       properties:
+        kind: { type: string, enum: [feedback, signoff] }
         review_documents:
           type: array
           description: Exact request revisions, never refreshed from latest heads. Compact tree rows omit members; follow metadata for member links.
           items: { $ref: "#/components/schemas/ManagedDocument" }
         run_id: { type: string }
         gate_id: { type: string }
-        status: { type: string }
+        status: { type: string, description: "A sign-off mode skip is skipped_standalone or skipped_development and has no current decision." }
         step_id: { type: string }
         created_at: { type: string, format: date-time, nullable: true }
         decision: { $ref: "#/components/schemas/GateDecision" }

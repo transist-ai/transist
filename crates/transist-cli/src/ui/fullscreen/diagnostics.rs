@@ -872,6 +872,7 @@ pub(super) mod tests {
     fn blocked_manual_gate_has_a_persisted_diagnostic() {
         let mut detail = run_detail("run-1", "run-1", "blocked");
         detail.blocked_gates.push(transist::InspectionGate {
+            kind: None,
             gate_id: "review".to_string(),
             status: "blocked".to_string(),
             step_id: "approve".to_string(),

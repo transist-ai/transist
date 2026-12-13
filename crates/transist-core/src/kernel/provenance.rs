@@ -192,6 +192,19 @@ fn build_run_provenance_record(
         providers,
         external_transfer_summary: collect_external_transfer_summary(run_store, home_dir, record)?,
         approval_summary: approvals,
+        signoff_mode_skips: record
+            .steps
+            .iter()
+            .filter_map(|(id, step)| {
+                let mode = step
+                    .last_result
+                    .as_ref()?
+                    .output
+                    .get(crate::GATE_MODE_SKIP)?
+                    .as_str()?;
+                matches!(mode, "standalone" | "development").then(|| (id.clone(), mode.to_owned()))
+            })
+            .collect(),
         decision: if denied.is_some() {
             "denied".to_string()
         } else {

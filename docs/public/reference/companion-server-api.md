@@ -71,6 +71,11 @@ and exact grant. The existing decision time is the runtime's acceptance time.
 Decisions without this record are self-asserted. The companion does not export
 signed files or provide any write route. Use the local CLI to export a receipt.
 
+New gate rows identify the authored `kind` as `feedback` or `signoff`.
+`skipped_standalone` and `skipped_development` mean that a sign-off continued
+without an approval. A skip has no decision or authorization object. Historical
+rows may omit `kind`.
+
 ### Timer Fields and Semantics
 
 Run and step metrics expose three timer meanings:

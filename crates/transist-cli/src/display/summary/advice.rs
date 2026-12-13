@@ -163,17 +163,18 @@ fn build_compact_run_status_advice_with_progress(
                     })
                     .flatten();
                 if let Some(context) = context {
-                    let actions = match context.gate_authorization_required(&actionable.root_run_id)
-                    {
-                        Ok(true) => {
+                    use transist::GateDisposition::{FeedbackWait, ModeSkip, SignedWait};
+                    let actions = match context.waiting_gate_disposition(&actionable.root_run_id) {
+                        Ok(SignedWait) => {
                             detail_lines.push("Signed decision required.".into());
                             super::actions::verified_gate_actions(&actionable.root_run_id)
                         }
-                        Ok(false) => gate_suggested_actions(
+                        Ok(FeedbackWait) => gate_suggested_actions(
                             &actionable.root_run_id,
                             None,
                             gate_actor.as_deref(),
                         ),
+                        Ok(ModeSkip(_)) => Vec::new(),
                         Err(error) => {
                             detail_lines.push(format!("Gate actions unavailable: {error:#}"));
                             Vec::new()

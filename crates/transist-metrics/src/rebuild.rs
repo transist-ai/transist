@@ -667,7 +667,8 @@ fn step_descriptor(step: &RecipeStep) -> StepDescriptor {
             step_kind: "control".to_string(),
             adapter_kind: None,
             action: Some(primitive.clone()),
-            is_manual_gate: primitive == "control.gate.manual",
+            is_manual_gate: transist_protocol::runtime::GateKind::from_primitive(primitive)
+                .is_some(),
         },
         transist_protocol::StepExecutionDescriptor::Subflow { .. } => StepDescriptor {
             step_kind: "subflow".to_string(),
