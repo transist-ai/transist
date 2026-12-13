@@ -164,6 +164,8 @@ pub struct ExplanationContract {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExplanationGate {
+    /// Explicit authored gate kind, independent of home or policy.
+    pub kind: crate::runtime::GateKind,
     /// Literal runtime gate name (defaults to the authored step id).
     pub gate_id: String,
     /// Root-lexical document names that a future gate would review.

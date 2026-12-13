@@ -27,6 +27,13 @@ pub(crate) fn validate_cleanup_step(
     known_vars: &BTreeSet<String>,
     snapshot: Option<&WorkflowDefinitionSnapshot>,
 ) -> Result<()> {
+    if step.with.contains_key("verified_authorization") {
+        bail!(
+            "cleanup step '{}': {}",
+            step.id,
+            transist_protocol::runtime::LEGACY_GATE_FLAG_ERROR
+        );
+    }
     if step.id.trim().is_empty() {
         bail!("flow.cleanup[{step_idx}].id cannot be empty");
     }

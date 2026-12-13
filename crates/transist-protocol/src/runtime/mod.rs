@@ -379,7 +379,8 @@ pub fn require_gate_contract_version(version: u32) -> Result<(), String> {
 }
 
 /// The authored role of a gate, independent of policy and stored evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum GateKind {
     /// Direct implementation feedback.
     Feedback,
@@ -388,13 +389,19 @@ pub enum GateKind {
 }
 
 impl GateKind {
+    /// Returns the authored and compiled wire name of the gate.
+    pub const fn as_primitive(self) -> &'static str {
+        match self {
+            Self::Feedback => "control.gate.manual",
+            Self::Signoff => "control.gate.signoff",
+        }
+    }
+
     /// Classifies a control primitive by its exact wire name.
     pub fn from_primitive(primitive: &str) -> Option<Self> {
-        match primitive {
-            "control.gate.manual" => Some(Self::Feedback),
-            "control.gate.signoff" => Some(Self::Signoff),
-            _ => None,
-        }
+        [Self::Feedback, Self::Signoff]
+            .into_iter()
+            .find(|kind| kind.as_primitive() == primitive)
     }
 
     /// Classifies only persisted control steps, never invoke or subflow steps.
@@ -405,6 +412,9 @@ impl GateKind {
         }
     }
 }
+
+/// Diagnostic shared by authoring and preparation when the removed flag is present.
+pub const LEGACY_GATE_FLAG_ERROR: &str = "with.verified_authorization was removed; use control.gate.manual for feedback or control.gate.signoff for signed approval";
 
 /// Fully compiled workflow recipe consumed by the runtime kernel.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

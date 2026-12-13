@@ -63,6 +63,7 @@
     },
     "test_mode": { "type": "boolean" },
     "capability_authority_version": { "type": "integer", "minimum": 0, "maximum": 1 },
+    "gate_contract_version": { "type": "integer", "minimum": 0, "description": "Only revision 1 supports execution. Missing and unknown revisions are inspection-only." },
     "created_at_ms": { "type": "integer", "minimum": 0 },
     "updated_at_ms": { "type": "integer", "minimum": 0 }
   },

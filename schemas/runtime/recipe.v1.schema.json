@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://transist.dev/schemas/runtime/recipe.v1.schema.json",
+  "title": "Transist executable recipe gate contract v1",
+  "description": "Gate contract for an executable compiled recipe and its embedded recipes. Other compiled metadata is outside this schema's scope.",
+  "type": "object",
+  "required": ["schema", "gate_contract_version", "workflow", "steps"],
+  "properties": {
+    "schema": { "const": "transist.recipe.v1" },
+    "gate_contract_version": { "const": 1 },
+    "workflow": { "type": "object", "required": ["id", "version"] },
+    "steps": { "type": "array", "items": { "$ref": "#/$defs/step" } },
+    "cleanup": {
+      "type": "array",
+      "items": { "type": "object", "required": ["step"], "properties": { "step": { "$ref": "#/$defs/step" } } }
+    }
+  },
+  "$defs": {
+    "step": {
+      "type": "object",
+      "required": ["id", "execution"],
+      "properties": {
+        "id": { "type": "string" },
+        "with": { "type": "object", "not": { "required": ["verified_authorization"] } },
+        "execution": {
+          "type": "object",
+          "required": ["kind"],
+          "properties": { "kind": { "enum": ["control", "invoke", "subflow"] } },
+          "allOf": [
+            { "if": { "properties": { "kind": { "const": "control" } } }, "then": { "required": ["primitive"], "properties": { "primitive": { "type": "string" } } } },
+            { "if": { "properties": { "kind": { "const": "subflow" } } }, "then": { "required": ["recipe"], "properties": { "recipe": { "$ref": "#" } } } }
+          ]
+        }
+      },
+      "if": { "properties": { "execution": { "required": ["primitive"], "properties": { "kind": { "const": "control" }, "primitive": { "enum": ["control.gate.manual", "control.gate.signoff"] } } } } },
+      "then": { "properties": { "with": { "$ref": "../workflow.schema.json#/$defs/gateWith" } } },
+      "else": { "properties": { "with": { "not": { "required": ["review_documents"] } } } }
+    }
+  }
+}

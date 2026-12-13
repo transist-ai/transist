@@ -379,8 +379,10 @@ impl Builder<'_> {
             }
             StepExecutionDescriptor::Control { primitive } => {
                 result.action = Some(primitive.clone());
-                if primitive == "control.gate.manual" {
+                if let Some(kind) = transist_protocol::runtime::GateKind::from_primitive(primitive)
+                {
                     result.gate = Some(ExplanationGate {
+                        kind,
                         gate_id: crate::compile::gates::effective_gate_id(authored)?,
                         review_documents: serde_json::from_value(
                             result

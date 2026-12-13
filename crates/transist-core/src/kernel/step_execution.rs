@@ -193,7 +193,11 @@ impl RuntimeKernel {
         let mut output = serde_json::json!({ "primitive": primitive });
         let mut stderr = String::new();
 
-        if primitive == ControlStepKind::GateManual.as_wire_str() {
+        if primitive == ControlStepKind::GateSignoff.as_wire_str() {
+            // Until the sign-off state machine is wired, this control must never fall through.
+            status = "failed".to_string();
+            stderr = "sign-off execution is not available in this build".to_string();
+        } else if primitive == ControlStepKind::GateManual.as_wire_str() {
             match validated_gate_id_for_step(step) {
                 Ok(gate_id) => {
                     output["gate_id"] = serde_json::Value::String(gate_id.clone());

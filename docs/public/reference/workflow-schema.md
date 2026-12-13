@@ -153,7 +153,7 @@ steps:
 ```
 
 `review_documents` is a duplicate-free array of literal declared document names,
-reserved for manual gates. Unknown names, malformed requests, unknown gate steps,
+reserved for feedback and sign-off gates. Unknown names, malformed requests, unknown gate steps,
 gates that do not review that document, and cross-recipe gate references fail
 compilation. `reviewed_by` names the **step ID**, not `gate_id`. A module may use
 shared root documents but must declare its own lexical gate; an ancestor or sibling
@@ -457,7 +457,7 @@ resolved runtime descriptor and plugin pin for recovery and replay.
 
 #### Manual-gate decision binding
 
-An invoke step can request the latest immutable decision from one manual-gate
+An invoke step can request the latest immutable decision from one gate
 step in the same workflow or module:
 
 ```yaml
@@ -472,7 +472,7 @@ steps:
       gate_id: implementation-review
 ```
 
-`gate_decision.step` must name a `control.gate.manual` step in the same
+`gate_decision.step` must name a `control.gate.manual` or `control.gate.signoff` step in the same
 compiled recipe. Compilation freezes the target step id, its effective
 `gate_id`, and the receiving action field declared by that action's
 `transist_gate_decision_v1` manifest binding. The action must not set that
@@ -800,7 +800,12 @@ Used to manage the flow of the workflow itself.
 
 - **`control.noop`**: Does nothing. Often used as a placeholder or a target for `if` and `loop` blocks.
 - **`control.finish`**: Stops the workflow immediately and marks it as a success.
-- **`control.gate.manual`**: Pauses the workflow and waits for a human decision.
+- **`control.gate.manual`**: A feedback gate for approving, rejecting, or requesting changes.
+- **`control.gate.signoff`**: A sign-off gate for signed approval or rejection in a governed home.
+
+Both forms work in root workflows and modules. Use `control.gate.manual` for
+routine feedback. Use `control.gate.signoff` before an action that requires
+signed approval. Remove `with.verified_authorization`; both values are rejected.
 
 ```yaml
 - id: wait_for_review
@@ -820,9 +825,10 @@ an unknown or tampered decision value fails closed instead of being treated as a
 pass. Consumed decisions are removed through a descriptor-anchored delete and
 directory sync so they can never reappear after a crash.
 
-For a gate referenced by `gate_decision`, `gate_id` must be a literal. This
-lets compilation freeze the identity that the runtime later validates against
-append-only decision history.
+Each gate ID must be literal and unique within its workflow or module, across
+both kinds. The runtime projects exact `approval:request` and `approval:decide`
+capabilities for each gate. A child gate keeps its own capability resource,
+and the root workflow owns the policy decision. Compilation grants no authority.
 
 ### 3. Module Step (Package-Local Reuse)
 

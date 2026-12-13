@@ -628,18 +628,21 @@ pub(crate) fn validated_gate_id_for_step(
     Ok(gate_id)
 }
 
-/// Validates the effective gate id of every manual gate step in a recipe,
+/// Validates the effective gate id of every gate step in a recipe,
 /// failing closed before run birth.
 pub(crate) fn validate_recipe_gate_ids(recipe: &Recipe) -> anyhow::Result<()> {
     transist_protocol::validate_document_reviews(recipe).map_err(anyhow::Error::msg)?;
-    for step in recipe.steps.iter().filter(|step| {
-        matches!(
-            &step.execution,
-            StepExecutionDescriptor::Control { primitive }
-                if primitive == crate::ControlStepKind::GateManual.as_wire_str()
-        )
-    }) {
-        validated_gate_id_for_step(step)?;
+    let mut gate_ids = BTreeSet::new();
+    for step in &recipe.steps {
+        if transist_protocol::runtime::GateKind::from_execution(&step.execution).is_some() {
+            let id = validated_gate_id_for_step(step)?;
+            if !gate_ids.insert(id.clone()) {
+                bail!("gate_id '{id}' is shared by gate steps in the same scope");
+            }
+        }
+        if let StepExecutionDescriptor::Subflow { recipe } = &step.execution {
+            validate_recipe_gate_ids(recipe)?;
+        }
     }
     Ok(())
 }

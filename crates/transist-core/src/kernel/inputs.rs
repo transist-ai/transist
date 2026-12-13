@@ -712,16 +712,9 @@ fn authority_projection_for_recipe_step(
             Ok(CapabilityProjection { requests, sources })
         }
         StepExecutionDescriptor::Control { primitive }
-            if primitive == crate::ControlStepKind::GateManual.as_wire_str() =>
+            if transist_protocol::runtime::GateKind::from_primitive(primitive).is_some() =>
         {
-            let gate_id = step
-                .with
-                .get("gate_id")
-                .and_then(|value| match value {
-                    KernelValue::String(value) if !value.trim().is_empty() => Some(value.clone()),
-                    _ => None,
-                })
-                .unwrap_or_else(|| step.id.clone());
+            let gate_id = super::gates::validated_gate_id_for_step(step)?;
             let resource = format!("{}/{}", recipe.workflow.id, gate_id);
             let request = transist_protocol::CapabilityRequest::new(
                 transist_protocol::CapabilityName::Approval,
