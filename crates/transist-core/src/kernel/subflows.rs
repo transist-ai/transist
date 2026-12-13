@@ -815,6 +815,9 @@ fn run_tree_has_pending_gate_decision(
     let Ok(Some(record)) = load_run_record(store, run_id) else {
         return false;
     };
+    if !record.pending_feedback_cleanup.is_empty() {
+        return true;
+    }
     record.steps.values().any(|step| {
         if super::gate_requests::has_signed_gate_receipt(store, step) {
             return true;

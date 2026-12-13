@@ -203,6 +203,9 @@ impl RuntimeKernel {
                     .map(|(id, record)| (Some(id), record)));
             }
         }
+        if run.pending_feedback_cleanup.contains_key(&step.id) {
+            return Ok(None);
+        }
         let mut feedback = load_gate_decision_record(
             self.services.run_store.as_ref(),
             home,
@@ -306,7 +309,6 @@ impl RuntimeKernel {
             if step_state.status != KernelStepStatus::Runnable {
                 continue;
             }
-            let gate_id = validated_gate_id_for_step(step)?;
             let decision = self
                 .gate_decision_for_execution(home_dir, record, step, step_state)?
                 .filter(|(_, decision)| decision.decision == "request_changes");
@@ -339,11 +341,12 @@ impl RuntimeKernel {
                         .context("missing request-changes review request")?;
                     self.validate_review_decision_history(home_dir, &decision, &request)?;
                 }
-                blocked_gate_steps.push((step.id.clone(), gate_id, request_id));
+                blocked_gate_steps.push((step.id.clone(), request_id, decision));
             }
         }
 
-        for (blocked_gate_step_id, gate_id, request_id) in blocked_gate_steps {
+        let mut committed_feedback_reset = false;
+        for (blocked_gate_step_id, request_id, decision) in blocked_gate_steps {
             let mut reset_any_loop = false;
             for loop_step in recipe.steps.iter().filter(|step| {
                 loop_body_steps(step)
@@ -366,17 +369,62 @@ impl RuntimeKernel {
                         .applied_gate_requests
                         .insert(blocked_gate_step_id, request_id);
                 } else if clear_decisions {
-                    consume_gate_decision_record(
-                        self.services.run_store.as_ref(),
-                        home_dir,
-                        run_id,
-                        &gate_id,
-                    )?;
+                    record
+                        .pending_feedback_cleanup
+                        .insert(blocked_gate_step_id, feedback_cleanup_digest(&decision)?);
+                    committed_feedback_reset = true;
                 }
             }
         }
 
+        if committed_feedback_reset {
+            // A reset is re-enterable even after the active decision file is removed.
+            record.status = KernelRunStatus::Running;
+            record.updated_at_ms = self.services.clock.now_unix_ms();
+            persist_run_record(self.services.run_store.as_ref(), record)?;
+            crate::check_fault(crate::FAULT_GATE_LOOP_RESET)?;
+        }
+        if clear_decisions {
+            self.finish_feedback_cleanup(home_dir, recipe, record)?;
+        }
         Ok(())
+    }
+
+    pub(super) fn finish_feedback_cleanup(
+        &self,
+        home: &Path,
+        recipe: &Recipe,
+        record: &mut PersistedRunRecord,
+    ) -> Result<()> {
+        if record.pending_feedback_cleanup.is_empty() {
+            return Ok(());
+        }
+        let store = self.services.run_store.as_ref();
+        for (step_id, digest) in &record.pending_feedback_cleanup {
+            let step = recipe
+                .steps
+                .iter()
+                .find(|step| {
+                    &step.id == step_id
+                        && GateKind::from_execution(&step.execution) == Some(GateKind::Feedback)
+                })
+                .context("pending feedback cleanup does not name a feedback gate")?;
+            let gate_id = validated_gate_id_for_step(step)?;
+            if let Some(mut decision) =
+                load_gate_decision_record(store, home, &record.run_id, &gate_id)?
+            {
+                normalize_feedback_decision(&mut decision)?;
+                if decision.step_id != *step_id
+                    || decision.decision != "request_changes"
+                    || feedback_cleanup_digest(&decision)? != *digest
+                {
+                    bail!("pending feedback cleanup does not match the active decision");
+                }
+                consume_gate_decision_record(store, home, &record.run_id, &gate_id)?;
+            }
+        }
+        record.pending_feedback_cleanup.clear();
+        persist_run_record(store, record)
     }
 
     pub(crate) fn prepare_approved_gate_reentry(
@@ -732,6 +780,10 @@ pub(crate) fn loop_body_steps(step: &transist_protocol::RecipeStep) -> Vec<Strin
             _ => None,
         })
         .collect()
+}
+
+fn feedback_cleanup_digest(decision: &transist_protocol::GateDecisionRecord) -> Result<String> {
+    Ok(super::sha256_hex(&serde_json::to_vec(decision)?))
 }
 
 pub(crate) fn load_gate_decision_record(

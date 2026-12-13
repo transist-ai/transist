@@ -776,6 +776,9 @@ pub struct PersistedRunRecord {
     /// Applied signed loop-reset decisions keyed by the gate step. Stored with the reset state.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub applied_gate_requests: BTreeMap<String, String>,
+    /// Feedback decision digests whose loop resets committed but whose active files may remain.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending_feedback_cleanup: BTreeMap<String, String>,
     /// Persisted trusted-execution decision for this run when the mode is enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust_decision: Option<TrustDecisionRecord>,
@@ -866,6 +869,7 @@ impl PersistedRunRecord {
             trusted_execution_mode: false,
             verified_gate_authorization: false,
             applied_gate_requests: BTreeMap::new(),
+            pending_feedback_cleanup: BTreeMap::new(),
             trust_decision: None,
             local_only_mode: false,
             runtime_mode: default_runtime_mode(),

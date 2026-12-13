@@ -2361,12 +2361,13 @@ impl RuntimeKernel {
         &self,
         paths: RuntimePaths<'_>,
         recipe: &Recipe,
-        record: PersistedRunRecord,
+        mut record: PersistedRunRecord,
         lease: LeaseHandle,
         options: ExecuteLoadedRunOptions,
     ) -> Result<KernelRunSummary> {
         let control_watcher = self.start_control_watcher(paths.home_dir, &lease);
         let result = (|| {
+            self.finish_feedback_cleanup(paths.home_dir, recipe, &mut record)?;
             let recovered = self.prepare_loaded_run_recovery(
                 paths.home_dir,
                 recipe,

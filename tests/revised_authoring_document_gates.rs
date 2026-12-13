@@ -248,6 +248,49 @@ fn verified_gate() -> String {
 }
 
 #[test]
+fn gate_remediation_recovers_feedback_reset_with_or_without_active_record() {
+    for (nested, remove) in [(false, false), (false, true), (true, false), (true, true)] {
+        let f = Fixture::new();
+        let loop_step = "  - id: repeat\n    control: control.noop\n    loop:\n      body: [{ref: review}]\n      until: 'steps.review.out.decision == \"approved\"'\n      max_iters: 3\n";
+        let owner = if nested {
+            fs::write(f.root.join("child.yaml"), format!("schema: transist.module.v1\nid: child\nversion: 0.1.0\nsteps:\n{loop_step}{GATE}{CONSUME}")).unwrap();
+            f.start(
+                "modules: {child: {path: child.yaml}}\n",
+                "  - id: child\n    module: child\n",
+            );
+            "run__child"
+        } else {
+            f.start("", &format!("{loop_step}{GATE}{CONSUME}"));
+            "run"
+        };
+        let run_root = f.ctx.run_root(owner).unwrap();
+        let state = || read(&run_root.join("state.json"));
+        f.decide(GateDecision::RequestChanges);
+        transist_core::set(transist_core::FAULT_GATE_LOOP_RESET);
+        let interrupted = f.ctx.run_started_run(owner);
+        transist_core::clear();
+        assert!(interrupted.is_err());
+        assert_eq!(state()["steps"]["review"]["executions"], 1);
+        assert!(state()["pending_feedback_cleanup"]["review"].is_string());
+        let active = run_root.join("gates/operator-review.json");
+        assert!(active.exists());
+        if remove {
+            fs::remove_file(&active).unwrap();
+        }
+        assert_eq!(f.resume(), "blocked");
+        assert_eq!(state()["steps"]["review"]["executions"], 2);
+        assert!(state().get("pending_feedback_cleanup").is_none());
+        assert!(!active.exists());
+        assert_eq!(
+            fs::read_dir(run_root.join("gates/history"))
+                .unwrap()
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
 fn gate_split_operator_walkthrough_waits_or_skips_before_the_marker() {
     let loop_and_gate = r#"  - id: repeat
     control: control.noop

@@ -30,6 +30,11 @@ This contract protects the local runtime behavior that must not drift silently w
 
 ### Gate contract revision
 
+- Request changes commits the loop reset and the accepted decision's digest
+  together before removing the active decision. Restart removes only the
+  matching decision and continues the committed reset. Older state without a
+  cleanup marker keeps its original meaning; history alone is not replayed.
+
 - Direct kernel prepare, start, and execute calls validate the gate contract of
   the entire recipe tree before resolving authority or acquiring a run lease.
 
