@@ -27,7 +27,7 @@
           "required": ["kind"],
           "properties": { "kind": { "enum": ["control", "invoke", "subflow"] } },
           "allOf": [
-            { "if": { "properties": { "kind": { "const": "control" } } }, "then": { "required": ["primitive"], "properties": { "primitive": { "type": "string" } } } },
+            { "if": { "properties": { "kind": { "const": "control" } } }, "then": { "required": ["primitive"], "properties": { "primitive": { "enum": ["control.noop", "control.finish", "control.gate.manual", "control.gate.signoff"] } } } },
             { "if": { "properties": { "kind": { "const": "subflow" } } }, "then": { "required": ["recipe"], "properties": { "recipe": { "$ref": "#" } } } }
           ]
         }

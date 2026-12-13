@@ -122,6 +122,32 @@ fn admin_fixture_root() -> PathBuf {
 }
 
 #[test]
+fn gate_remediation_rejects_misspelled_signoff_in_workflow_and_module() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    transist::init_home_dir_with_mode(&home, transist::RuntimeOperatingMode::Standalone).unwrap();
+    let context = transist::TransistContext::with_home(temp.path(), &home);
+    let flow = temp.path().join("workflow.yaml");
+    let steps = "steps:\n- id: review\n  control: control.gate.signof\n- id: successor\n  control: control.finish\n";
+    fs::write(
+        &flow,
+        format!("schema: transist.flow.v1\nid: demo\nversion: 0.1.0\n{steps}"),
+    )
+    .unwrap();
+    let error = context.compile_flow_file(&flow).unwrap_err();
+    assert!(format!("{error:#}").contains("unsupported control primitive 'control.gate.signof'"));
+
+    fs::write(
+        temp.path().join("child.yaml"),
+        format!("schema: transist.module.v1\nid: child\nversion: 0.1.0\n{steps}"),
+    )
+    .unwrap();
+    fs::write(&flow, "schema: transist.flow.v1\nid: demo\nversion: 0.1.0\nmodules: {child: {path: child.yaml}}\nsteps: [{id: child, module: child}]\n").unwrap();
+    let error = context.compile_flow_file(&flow).unwrap_err();
+    assert!(format!("{error:#}").contains("unsupported control primitive 'control.gate.signof'"));
+}
+
+#[test]
 fn gate_split_compile_projects_exact_root_and_child_gate_contracts() {
     use transist_protocol::{
         CapabilityName, CapabilityRequest, StepExecutionDescriptor, runtime::GateKind,

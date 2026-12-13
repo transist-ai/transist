@@ -804,8 +804,9 @@ Used to manage the flow of the workflow itself.
 - **`control.gate.signoff`**: A sign-off gate for signed approval or rejection in a governed home.
 
 Both forms work in root workflows and modules. Use `control.gate.manual` for
-routine feedback. Use `control.gate.signoff` before an action that requires
-signed approval. Remove `with.verified_authorization`; both values are rejected.
+routine feedback. Use `control.gate.signoff` before an action that requires signed
+approval. Unknown control names are rejected at compilation and before execution,
+including in embedded recipes. Remove `with.verified_authorization`.
 
 ```yaml
 - id: wait_for_review

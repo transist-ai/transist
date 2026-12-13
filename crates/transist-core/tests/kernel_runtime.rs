@@ -3343,6 +3343,55 @@ fn unsupported_contract_versions_reject_all_reentry_without_mutation() {
 }
 
 #[test]
+fn gate_remediation_rejects_compiled_unknown_control_before_dispatch() {
+    let execution = Arc::new(RecordingExecution::default());
+    let store = Arc::new(MemoryRunStore::default());
+    let kernel = test_kernel(
+        execution.clone(),
+        store.clone(),
+        Arc::new(RecordingEvents::default()),
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let home = test_home_dir(&temp);
+    for (id, steps) in [
+        (
+            "root",
+            vec![
+                control_step("review", "control.gate.signof", BTreeMap::new()),
+                invoke_step("marker"),
+            ],
+        ),
+        (
+            "nested",
+            vec![
+                subflow_step(
+                    "child",
+                    recipe(
+                        "child",
+                        vec![control_step(
+                            "review",
+                            "control.gate.signof",
+                            BTreeMap::new(),
+                        )],
+                        None,
+                    ),
+                ),
+                invoke_step("marker"),
+            ],
+        ),
+    ] {
+        let error = kernel
+            .execute_recipe(temp.path(), &home, &recipe("demo", steps, None), Some(id))
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("unsupported control primitive 'control.gate.signof'")
+        );
+    }
+    assert!(execution.invocations().is_empty());
+    assert!(store.runs.lock().unwrap().is_empty());
+}
+
+#[test]
 fn gate_split_version_kernel_refuses_missing_and_unknown_run_revisions() {
     for version in [0, 2, u32::MAX] {
         assert_unsupported_contract_reentry("gate_contract_version", version, true, true);

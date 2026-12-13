@@ -84,6 +84,14 @@ pub(crate) fn validate_step(
         validate_no_set_field(step, step_idx, "control")?;
         validate_no_plugin_version_field(step, step_idx, "control")?;
         let control = step.control.as_deref().unwrap_or_default().trim();
+        if !control.is_empty()
+            && !transist_protocol::runtime::is_supported_control_primitive(control)
+        {
+            bail!(
+                "step '{}': unsupported control primitive '{control}'",
+                step.id
+            );
+        }
         if control.is_empty() {
             bail!("flow.steps[{step_idx}].control is required");
         }

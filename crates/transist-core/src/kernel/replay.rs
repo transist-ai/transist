@@ -101,6 +101,9 @@ impl RuntimeKernel {
             )
         })?;
         parsed.require_gate_contract().map_err(anyhow::Error::msg)?;
+        parsed
+            .validate_control_primitives()
+            .map_err(anyhow::Error::msg)?;
         self.check_recipe_gate_posture(record, &parsed)?;
         transist_protocol::validate_recipe_loop_routing(&parsed).map_err(anyhow::Error::msg)?;
         if parsed.workspace != record.workspace {

@@ -413,6 +413,12 @@ impl GateKind {
     }
 }
 
+/// Checks whether an exact control wire name is supported by this runtime.
+pub fn is_supported_control_primitive(primitive: &str) -> bool {
+    matches!(primitive, "control.noop" | "control.finish")
+        || GateKind::from_primitive(primitive).is_some()
+}
+
 /// Diagnostic shared by authoring and preparation when the removed flag is present.
 pub const LEGACY_GATE_FLAG_ERROR: &str = "with.verified_authorization was removed; use control.gate.manual for feedback or control.gate.signoff for signed approval";
 
@@ -475,6 +481,31 @@ fn is_zero_gate_contract_version(version: &u32) -> bool {
 }
 
 impl Recipe {
+    /// Validates control primitives throughout the executable recipe tree.
+    pub fn validate_control_primitives(&self) -> Result<(), String> {
+        for step in self
+            .steps
+            .iter()
+            .chain(self.cleanup.iter().map(|cleanup| &cleanup.step))
+        {
+            match &step.execution {
+                StepExecutionDescriptor::Control { primitive }
+                    if !is_supported_control_primitive(primitive) =>
+                {
+                    return Err(format!(
+                        "recipe {}@{} step '{}': unsupported control primitive '{primitive}'",
+                        self.workflow.id, self.workflow.version, step.id
+                    ));
+                }
+                StepExecutionDescriptor::Subflow { recipe } => {
+                    recipe.validate_control_primitives()?
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Checks the execution revision of the recipe and all embedded recipes.
     pub fn require_gate_contract(&self) -> Result<(), String> {
         require_gate_contract_version(self.gate_contract_version).map_err(|error| {

@@ -194,7 +194,10 @@ impl RuntimeKernel {
         let mut output = serde_json::json!({ "primitive": primitive });
         let mut stderr = String::new();
 
-        if !mode_skip && GateKind::from_primitive(&primitive).is_some() {
+        if !transist_protocol::runtime::is_supported_control_primitive(&primitive) {
+            status = "failed".to_string();
+            stderr = format!("unsupported control primitive '{primitive}'");
+        } else if !mode_skip && GateKind::from_primitive(&primitive).is_some() {
             match validated_gate_id_for_step(step) {
                 Ok(gate_id) => {
                     output["gate_id"] = serde_json::Value::String(gate_id.clone());

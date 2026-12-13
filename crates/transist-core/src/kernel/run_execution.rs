@@ -848,6 +848,9 @@ impl RuntimeKernel {
         })?;
 
         recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
+        recipe
+            .validate_control_primitives()
+            .map_err(anyhow::Error::msg)?;
         let lease = self.acquire_mutation_lease(home_dir, run_id)?;
         let operation = (|| {
             // Re-read after lease acquisition. The pre-lease state may have
@@ -2010,6 +2013,9 @@ impl RuntimeKernel {
         preset_workflow_assets: Option<(Vec<u8>, Vec<WorkflowAssetBlob>)>,
     ) -> Result<PersistedRunRecord> {
         recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
+        recipe
+            .validate_control_primitives()
+            .map_err(anyhow::Error::msg)?;
         let measurement_scope = crate::PreflightMeasurementScope::RunBirth;
         let _total_measurement =
             crate::phase_span(measurement_scope, crate::PreflightMeasurementPhase::Total);
