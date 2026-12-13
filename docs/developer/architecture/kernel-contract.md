@@ -30,6 +30,9 @@ This contract protects the local runtime behavior that must not drift silently w
 
 ### Gate contract revision
 
+- Direct kernel prepare, start, and execute calls validate the gate contract of
+  the entire recipe tree before resolving authority or acquiring a run lease.
+
 - The compiler and run birth pin `gate_contract_version: 1` for the root and
   every embedded recipe or child run. The authored control primitive determines
   the gate kind. Policy, actor identity, and receipts cannot change that kind.

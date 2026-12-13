@@ -1143,6 +1143,7 @@ impl RuntimeKernel {
         local_only_mode: bool,
         preset_workflow_assets: Option<(Vec<u8>, Vec<WorkflowAssetBlob>)>,
     ) -> Result<KernelRunSummary> {
+        recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
         let mut resolved_recipe = recipe.clone();
         resolve_recipe_authority_fields(&mut resolved_recipe, &workflow_inputs)?;
         let execution_workspace =
@@ -1321,6 +1322,7 @@ impl RuntimeKernel {
         local_only_mode: bool,
         preset_workflow_assets: Option<(Vec<u8>, Vec<WorkflowAssetBlob>)>,
     ) -> Result<KernelOperationOutcome<(String, PreflightReport)>> {
+        recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
         let mut resolved_recipe = recipe.clone();
         resolve_recipe_authority_fields(&mut resolved_recipe, &workflow_inputs)?;
         let execution_workspace =
@@ -1493,6 +1495,7 @@ impl RuntimeKernel {
         local_only_mode: bool,
         preset_workflow_assets: Option<(Vec<u8>, Vec<WorkflowAssetBlob>)>,
     ) -> Result<KernelOperationOutcome<String>> {
+        recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
         let mut resolved_recipe = recipe.clone();
         resolve_recipe_authority_fields(&mut resolved_recipe, &workflow_inputs)?;
         resolve_recipe_filesystem_policies(

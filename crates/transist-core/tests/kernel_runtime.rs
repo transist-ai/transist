@@ -3392,6 +3392,55 @@ fn gate_remediation_rejects_compiled_unknown_control_before_dispatch() {
 }
 
 #[test]
+fn gate_remediation_version_precedes_preparation_for_root_and_child() {
+    let execution = Arc::new(RecordingExecution::default());
+    let store = Arc::new(MemoryRunStore::default());
+    let kernel = test_kernel(
+        execution.clone(),
+        store.clone(),
+        Arc::new(RecordingEvents::default()),
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let home = test_home_dir(&temp);
+    for version in [0, 999] {
+        for nested in [false, true] {
+            let mut unsupported = recipe("unsupported", vec![invoke_step("marker")], None);
+            unsupported.gate_contract_version = version;
+            let mut root = if nested {
+                recipe("parent", vec![subflow_step("child", unsupported)], None)
+            } else {
+                unsupported
+            };
+            // A missing workspace would fail preparation if it ran before the version guard.
+            root.workspace = Some(transist_protocol::WorkspaceBinding {
+                path: temp.path().join("missing-workspace").display().to_string(),
+                access: transist_protocol::WorkspaceAccessMode::Full,
+            });
+            for error in [
+                kernel
+                    .prepare_recipe(temp.path(), &home, &root, Some("prepare"), BTreeMap::new())
+                    .unwrap_err(),
+                kernel
+                    .start_recipe(temp.path(), &home, &root, Some("start"), BTreeMap::new())
+                    .unwrap_err(),
+                kernel
+                    .execute_recipe(temp.path(), &home, &root, Some("execute"))
+                    .unwrap_err(),
+            ] {
+                assert!(
+                    format!("{error:#}").contains(&format!(
+                        "recipe unsupported@v1: unsupported gate contract version {version}"
+                    )),
+                    "{error:#}"
+                );
+            }
+        }
+    }
+    assert!(execution.invocations().is_empty());
+    assert!(store.runs.lock().unwrap().is_empty());
+}
+
+#[test]
 fn gate_split_version_kernel_refuses_missing_and_unknown_run_revisions() {
     for version in [0, 2, u32::MAX] {
         assert_unsupported_contract_reentry("gate_contract_version", version, true, true);
