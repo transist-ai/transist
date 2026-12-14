@@ -426,11 +426,13 @@ impl RuntimeKernel {
                     record
                         .applied_gate_requests
                         .insert(blocked_gate_step_id, request_id);
-                } else if clear_decisions {
+                } else {
+                    // The preview resets a copy of the step state but leaves the
+                    // active file on disk. Ignore that file for the preview too.
                     record
                         .pending_feedback_cleanup
                         .insert(blocked_gate_step_id, feedback_cleanup_digest(&decision)?);
-                    committed_feedback_reset = true;
+                    committed_feedback_reset |= clear_decisions;
                 }
             }
         }
