@@ -161,22 +161,7 @@ impl RuntimeKernel {
             self.bind_gate_review_decision(home_dir, root_run_id, &mut record)?;
             if record.review_request.is_none() {
                 let state = &run.steps[&step.id];
-                let committed = store
-                    .load_step_execution(&run.run_id, &step.id, state.executions)?
-                    .context("missing committed feedback wait")?;
-                let wait = committed
-                    .result
-                    .as_ref()
-                    .filter(|r| {
-                        committed.status == "blocked"
-                            && r.status == "blocked"
-                            && r.execution == state.executions
-                            && r.run_id == run.run_id
-                            && r.step_id == step.id
-                    })
-                    .context("invalid committed feedback wait")?;
-                let id =
-                    review_id(wait).context("wait predates feedback binding; start a fresh run")?;
+                let id = committed_feedback_review_id(store, &run.run_id, &step.id, state)?;
                 let expected = record
                     .review_id
                     .as_deref()
@@ -274,13 +259,23 @@ impl RuntimeKernel {
         }
         if let Some(record) = feedback.as_mut() {
             normalize_feedback_decision(record)?;
-            if let Some(id) = &record.review_id
-                && !state
-                    .last_result
-                    .as_ref()
-                    .is_some_and(|r| r.status == "blocked" && review_id(r) == Some(id.as_str()))
+            if transist_protocol::gate_review_documents(step)
+                .map_err(anyhow::Error::msg)?
+                .is_empty()
             {
-                return Ok(None);
+                let expected = record
+                    .review_id
+                    .as_deref()
+                    .context("active plain-feedback decision is missing its review ID")?;
+                let current = committed_feedback_review_id(
+                    self.services.run_store.as_ref(),
+                    &run.run_id,
+                    &step.id,
+                    state,
+                )?;
+                if expected != current {
+                    bail!("active plain-feedback decision does not match the current review");
+                }
             }
         }
         Ok(feedback.map(|record| (None, record)))
@@ -849,6 +844,45 @@ pub(super) fn review_id(result: &ExecutionResult) -> Option<&str> {
         .output
         .get("review_id")
         .and_then(serde_json::Value::as_str)
+}
+
+fn committed_feedback_review_id<'a>(
+    store: &dyn RunStorePort,
+    run_id: &str,
+    step_id: &str,
+    state: &'a KernelStepState,
+) -> Result<&'a str> {
+    // Recovery can advance the execution counter without replacing the wait.
+    // Check the projected wait against its own committed execution number.
+    let wait = state
+        .last_result
+        .as_ref()
+        .filter(|result| {
+            result.status == "blocked"
+                && result.run_id == run_id
+                && result.step_id == step_id
+                && result.execution > state.activation_executions_baseline
+                && result.execution <= state.executions
+        })
+        .context("plain feedback has no current waiting execution")?;
+    let committed = store
+        .load_step_execution(run_id, step_id, wait.execution)?
+        .context("missing committed feedback wait")?;
+    let id = review_id(wait)
+        .filter(|id| !id.is_empty())
+        .context("wait predates feedback binding; start a fresh run")?;
+    if committed.status != "blocked"
+        || !committed.result.as_ref().is_some_and(|result| {
+            result.status == "blocked"
+                && result.run_id == run_id
+                && result.step_id == step_id
+                && result.execution == wait.execution
+                && review_id(result) == Some(id)
+        })
+    {
+        bail!("plain-feedback wait differs from its committed execution");
+    }
+    Ok(id)
 }
 
 fn feedback_cleanup_digest(decision: &transist_protocol::GateDecisionRecord) -> Result<String> {

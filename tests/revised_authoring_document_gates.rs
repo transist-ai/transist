@@ -334,6 +334,53 @@ fn gate_evidence_export_reverifies_receipt_on_each_read() {
 }
 
 #[test]
+fn plain_feedback_reentry_refuses_an_unbound_active_decision() {
+    let f = Fixture::new();
+    let consume = CONSUME.replace(", reviewed_by: review", "");
+    f.start(
+        "",
+        &format!("  - id: review\n    control: control.gate.manual\n{consume}"),
+    );
+    f.decide(GateDecision::Approved);
+    let active = f.run_root().join("gates/review.json");
+    let mut unbound = read(&active);
+    unbound.as_object_mut().unwrap().remove("review_id");
+    write(&active, &unbound);
+
+    let outcome = f.ctx.run_started_run("run");
+    assert!(outcome.is_err() || outcome.unwrap().status != "success");
+    assert!(!f.workspace.join("startups").exists());
+}
+
+#[test]
+fn plain_feedback_cannot_use_an_active_decision_before_the_first_wait() {
+    let f = Fixture::new();
+    let consume = CONSUME.replace(", reviewed_by: review", "");
+    let flow = f.flow(
+        "",
+        &format!("  - id: review\n    control: control.gate.manual\n{consume}"),
+    );
+    f.ctx.compile_flow_file(&flow).unwrap();
+    f.ctx
+        .prepare_workflow("reviews@0.1.0", Some("run"), BTreeMap::new())
+        .unwrap();
+    let gates = f.run_root().join("gates");
+    fs::create_dir_all(&gates).unwrap();
+    write(
+        &gates.join("review.json"),
+        &serde_json::json!({
+            "schema": "transist.gate_decision.v1", "run_id": "run", "step_id": "review",
+            "gate_id": "review", "decision": "approved", "review_id": "run/review/1",
+            "decided_at_ms": 1,
+        }),
+    );
+
+    let outcome = f.ctx.run_started_run("run");
+    assert!(outcome.is_err() || outcome.unwrap().status != "success");
+    assert!(!f.workspace.join("startups").exists());
+}
+
+#[test]
 fn plain_feedback_retry_never_resets_a_new_wait() {
     let f = Fixture::new();
     let steps = "  - id: repeat\n    control: control.noop\n    loop:\n      body: [{ref: review}]\n      until: 'steps.review.out.decision == \"approved\"'\n      max_iters: 4\n  - id: review\n    control: control.gate.manual\n";
@@ -360,7 +407,12 @@ fn plain_feedback_retry_never_resets_a_new_wait() {
     };
     let original = wait();
     submit(Some(original.clone())).unwrap();
+    let active = f.run_root().join("gates/review.json");
+    let original_decision = read(&active);
+    // A crash can publish history without publishing the active decision.
+    fs::remove_file(&active).unwrap();
     submit(Some(original.clone())).unwrap();
+    assert_eq!(read(&active), original_decision);
     assert_eq!(f.resume(), "blocked");
     let next = wait();
     assert_ne!(original, next);
@@ -391,6 +443,11 @@ fn plain_feedback_retry_never_resets_a_new_wait() {
             .count(),
         2
     );
+    let executions = f.state()["steps"]["review"]["executions"].clone();
+    write(&active, &original_decision);
+    let outcome = f.ctx.run_started_run("run");
+    assert!(outcome.is_err() || outcome.unwrap().status == "blocked");
+    assert_eq!(f.state()["steps"]["review"]["executions"], executions);
 }
 
 #[test]

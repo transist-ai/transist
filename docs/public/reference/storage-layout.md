@@ -278,7 +278,8 @@ execution record. Keep these records private; use explicit local evidence export
 
 `gates/<gate-id>.json` is the active manual-gate decision consumed during loop
 re-entry. `gates/history/` keeps append-only decision records after that active
-state is cleared. Plugins must not read either location: `InvokePaths.run_root`
+state is cleared. An active plain-feedback decision must carry the `review_id`
+from the current committed wait. Plugins must not read either location: `InvokePaths.run_root`
 is private staging, not the durable run root. For actions declaring a
 `transist_gate_decision_v1` binding, the kernel validates and injects the newest
 matching immutable history record into the action's optional input field before
