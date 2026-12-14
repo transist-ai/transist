@@ -27,6 +27,18 @@ pub(crate) struct SuggestedAction {
 }
 
 impl SuggestedAction {
+    fn comment_key(&self, fallback: &str) -> String {
+        let mut key = self
+            .execution
+            .draft_key()
+            .unwrap_or_else(|| fallback.to_owned());
+        if let Some(review) = &self.review {
+            let (flag, id) = review.flag_and_id();
+            key.push_str(&format!(":{flag}:{id}"));
+        }
+        key
+    }
+
     pub(crate) fn new(execution: SuggestedActionExecution) -> Self {
         Self {
             review: None,
@@ -515,14 +527,7 @@ pub(crate) fn resolve_selected_action(
         // one rejected gate into another. Falls back to the prompt label
         // when the action has no run/gate context (no current variants
         // hit this branch — defensive only).
-        let mut key = action
-            .execution
-            .draft_key()
-            .unwrap_or_else(|| reason_prompt.to_string());
-        if let Some(review) = &action.review {
-            let (flag, id) = review.flag_and_id();
-            key.push_str(&format!(":{flag}:{id}"));
-        }
+        let key = action.comment_key(reason_prompt);
         match prompt.prompt_optional_reason_keyed(reason_prompt, &key)? {
             PromptInputOutcome::Submitted(reason) => {
                 let reason = reason.trim();
@@ -558,6 +563,24 @@ pub(crate) fn resolve_selected_action(
 #[cfg(test)]
 mod tests {
     use super::SuggestedActionExecution;
+
+    #[test]
+    fn canceled_feedback_draft_is_scoped_to_the_displayed_visit() {
+        use super::FeedbackReview::{Document, Plain};
+        let mut action = super::gate_suggested_actions("root", None, None).remove(1);
+        action.review = Some(Plain("child/review/1".into()));
+        let drafts =
+            std::collections::HashMap::from([(action.comment_key("comment"), "first draft")]);
+        assert_eq!(drafts[&action.comment_key("comment")], "first draft");
+        for review in [
+            Plain("child/review/2".into()),
+            Plain("sibling/review/1".into()),
+            Document("child/review/1".into()),
+        ] {
+            action.review = Some(review);
+            assert!(!drafts.contains_key(&action.comment_key("comment")));
+        }
+    }
 
     #[test]
     fn cancel_run_renders_cli_command() {

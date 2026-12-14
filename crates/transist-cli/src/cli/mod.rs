@@ -519,7 +519,7 @@ pub enum RunsSubcommand {
 
 #[derive(Debug, Subcommand)]
 pub enum GateSubcommand {
-    /// Read the ID of the current plain feedback wait (including a waiting child).
+    /// Read the current plain feedback review ID, including a child review.
     ReviewId { run_id: String },
     /// Read the exact current document feedback request and its ID.
     ReviewRequest { run_id: String },
@@ -542,7 +542,7 @@ pub enum GateSubcommand {
     },
     /// Record an approval decision for a manual gate and resume the run.
     Approve {
-        /// Identity of the displayed plain feedback wait. Reuse this value when retrying.
+        /// Displayed plain feedback review ID. Reuse this value when retrying.
         #[arg(long, conflicts_with = "review_request_id")]
         review_id: Option<String>,
         /// Identity of the displayed document request. Reuse this value when retrying.
@@ -559,7 +559,7 @@ pub enum GateSubcommand {
     },
     /// Record a rejection decision for a manual gate and resume the run.
     Reject {
-        /// Identity of the displayed plain feedback wait. Reuse this value when retrying.
+        /// Displayed plain feedback review ID. Reuse this value when retrying.
         #[arg(long, conflicts_with = "review_request_id")]
         review_id: Option<String>,
         /// Identity of the displayed document request. Reuse this value when retrying.
@@ -576,7 +576,7 @@ pub enum GateSubcommand {
     },
     /// Record a request-changes decision for a manual gate and resume the run.
     RequestChanges {
-        /// Identity of the displayed plain feedback wait. Reuse this value when retrying.
+        /// Displayed plain feedback review ID. Reuse this value when retrying.
         #[arg(long, conflicts_with = "review_request_id")]
         review_id: Option<String>,
         /// Identity of the displayed document request. Reuse this value when retrying.

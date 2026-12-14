@@ -224,6 +224,73 @@ fn approver_selectors_expand_exact_signoffs_and_are_idempotent() {
 }
 
 #[test]
+fn document_commands_submit_only_the_inspected_request() {
+    for (action, outcome) in [
+        ("approve", "approved"),
+        ("reject", "rejected"),
+        ("request-changes", "request_changes"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        transist::init_home_dir_with_mode(&home, transist::RuntimeOperatingMode::Standalone)
+            .unwrap();
+        let flow = temp.path().join("workflow.yaml");
+        fs::write(&flow, "schema: transist.flow.v1\nid: demo\nversion: 0.1.0\ndocuments: {draft: {kind: file, max_bytes: 64, initial: example}}\nsteps:\n- id: review\n  control: control.gate.manual\n  with: {review_documents: [draft]}\n").unwrap();
+        let ctx = transist::TransistContext::with_home(temp.path(), &home);
+        ctx.compile_flow_file(&flow).unwrap();
+        ctx.prepare_workflow("demo@0.1.0", Some("run"), Default::default())
+            .unwrap();
+        assert_eq!(ctx.run_started_run("run").unwrap().status, "blocked");
+        let result = cli(
+            &home,
+            &["--format", "json", "runs", "gate", "review-request", "run"],
+        );
+        let shown: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        let id = shown["review_request_id"].as_str().unwrap();
+        let status = cli(&home, &["runs", "status", "run"]);
+        assert!(
+            String::from_utf8_lossy(&status.stdout).contains(&format!("--review-request-id {id}")),
+            "{status:?}"
+        );
+        let mut args = vec![
+            "runs",
+            "gate",
+            action,
+            "run",
+            "--review-request-id",
+            "run/review/99",
+        ];
+        if action == "request-changes" {
+            args.extend(["--reason", "Revise draft"]);
+        }
+        let stale = cli(&home, &args);
+        assert!(String::from_utf8_lossy(&stale.stderr).contains("stale document review request"));
+        args[5] = id;
+        let result = cli(&home, &args);
+        let history = ctx.run_root("run").unwrap().join("gates/history");
+        assert!(history.is_dir(), "{result:?}");
+        let path = fs::read_dir(history)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let record: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(record["decision"], outcome);
+        assert_eq!(record["review_request"], shown["review_request"]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            let state = serde_json::Value::from(ctx.runs_show("run").unwrap());
+            if matches!(state["status"].as_str(), Some("success" | "failed")) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{result:?}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
+#[test]
 fn gate_split_feedback_cli_rejects_env_only_and_blank_comments_and_export() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
