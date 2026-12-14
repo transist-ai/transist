@@ -797,10 +797,6 @@ impl TransistContext {
     pub fn run_capabilities(&self, run_id: &str) -> Result<crate::RunCapabilityReport> {
         self.runs.run_capabilities(run_id)
     }
-    /// Records an approval decision for the current manual gate and resumes the run.
-    pub fn approve_gate(&self, run_id: &str, gate_id: &str) -> Result<RunReport> {
-        self.runs.approve_gate(run_id, gate_id)
-    }
 
     /// Records an approval decision with explicit gate-decision metadata and resumes the run.
     pub fn approve_gate_with_input(
@@ -811,10 +807,6 @@ impl TransistContext {
     ) -> Result<RunReport> {
         self.runs.approve_gate_with_input(run_id, gate_id, input)
     }
-    /// Records an approval decision for the currently blocked manual gate inferred from the run.
-    pub fn approve_current_gate(&self, run_id: &str) -> Result<RunReport> {
-        self.runs.approve_current_gate(run_id)
-    }
 
     /// Records an approval decision for the current gate with explicit metadata and resumes the run.
     pub fn approve_current_gate_with_input(
@@ -823,15 +815,6 @@ impl TransistContext {
         input: GateDecisionInput,
     ) -> Result<RunReport> {
         self.runs.approve_current_gate_with_input(run_id, input)
-    }
-    /// Records a rejection decision for the current manual gate and resumes the run.
-    pub fn reject_gate(
-        &self,
-        run_id: &str,
-        gate_id: &str,
-        reason: Option<&str>,
-    ) -> Result<RunReport> {
-        self.runs.reject_gate(run_id, gate_id, reason)
     }
 
     /// Records a rejection decision with explicit metadata and resumes the run.
@@ -843,10 +826,6 @@ impl TransistContext {
     ) -> Result<RunReport> {
         self.runs.reject_gate_with_input(run_id, gate_id, input)
     }
-    /// Records a rejection decision for the currently blocked manual gate inferred from the run.
-    pub fn reject_current_gate(&self, run_id: &str, reason: Option<&str>) -> Result<RunReport> {
-        self.runs.reject_current_gate(run_id, reason)
-    }
 
     /// Records a rejection decision for the current gate with explicit metadata and resumes the run.
     pub fn reject_current_gate_with_input(
@@ -855,15 +834,6 @@ impl TransistContext {
         input: GateDecisionInput,
     ) -> Result<RunReport> {
         self.runs.reject_current_gate_with_input(run_id, input)
-    }
-    /// Records a request-changes decision for the current manual gate and resumes the run.
-    pub fn request_changes_gate(
-        &self,
-        run_id: &str,
-        gate_id: &str,
-        reason: Option<&str>,
-    ) -> Result<RunReport> {
-        self.runs.request_changes_gate(run_id, gate_id, reason)
     }
 
     /// Records a request-changes decision with explicit metadata and resumes the run.
@@ -876,14 +846,6 @@ impl TransistContext {
         self.runs
             .request_changes_gate_with_input(run_id, gate_id, input)
     }
-    /// Records a request-changes decision for the currently blocked manual gate inferred from the run.
-    pub fn request_changes_current_gate(
-        &self,
-        run_id: &str,
-        reason: Option<&str>,
-    ) -> Result<RunReport> {
-        self.runs.request_changes_current_gate(run_id, reason)
-    }
 
     /// Records a request-changes decision for the current gate with explicit metadata and resumes the run.
     pub fn request_changes_current_gate_with_input(
@@ -893,17 +855,6 @@ impl TransistContext {
     ) -> Result<RunReport> {
         self.runs
             .request_changes_current_gate_with_input(run_id, input)
-    }
-    /// Persists a manual gate decision **without** resuming the run.
-    pub fn record_gate_decision(
-        &self,
-        run_id: &str,
-        gate_id: Option<&str>,
-        decision: crate::application::runs::GateDecision,
-        reason: Option<&str>,
-    ) -> Result<crate::application::runs::GateDecisionReport> {
-        self.runs
-            .record_gate_decision(run_id, gate_id, decision, reason)
     }
 
     /// Persists a manual gate decision without resuming the run, with explicit metadata.

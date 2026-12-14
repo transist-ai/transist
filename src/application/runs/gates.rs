@@ -51,10 +51,10 @@ impl GateDecision {
     }
 }
 
-/// User-supplied metadata attached to a new manual-gate decision.
+/// A feedback decision must include exactly one binding from the displayed review.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GateDecisionInput {
-    /// Expected plain feedback wait ID from the waiting step's output. Reuse it for retries.
+    /// Plain feedback review ID from the displayed step. Reuse it for retries.
     pub review_id: Option<String>,
     /// ID of the exact document review request shown to the reviewer.
     pub review_request_id: Option<String>,
