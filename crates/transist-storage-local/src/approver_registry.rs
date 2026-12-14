@@ -382,6 +382,36 @@ mod tests {
     }
 
     #[test]
+    fn bulk_grant_fault_leaves_the_old_or_complete_registry() {
+        use crate::fault_injection::{self, FAULT_AFTER_FILE_SYNC, FAULT_AFTER_RENAME};
+        for fault in [FAULT_AFTER_FILE_SYNC, FAULT_AFTER_RENAME] {
+            let home = tempfile::tempdir().unwrap();
+            let open = || LockedApproverRegistry::open(home.path()).unwrap();
+            open().update("alice", register(key())).unwrap();
+            let grants = [GateOutcome::Approved, GateOutcome::Rejected]
+                .map(|decision| ApproverGrant {
+                    workflow_id: "release".into(),
+                    workflow_version: "0.1.0".into(),
+                    gate_id: "review".into(),
+                    decision,
+                })
+                .to_vec();
+            let locked = open();
+            fault_injection::set(fault);
+            let result = locked.update_grants("alice", grants.clone(), false);
+            fault_injection::clear();
+            assert!(result.is_err());
+            let reloaded = open();
+            let stored = &reloaded.show("alice").unwrap().grants;
+            if fault == FAULT_AFTER_RENAME {
+                assert_eq!(stored, &grants);
+            } else {
+                assert!(stored.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn approver_registry_serializes_concurrent_updates_and_denies_invalid_store() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path();

@@ -854,17 +854,11 @@ fn gate_split_signoff_governed_nested_decisions_and_recovery() -> Result<()> {
             [GateOutcome::Approved, GateOutcome::Rejected]
         );
         let grant = ApproverGrant {
-            workflow_id: request.workflow_id,
-            workflow_version: request.workflow_version,
+            workflow_id: request.workflow_id.clone(),
+            workflow_version: request.workflow_version.clone(),
             gate_id: request.gate_id.clone(),
             decision: outcome,
         };
-        let registry = LockedApproverRegistry::open(&home_dir)?;
-        if !registry.show("reviewer").unwrap().grants.contains(&grant) {
-            registry.update("reviewer", ApproverUpdate::Grant(grant))?;
-        } else {
-            drop(registry);
-        }
         let payload = serde_json::to_vec(&GateDecisionPayload {
             schema: SCHEMA.into(),
             request_id: request.request_id,
@@ -887,6 +881,33 @@ fn gate_split_signoff_governed_nested_decisions_and_recovery() -> Result<()> {
             let error = context.record_signed_gate_decision(&wire).unwrap_err();
             assert!(format!("{error:#}").contains("only approved or rejected"));
             return context.run_started_run(run_id);
+        }
+        if outcome == GateOutcome::Rejected {
+            let error = context.record_signed_gate_decision(&wire).unwrap_err();
+            assert!(format!("{error:#}").contains("gate_approver_not_authorized"));
+            LockedApproverRegistry::open(&home_dir)?
+                .update("reviewer", ApproverUpdate::Grant(grant))?;
+        } else {
+            let workflow = if run_id == "deep-nested-approve" {
+                "governed_deep_root@v1"
+            } else {
+                "governed_root@v1"
+            };
+            transist::approver_registry::update_grants(
+                &home_dir,
+                "reviewer",
+                workflow,
+                None,
+                &[GateOutcome::Approved],
+                false,
+            )?;
+            assert!(
+                LockedApproverRegistry::open(&home_dir)?
+                    .show("reviewer")
+                    .unwrap()
+                    .grants
+                    .contains(&grant)
+            );
         }
         if run_id == "nested-approve" {
             use transist_storage_local::fault_injection as faults;

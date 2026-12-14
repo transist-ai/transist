@@ -38,10 +38,10 @@ fn approver_selectors_expand_exact_signoffs_and_are_idempotent() {
     transist::init_home_dir_with_mode(&home, transist::RuntimeOperatingMode::Standalone).unwrap();
     let root = temp.path().join("workflow.yaml");
     fs::write(&root, "schema: transist.flow.v1\nid: demo\nversion: 0.1.0\nmodules: {child: {path: child.yaml}}\nsteps:\n- id: publish\n  control: control.gate.signoff\n- id: feedback\n  control: control.gate.manual\n- id: child\n  module: child\n").unwrap();
-    fs::write(temp.path().join("child.yaml"), "schema: transist.module.v1\nid: child\nversion: 1.0.0\nsteps:\n- id: nested\n  control: control.gate.signoff\n").unwrap();
-    transist::TransistContext::with_home(temp.path(), &home)
-        .compile_flow_file(&root)
-        .unwrap();
+    fs::write(temp.path().join("child.yaml"), "schema: transist.module.v1\nid: child\nversion: 1.0.0\nmodules: {leaf: {path: leaf.yaml}}\nsteps:\n- id: nested\n  control: control.gate.signoff\n  with: {gate_id: nested-review}\n- id: leaf\n  module: leaf\n").unwrap();
+    fs::write(temp.path().join("leaf.yaml"), "schema: transist.module.v1\nid: leaf\nversion: 1.0.0\nsteps:\n- id: release\n  control: control.gate.signoff\n").unwrap();
+    let context = transist::TransistContext::with_home(temp.path(), &home);
+    context.compile_flow_file(&root).unwrap();
     let key = temp.path().join("alice.key");
     let public = temp.path().join("alice.pub");
     transist_admin::generate_key("alice", &key).unwrap();
@@ -68,7 +68,7 @@ fn approver_selectors_expand_exact_signoffs_and_are_idempotent() {
     ]);
     for (gate, gates) in [
         (&["--gate", "publish"][..], 1),
-        (&["--all-signoffs"][..], 2),
+        (&["--all-signoffs"][..], 3),
     ] {
         for (outcome, decisions) in [
             (&["--decision", "approved"][..], 1),
@@ -106,9 +106,17 @@ fn approver_selectors_expand_exact_signoffs_and_are_idempotent() {
                     changed
                         .iter()
                         .filter(|row| row["workflow_id"] == "demo-module-child"
-                            && row["gate_id"] == "nested")
+                            && row["gate_id"] == "nested-review")
                         .count(),
-                    if gates == 2 { decisions } else { 0 }
+                    if gates == 3 { decisions } else { 0 }
+                );
+                assert_eq!(
+                    changed
+                        .iter()
+                        .filter(|row| row["workflow_id"] == "demo-module-child-module-leaf"
+                            && row["gate_id"] == "release")
+                        .count(),
+                    if gates == 3 { decisions } else { 0 }
                 );
                 assert_eq!(json(&args)["changed_grants"], serde_json::json!([]));
             }
@@ -155,6 +163,64 @@ fn approver_selectors_expand_exact_signoffs_and_are_idempotent() {
         json(&["--format", "json", "approvers", "show", "alice"])["grants"],
         serde_json::json!([])
     );
+
+    let next = fs::read_to_string(&root).unwrap().replace("0.1.0", "0.1.1");
+    fs::write(&root, next).unwrap();
+    context.compile_flow_file(&root).unwrap();
+    fs::write(&root, "schema: transist.flow.v1\nid: feedback-only\nversion: 0.1.0\nsteps:\n- id: review\n  control: control.gate.manual\n").unwrap();
+    context.compile_flow_file(&root).unwrap();
+    let update = |operation, workflow, selectors: &[&str]| {
+        json(
+            &[
+                &["approvers", operation, "alice", "--workflow", workflow][..],
+                selectors,
+            ]
+            .concat(),
+        )
+    };
+    update(
+        "grant",
+        "demo@0.1.0",
+        &["--gate", "publish", "--decision", "approved"],
+    );
+    let changed = update(
+        "grant",
+        "demo@0.1.0",
+        &["--all-signoffs", "--decision", "approved"],
+    );
+    assert_eq!(changed["changed_grants"].as_array().unwrap().len(), 2);
+    assert!(
+        changed["changed_grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["workflow_id"] != "demo")
+    );
+    let changed = update(
+        "revoke",
+        "demo@0.1.1",
+        &["--all-signoffs", "--all-decisions"],
+    );
+    assert_eq!(changed["changed_grants"], serde_json::json!([]));
+    let registry = home.join("policy/approvers.json");
+    let before = fs::read(&registry).unwrap();
+    for operation in ["grant", "revoke"] {
+        let output = cli(
+            &home,
+            &[
+                "approvers",
+                operation,
+                "alice",
+                "--workflow",
+                "feedback-only@0.1.0",
+                "--all-signoffs",
+                "--all-decisions",
+            ],
+        );
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("has no sign-offs"));
+        assert_eq!(fs::read(&registry).unwrap(), before);
+    }
 }
 
 #[test]
