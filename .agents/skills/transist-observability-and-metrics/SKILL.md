@@ -95,6 +95,11 @@ Use facts in this order when guidance conflicts:
 
 ## Sync vs metrics boundary
 
+- Central delivery includes gate audit history for manual pushes and automatic sync.
+  Read the owning run's visits in execution order. Feedback actors are optional and
+  self-reported. Signed decisions include runtime verification and a fingerprint;
+  keys and document contents stay local. Keep credentials out of comments.
+
 - The `transist.inspection.snapshot.v1` envelope is a separate library-level
   outbound sync contract, not a companion-server surface. `transist-server`
   does not ingest or emit it.

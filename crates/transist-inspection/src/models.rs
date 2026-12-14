@@ -477,20 +477,31 @@ impl InspectionRunDetailSummary {
                 let mut full = detail.clone();
                 for gate in &mut full.blocked_gates {
                     gate.redact_snapshot_review();
+                    if !policy.include_gate_request_summary {
+                        gate.request_summary.clear();
+                    }
                 }
                 for step in &mut full.steps {
                     step.latest_output = None;
                     if step.step_kind == "control" {
+                        let local_fields = [
+                            "review_id",
+                            "review_request",
+                            "review_decision",
+                            "gate_authorization_request_bytes",
+                        ];
                         step.output_summary
                             .output_object_keys
-                            .retain(|key| key != "review_id");
+                            .retain(|key| !local_fields.contains(&key.as_str()));
                         for execution in &mut step.executions {
                             if let Some(output) = execution
                                 .result
                                 .as_mut()
                                 .and_then(|r| r.output.as_object_mut())
                             {
-                                output.remove("review_id");
+                                for field in local_fields {
+                                    output.remove(field);
+                                }
                             }
                         }
                     }
@@ -1074,7 +1085,11 @@ mod tests {
             if flags == 0 {
                 assert!(json.get("run_detail_full").is_none());
             } else {
-                assert_eq!(json["run_detail_full"], expected);
+                let mut projected = expected.clone();
+                if !policy.include_gate_request_summary {
+                    projected["blocked_gates"][0]["request_summary"] = serde_json::json!({});
+                }
+                assert_eq!(json["run_detail_full"], projected);
                 for step in json["run_detail_full"]["steps"].as_array().unwrap() {
                     assert!(step.get("latest_output").is_none());
                 }

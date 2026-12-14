@@ -941,12 +941,30 @@ pub(crate) fn load_latest_gate_decision_history_record(
             .context("gate decision binding did not reference a gate")?;
         if kind == GateKind::Feedback {
             let records = run_store.load_gate_decision_history(home_dir, run_id, gate_id)?;
-            return select_latest_gate_decision_history_record(
-                records,
-                run_id,
-                gate_step_id,
-                gate_id,
-            );
+            let selected =
+                select_latest_gate_decision_history_record(records, run_id, gate_step_id, gate_id)?;
+            if let Some(record) = &selected {
+                let execution = record
+                    .review_execution()
+                    .map_err(anyhow::Error::msg)?
+                    .context("unbound feedback cannot be sent to a plugin")?;
+                let wait = run_store
+                    .load_step_execution(run_id, gate_step_id, execution)?
+                    .filter(|e| e.status == "blocked")
+                    .and_then(|e| e.result)
+                    .context("missing feedback activation")?;
+                if wait.run_id != run_id
+                    || wait.step_id != gate_step_id
+                    || wait.execution != execution
+                    || wait.status != "blocked"
+                    || wait.output["gate_id"] != gate_id
+                    || review_id(&wait) != record.review_id.as_deref()
+                    || super::document_reviews::review_from_result(&wait)? != record.review_request
+                {
+                    bail!("plugin feedback differs from its waiting execution");
+                }
+            }
+            return Ok(selected);
         }
         let current = run
             .steps
