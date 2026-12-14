@@ -1201,22 +1201,22 @@ fn blob_metadata_from_blob(blob: InspectionBlob) -> InspectionSnapshotBlobMetada
     }
 }
 
+impl InspectionGate {
+    pub(crate) fn redact_snapshot_review(&mut self) {
+        self.request_summary.remove("review_id");
+        for decision in self.decision.iter_mut().chain(&mut self.decision_history) {
+            decision.review_request = None;
+            decision.verified = None;
+        }
+    }
+}
+
 fn snapshot_gate_from_gate(
     mut gate: InspectionGate,
     policy: &SyncPolicyConfig,
 ) -> InspectionSnapshotGate {
-    // Exact review refs are a local review/API surface. Snapshot request detail
-    // remains controlled by include_gate_request_summary, not decision metadata.
-    if let Some(decision) = &mut gate.decision {
-        decision.review_request = None;
-        decision.verified = None;
-    }
-    for decision in &mut gate.decision_history {
-        decision.review_request = None;
-        decision.verified = None;
-    }
-    let mut request_summary = gate.request_summary;
-    request_summary.remove("review_id");
+    gate.redact_snapshot_review();
+    let request_summary = gate.request_summary;
     let mut request_keys = request_summary.keys().cloned().collect::<Vec<_>>();
     request_keys.sort();
 

@@ -287,6 +287,8 @@
       "type": "object",
       "required": ["gate_id", "status", "step_id"],
       "additionalProperties": false,
+      "if": { "properties": { "status": { "enum": ["skipped_standalone", "skipped_development"] } } },
+      "then": { "not": { "anyOf": [{ "required": ["authorization"] }, { "required": ["decision"] }] } },
       "properties": {
         "gate_id": { "type": "string", "minLength": 1 },
         "status": { "type": "string", "minLength": 1 },

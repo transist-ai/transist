@@ -1829,6 +1829,22 @@ fn gate_authorization_export_snapshot_schema_accepts_only_closed_statuses() {
         assert_eq!(fixture["tree_version"], index + 1);
     }
     let fixture = load_json(&root.join("accepted.json"));
+    for status in ["skipped_standalone", "skipped_development"] {
+        let mut snapshot = fixture.clone();
+        snapshot["runs"][0]["gates"][0]["status"] = status.into();
+        assert!(!schema.is_valid(&snapshot));
+        snapshot["runs"][0]["gates"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("authorization");
+        snapshot["runs"][0]["gates"][0]["decision"] = serde_json::json!({"state":"approved"});
+        assert!(!schema.is_valid(&snapshot));
+        snapshot["runs"][0]["gates"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("decision");
+        assert!(schema.is_valid(&snapshot));
+    }
     for value in [
         serde_json::json!({"status":"pending_verified","decision":"approved"}),
         serde_json::json!({"status":"accepted_verified"}),

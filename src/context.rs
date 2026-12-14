@@ -72,7 +72,26 @@ impl TransistContext {
         &self,
         run_id: &str,
     ) -> Result<Option<transist_protocol::GateReviewRequest>> {
-        Ok(crate::application::runs::resolve_blocked_gate(self.home_dir(), run_id)?.review_request)
+        let target = crate::application::runs::resolve_blocked_gate(self.home_dir(), run_id)?;
+        let Some(request) = target.review_request else {
+            return Ok(None);
+        };
+        // Inspection validates the original immutable execution and pinned revisions.
+        let gates = self
+            .inspection()
+            .list_gates(&target.run_id)?
+            .unwrap_or_default();
+        let expected = KernelValue::from_json(serde_json::to_value(&request)?);
+        if !gates.iter().any(|gate| {
+            gate.kind == Some(transist_protocol::runtime::GateKind::Feedback)
+                && gate.step_id == target.step_id
+                && gate.gate_id == target.gate_id
+                && gate.status == "blocked"
+                && gate.request_summary.get("review_request") == Some(&expected)
+        }) {
+            anyhow::bail!("document review differs from the committed waiting request");
+        }
+        Ok(Some(request))
     }
 
     /// Reads the runtime disposition of the current gate, including a contained wait.

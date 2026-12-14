@@ -508,6 +508,40 @@ fn plain_feedback_retry_never_resets_a_new_wait() {
 }
 
 #[test]
+fn extended_snapshot_omits_local_review_ids_from_all_projections() {
+    let f = Fixture::new();
+    let consume = CONSUME.replace(", reviewed_by: review", "");
+    f.start(
+        "",
+        &format!("  - id: review\n    control: control.gate.manual\n{consume}"),
+    );
+    let id = f.ctx.current_feedback_review_id("run").unwrap().unwrap();
+    let snapshot = f
+        .ctx
+        .inspection_snapshot(&transist::InspectionSnapshotRequest {
+            run_id: "run".into(),
+            source_id: "fixture".into(),
+            workspace_id: "fixture".into(),
+            tree_version: 1,
+            sync_policy: Some(transist::SyncPolicyConfig {
+                mode: transist::SyncPolicyMode::Extended,
+                include_run_detail_full: true,
+                include_gate_request_summary: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap();
+    let json = serde_json::to_value(snapshot).unwrap();
+    assert!(
+        json["runs"][0]["run_detail_summary"]["run_detail_full"]["blocked_gates"][0].is_object()
+    );
+    assert!(!json.to_string().contains(&id));
+    assert!(!json.to_string().contains("\"review_id\""));
+}
+
+#[test]
 fn feedback_inspection_uses_activation_even_when_timestamps_go_backwards() {
     for documents in [false, true] {
         let f = Fixture::new();
@@ -1663,6 +1697,7 @@ fn tampered_request_projection_cannot_change_runtime_owned_review_content() {
     state["steps"]["review"]["last_result"]["output"]["review_request"]["review_documents"][0]["revision_id"] =
         "f".repeat(64).into();
     write(&path, &state);
+    assert!(f.ctx.current_document_review_request("run").is_err());
     assert!(
         f.ctx
             .record_gate_decision_with_input("run", None, GateDecision::Approved, displayed)

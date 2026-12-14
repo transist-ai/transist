@@ -475,8 +475,25 @@ impl InspectionRunDetailSummary {
             || policy.include_gate_request_summary)
             .then(|| {
                 let mut full = detail.clone();
+                for gate in &mut full.blocked_gates {
+                    gate.redact_snapshot_review();
+                }
                 for step in &mut full.steps {
                     step.latest_output = None;
+                    if step.step_kind == "control" {
+                        step.output_summary
+                            .output_object_keys
+                            .retain(|key| key != "review_id");
+                        for execution in &mut step.executions {
+                            if let Some(output) = execution
+                                .result
+                                .as_mut()
+                                .and_then(|r| r.output.as_object_mut())
+                            {
+                                output.remove("review_id");
+                            }
+                        }
+                    }
                 }
                 full
             });
