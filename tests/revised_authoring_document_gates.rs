@@ -419,6 +419,15 @@ fn plain_feedback_retry_never_resets_a_new_wait() {
     assert_eq!(f.resume(), "blocked");
     let next = wait();
     assert_ne!(original, next);
+    let gates = f.ctx.inspection().list_gates("run").unwrap().unwrap();
+    let gate = &gates[0];
+    assert_eq!(gate.status, "blocked");
+    assert!(
+        gate.decision.is_none(),
+        "previous review decision is not current"
+    );
+    assert_eq!(gate.decision_history.len(), 1);
+    assert_eq!(gate.decision_history[0].state, "request_changes");
     assert!(
         submit(Some(original))
             .unwrap_err()

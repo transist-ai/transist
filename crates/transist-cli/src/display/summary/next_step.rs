@@ -90,6 +90,9 @@ pub(crate) fn build_blocked_summary_content(
                 actor.as_deref(),
             );
             let review = super::actions::FeedbackReview::from_gate(gate);
+            if review.is_none() {
+                body_lines.push("Gate actions unavailable: no review binding.".into());
+            }
             if let Some(review) = &review {
                 body_lines.push(review.description());
             }
@@ -106,10 +109,17 @@ pub(crate) fn build_blocked_summary_content(
                     }
                 }
             }
+            if review.is_none() {
+                menu.retain(|action| !action.execution.is_mutating());
+            }
             (
                 menu,
                 blocked_gate_plain_action_lines(root_run_id, review.as_ref()),
-                blocked_gate_interactive_action_lines(context, actionable, &gate.step_id),
+                if review.is_some() {
+                    blocked_gate_interactive_action_lines(context, actionable, &gate.step_id)
+                } else {
+                    Vec::new()
+                },
             )
         }
         other => {
@@ -232,10 +242,10 @@ fn blocked_gate_plain_action_lines(
     root_run_id: &str,
     review: Option<&super::actions::FeedbackReview>,
 ) -> Vec<String> {
-    let command = |line: String| match review {
-        Some(review) => review.render(line),
-        None => line,
+    let Some(review) = review else {
+        return Vec::new();
     };
+    let command = |line| review.render(line);
     vec![
         String::new(),
         "Continue:".to_string(),

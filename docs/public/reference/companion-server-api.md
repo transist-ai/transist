@@ -80,6 +80,8 @@ The operator panel suggests direct decisions for a feedback wait. For sign-off,
 it shows request export, offline signing, and signed submission. Set
 `REQUEST_DIGEST` from the export and use `APPROVER_KEY` only on the signing
 machine. Historical waits without a known kind have no suggested actions.
+Feedback commands bind to the review shown in the panel. When a new feedback
+visit starts, previous decisions remain in history, not in the current decision.
 
 ### Timer Fields and Semantics
 

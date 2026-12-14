@@ -515,10 +515,14 @@ pub(crate) fn resolve_selected_action(
         // one rejected gate into another. Falls back to the prompt label
         // when the action has no run/gate context (no current variants
         // hit this branch — defensive only).
-        let key = action
+        let mut key = action
             .execution
             .draft_key()
             .unwrap_or_else(|| reason_prompt.to_string());
+        if let Some(review) = &action.review {
+            let (flag, id) = review.flag_and_id();
+            key.push_str(&format!(":{flag}:{id}"));
+        }
         match prompt.prompt_optional_reason_keyed(reason_prompt, &key)? {
             PromptInputOutcome::Submitted(reason) => {
                 let reason = reason.trim();

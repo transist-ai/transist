@@ -107,12 +107,27 @@ pub(crate) fn build_gates(
         entries.sort_by_key(|entry| entry.decided_at_ms.unwrap_or(0));
     }
     let mut latest_by_gate: BTreeMap<String, GateDecisionRecord> = BTreeMap::new();
-    for record in all_decisions {
-        let ts = record.decided_at_ms.unwrap_or(0);
-        match latest_by_gate.get(&record.gate_id) {
+    for decision in all_decisions {
+        // A new plain-feedback wait must not inherit the previous visit's decision.
+        if record.gate_contract_version == transist_protocol::runtime::GATE_CONTRACT_VERSION
+            && decision.review_request.is_none()
+            && let Some(state) = record.steps.get(&decision.step_id)
+            && state.status == KernelStepStatus::Blocked
+            && !state.last_result.as_ref().is_some_and(|result| {
+                result
+                    .output
+                    .get("review_id")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|id| decision.review_id.as_deref() == Some(id))
+            })
+        {
+            continue;
+        }
+        let ts = decision.decided_at_ms.unwrap_or(0);
+        match latest_by_gate.get(&decision.gate_id) {
             Some(existing) if existing.decided_at_ms.unwrap_or(0) >= ts => {}
             _ => {
-                latest_by_gate.insert(record.gate_id.clone(), record);
+                latest_by_gate.insert(decision.gate_id.clone(), decision);
             }
         }
     }

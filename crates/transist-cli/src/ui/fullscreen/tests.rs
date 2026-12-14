@@ -991,11 +991,7 @@ fn selected_finished_step_details_render_structured_summary() {
             .iter()
             .any(|line| line.contains("Gate actions unavailable:"))
     );
-    assert!(
-        lines
-            .iter()
-            .any(|line| line.contains("Continued with command:"))
-    );
+    assert!(lines.iter().any(|line| line.contains("Recorded decision:")));
 }
 
 #[test]

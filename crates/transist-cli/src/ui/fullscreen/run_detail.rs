@@ -6,7 +6,6 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::AtomicBool};
 
-use transist::InspectionGateDecision;
 use transist::{BlobFamily, KernelValue, TransistContext, TransistInspectionContext};
 
 use crate::actionable::{latest_step, resolve_actionable_run_with_root};
@@ -4141,23 +4140,24 @@ fn append_gate_detail_lines(
         // have to leave the TUI to pull it from `runs show --json`.
         append_gate_request_summary_lines(lines, &gate.request_summary, run_root_dir_ref);
         append_gate_decision_history_lines(lines, &gate.decision_history);
-        lines.push("  Next:".to_string());
-        for command in &suggested_gate_commands {
-            if signed {
-                lines.push(format!("    {command}"));
-            } else if let Some(review) = &review {
-                lines.push(format!("    {}", review.render(command.clone())));
+        if !suggested_gate_commands.is_empty()
+            && (signed || review.is_some())
+            && gate.status == "blocked"
+        {
+            lines.push("  Next:".to_string());
+            for command in &suggested_gate_commands {
+                if signed {
+                    lines.push(format!("    {command}"));
+                } else if let Some(review) = &review {
+                    lines.push(format!("    {}", review.render(command.clone())));
+                }
             }
         }
         if let Some(decision) = gate.decision.as_ref()
             && decision.verified.is_none()
             && !signed
         {
-            lines.push("  Continued with command:".to_string());
-            lines.push(format!(
-                "    {}",
-                selected_gate_command(root_run_id, decision)
-            ));
+            lines.push(format!("  Recorded decision: {}", decision.state));
         }
     }
 }
@@ -4397,33 +4397,6 @@ fn append_gate_request_summary_value_lines(
                 );
             }
         }
-    }
-}
-
-fn selected_gate_command(root_run_id: &str, decision: &InspectionGateDecision) -> String {
-    match decision.state.as_str() {
-        "approved" => SuggestedActionExecution::Approve {
-            run_id: root_run_id.to_string(),
-            gate_id: None,
-            actor: decision.actor.clone(),
-            reason: decision.reason.clone(),
-        }
-        .render_command(),
-        "rejected" => SuggestedActionExecution::Reject {
-            run_id: root_run_id.to_string(),
-            gate_id: None,
-            actor: decision.actor.clone(),
-            reason: decision.reason.clone(),
-        }
-        .render_command(),
-        "request_changes" => SuggestedActionExecution::RequestChanges {
-            run_id: root_run_id.to_string(),
-            gate_id: None,
-            actor: decision.actor.clone(),
-            reason: decision.reason.clone(),
-        }
-        .render_command(),
-        other => other.to_string(),
     }
 }
 
