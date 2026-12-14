@@ -508,6 +508,63 @@ fn plain_feedback_retry_never_resets_a_new_wait() {
 }
 
 #[test]
+fn central_gate_audit_exports_signed_evidence_without_keys_or_contents() {
+    for outcome in [
+        transist::GateOutcome::Approved,
+        transist::GateOutcome::Rejected,
+    ] {
+        let f = Fixture::governed();
+        f.start("", &(verified_gate() + CONSUME));
+        let snapshot = || {
+            serde_json::to_value(
+                f.ctx
+                    .central_gate_snapshot(&transist::InspectionSnapshotRequest {
+                        run_id: "run".into(),
+                        source_id: "synthetic-gate-source".into(),
+                        workspace_id: "synthetic-workspace".into(),
+                        tree_version: 1,
+                        ..Default::default()
+                    })
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let pending = snapshot();
+        let request = f.ctx.gate_authorization_request("run", None).unwrap();
+        let signed = sign_gate(&f, &request, outcome);
+        let receipt = f.ctx.record_signed_gate_decision(&signed).unwrap().value;
+        let accepted = snapshot();
+        assert_ne!(pending["tree_fingerprint"], accepted["tree_fingerprint"]);
+        let visit = &accepted["runs"][0]["gates"][0]["audit"]["visits"][0];
+        assert_eq!(visit["request"].as_str().unwrap().as_bytes(), request);
+        assert_eq!(
+            visit["signed_decision"].as_str().unwrap().as_bytes(),
+            signed
+        );
+        assert_eq!(visit["decision"]["actor"], "test-reviewer");
+        assert_eq!(visit["decision"]["reason"], "reviewed");
+        assert_eq!(visit["verified"]["key_id"], receipt.approver.key.key_id);
+        assert_eq!(
+            visit["verified"]["grant"]["decision"],
+            serde_json::json!(outcome)
+        );
+        assert!(
+            !accepted
+                .to_string()
+                .contains(&receipt.approver.key.public_key)
+        );
+        assert!(!accepted.to_string().contains("\"content\""));
+        if let Some(dir) = std::env::var_os("TRANSIST_GENERATE_GATE_AUTHORIZATION_FIXTURES") {
+            write(
+                &PathBuf::from(dir).join(format!("central-{outcome:?}.json")),
+                &accepted,
+            );
+        }
+    }
+}
+
+#[test]
 fn extended_snapshot_omits_local_review_ids_from_all_projections() {
     let f = Fixture::new();
     let consume = CONSUME.replace(", reviewed_by: review", "");

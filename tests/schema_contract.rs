@@ -1843,6 +1843,14 @@ fn gate_authorization_export_snapshot_schema_accepts_only_closed_statuses() {
             .as_object_mut()
             .unwrap()
             .remove("decision");
+        assert!(
+            !schema.is_valid(&snapshot),
+            "skips cannot have a decision history"
+        );
+        snapshot["runs"][0]["gates"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("decision_history");
         assert!(schema.is_valid(&snapshot));
     }
     for value in [

@@ -37,6 +37,110 @@ fn render_with_for_display(
     }
 }
 
+pub(crate) fn gate_audit(
+    store: &LocalInspectionStore,
+    run: &PersistedRunRecord,
+    gate: &InspectionGate,
+    kind: transist_protocol::runtime::GateKind,
+) -> Result<crate::snapshot::GateAudit> {
+    use crate::snapshot::{GateAudit, GateVisit};
+    use transist_core::gate_authorization::{
+        AcceptedGateDecision, VerifiedGateAuthorization, parse_gate_authorization_request,
+    };
+    use transist_protocol::runtime::GateKind;
+    let local = LocalRunStore::new(LocalStorageConfig::new(store.home_dir()));
+    let mut visits = BTreeMap::new();
+    for execution in store.list_step_executions(&run.run_id, &gate.step_id)? {
+        if execution.status != "blocked" {
+            continue;
+        }
+        let result = execution.result.context("missing committed review")?;
+        let mut visit = GateVisit {
+            execution: execution.execution,
+            ..Default::default()
+        };
+        if kind == GateKind::Signoff {
+            let raw = result.output["gate_authorization_request_bytes"]
+                .as_str()
+                .context("missing authorization request")?;
+            let request = parse_gate_authorization_request(raw.as_bytes())?;
+            if request.run_id != run.run_id
+                || request.step_id != gate.step_id
+                || request.gate_id != gate.gate_id
+                || request.workflow_id != run.workflow_id
+                || request.workflow_version != run.workflow_version
+                || request.installation_id != local.gate_installation_id()?
+            {
+                anyhow::bail!("authorization request differs from owning gate");
+            }
+            if request.execution != execution.execution {
+                continue;
+            }
+            if let Some(bytes) =
+                local.load_accepted_gate_decision(&run.run_id, &request.request_id)?
+            {
+                let receipt: AcceptedGateDecision = serde_json::from_slice(&bytes)?;
+                let (_, decision) = receipt.projection()?;
+                if receipt.request != raw {
+                    anyhow::bail!("receipt differs from committed request");
+                }
+                visit.verified = Some(VerifiedGateAuthorization::from_receipt(&receipt, &request));
+                visit.signed_decision = Some(receipt.signed_decision);
+                visit.decision = Some(decision);
+            }
+            visit.request = Some(raw.to_owned());
+            visit.request_id = Some(request.request_id);
+            visit.review_request = request.review_request;
+        } else if let Some(raw) = result.output.get("review_request") {
+            let request: transist_protocol::GateReviewRequest =
+                serde_json::from_value(raw.clone())?;
+            if request.execution != execution.execution {
+                continue;
+            }
+            visit.review_request = Some(request);
+        } else {
+            let id = result.output["review_id"]
+                .as_str()
+                .context("missing review ID")?;
+            if id != format!("{}/{}/{}", run.run_id, gate.step_id, execution.execution) {
+                continue;
+            }
+            visit.review_id = Some(id.to_owned());
+        }
+        visits.insert(visit.execution, visit);
+    }
+    if kind == GateKind::Feedback {
+        for bytes in
+            local.load_gate_decision_history(store.home_dir(), &run.run_id, &gate.gate_id)?
+        {
+            let decision: GateDecisionRecord = serde_json::from_slice(&bytes)?;
+            let ordinal = decision
+                .review_execution()
+                .map_err(anyhow::Error::msg)?
+                .context("missing feedback activation")?;
+            let visit = visits
+                .get_mut(&ordinal)
+                .context("feedback decision has no committed wait")?;
+            if decision.run_id != run.run_id
+                || decision.step_id != gate.step_id
+                || decision.gate_id != gate.gate_id
+                || decision.review_request != visit.review_request
+                || decision.review_id != visit.review_id
+                || visit.decision.is_some()
+            {
+                anyhow::bail!("feedback history does not match the committed review");
+            }
+            visit.decision = Some(decision);
+        }
+    }
+    Ok(GateAudit {
+        workflow_id: run.workflow_id.clone(),
+        workflow_version: run.workflow_version.clone(),
+        kind,
+        visits: visits.into_values().collect(),
+    })
+}
+
 pub(crate) fn build_gates(
     store: &LocalInspectionStore,
     record: &PersistedRunRecord,

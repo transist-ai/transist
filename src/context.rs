@@ -275,6 +275,19 @@ impl TransistContext {
             .build(request)
     }
 
+    /// Builds central inspection evidence from local history without exporting reviewer keys.
+    pub fn central_gate_snapshot(
+        &self,
+        request: &crate::InspectionSnapshotRequest,
+    ) -> Result<Option<crate::InspectionSnapshotEnvelope>> {
+        let inspection = self.inspection();
+        let metrics = self.metrics();
+        crate::InspectionSnapshotBuilder::new(inspection.query_port(), metrics.query_port())
+            .with_managed_gate_status()
+            .with_central_gate_audit()
+            .build(request)
+    }
+
     /// Builds the managed outbound projection with gate authorization status and no gate evidence.
     pub fn managed_gate_status_snapshot(
         &self,

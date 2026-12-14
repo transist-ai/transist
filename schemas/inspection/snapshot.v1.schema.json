@@ -283,13 +283,52 @@
         "had_error": { "type": "boolean" }
       }
     },
+    "reviewRequest": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema", "run_id", "step_id", "gate_id", "execution", "review_documents"],
+      "properties": {
+        "schema": {"const":"transist.gate_review_request.v1"}, "run_id":{"type":"string"}, "step_id":{"type":"string"}, "gate_id":{"type":"string"}, "execution":{"type":"integer","minimum":1},
+        "review_documents":{"type":"array","minItems":1,"items":{
+          "type":"object","additionalProperties":false,"required":["document","revision_id","blob","size_bytes","file_count"],
+          "properties":{
+            "schema":{"type":"string"},"revision_id":{"type":"string"},"root_run_id":{"type":"string"},"document":{"type":"string"},"run_id":{"type":"string"},"step_id":{"type":"string"},
+            "execution":{"type":"integer"},"commit_sequence":{"type":"integer"},"kind":{"enum":["file","tree"]},"size_bytes":{"type":"integer"},"file_count":{"type":"integer"},
+            "blob":{"type":"object","additionalProperties":false,"required":["sha256","size_bytes"],"properties":{"sha256":{"type":"string"},"size_bytes":{"type":"integer"}}}
+          }
+        }}
+      }
+    },
+    "gateVisit": {
+      "type":"object", "additionalProperties":false, "required":["execution"],
+      "properties": {
+        "execution":{"type":"integer","minimum":1},"review_id":{"type":"string"},"review_request":{"$ref":"#/$defs/reviewRequest"},
+        "request_id":{"type":"string"},"request":{"type":"string"},"signed_decision":{"type":"string"},
+        "decision":{
+          "type":"object","additionalProperties":false,"required":["schema","run_id","step_id","gate_id","decision","decided_at_ms"],
+          "properties":{
+            "schema":{"const":"transist.gate_decision.v1"},"run_id":{"type":"string"},"step_id":{"type":"string"},"gate_id":{"type":"string"},"review_id":{"type":"string"},"review_request":{"$ref":"#/$defs/reviewRequest"},
+            "decision":{"enum":["approved","rejected","request_changes"]},"actor":{"type":"string"},"actor_source":{"type":"string"},"reason":{"type":"string"},"decided_at_ms":{"type":"integer","minimum":0}
+          }
+        },
+        "verified":{
+          "type":"object","additionalProperties":false,"required":["request_id","execution","key_id","display","grant"],
+          "properties":{
+            "request_id":{"type":"string"},"execution":{"type":"integer"},"key_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},"display":{"type":"string"},
+            "grant":{"type":"object","additionalProperties":false,"required":["workflow_id","workflow_version","gate_id","decision"],"properties":{"workflow_id":{"type":"string"},"workflow_version":{"type":"string"},"gate_id":{"type":"string"},"decision":{"enum":["approved","rejected"]}}}
+          }
+        }
+      }
+    },
     "gate": {
       "type": "object",
       "required": ["gate_id", "status", "step_id"],
       "additionalProperties": false,
       "if": { "properties": { "status": { "enum": ["skipped_standalone", "skipped_development"] } } },
-      "then": { "not": { "anyOf": [{ "required": ["authorization"] }, { "required": ["decision"] }] } },
+      "then": { "not": { "anyOf": [{ "required": ["authorization"] }, { "required": ["decision"] }] }, "properties":{"decision_history":{"maxItems":0},"audit":{"properties":{"kind":{"const":"signoff"},"visits":{"maxItems":0}}}} },
       "properties": {
+        "audit":{"type":"object","additionalProperties":false,"required":["workflow_id","workflow_version","kind","visits"],"properties":{
+          "workflow_id":{"type":"string"},"workflow_version":{"type":"string"},"kind":{"enum":["feedback","signoff"]},"visits":{"type":"array","items":{"$ref":"#/$defs/gateVisit"}}
+        }},
         "gate_id": { "type": "string", "minLength": 1 },
         "status": { "type": "string", "minLength": 1 },
         "step_id": { "type": "string", "minLength": 1 },

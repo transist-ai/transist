@@ -630,6 +630,18 @@ impl InspectionQueryPort for LocalInspectionQuery {
         Ok(Some(build_gates(&self.store, &record, run_id)?))
     }
 
+    fn gate_audit(
+        &self,
+        run_id: &str,
+        gate: &InspectionGate,
+    ) -> Result<Option<crate::snapshot::GateAudit>> {
+        let Some(kind) = gate.kind else {
+            return Ok(None);
+        };
+        let record = self.store.load_run_record(run_id)?;
+        crate::gates::gate_audit(&self.store, &record, gate, kind).map(Some)
+    }
+
     fn gate_authorization_status(
         &self,
         run_id: &str,

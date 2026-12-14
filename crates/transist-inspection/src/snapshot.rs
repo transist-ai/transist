@@ -504,6 +504,9 @@ pub struct InspectionSnapshotRun {
 /// Snapshot-safe manual gate record with keys-only request metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InspectionSnapshotGate {
+    /// Ordered, credential-free review evidence for central inspection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit: Option<GateAudit>,
     /// Optional status-only authorization for the current gate activation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authorization: Option<InspectionGateAuthorizationStatus>,
@@ -528,6 +531,49 @@ pub struct InspectionSnapshotGate {
     /// Full request payload when extended sync explicitly allows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_summary: Option<BTreeMap<String, KernelValue>>,
+}
+
+/// Evidence for one gate in its owning run. The enclosing row supplies step and gate IDs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GateAudit {
+    /// Pinned workflow identity, including generated module names.
+    pub workflow_id: String,
+    /// Version at run birth.
+    pub workflow_version: String,
+    /// Authored gate kind.
+    pub kind: transist_protocol::runtime::GateKind,
+    /// Ordered by the initial waiting execution, never the reviewer clock.
+    pub visits: Vec<GateVisit>,
+}
+
+/// One review, including the initial request and any subsequent decision.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GateVisit {
+    /// Initial waiting execution within this gate.
+    pub execution: u32,
+    /// Plain feedback binding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_id: Option<String>,
+    /// Exact document request with revision metadata, never file contents.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_request: Option<transist_protocol::GateReviewRequest>,
+    /// Signed authorization request ID.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// Original authorization request bytes as UTF-8 for digest verification.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+    /// Decision, optional actor/source, comment and runtime timestamp.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision: Option<transist_protocol::GateDecisionRecord>,
+    /// Exact signed envelope. No key material is included.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signed_decision: Option<String>,
+    /// Runtime-verified grant, display name and fingerprint only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified: Option<transist_core::gate_authorization::VerifiedGateAuthorization>,
 }
 
 /// Minimal outbound authorization status. This never contains signer or review data.
@@ -822,6 +868,7 @@ pub struct InspectionSnapshotBuilder<'a> {
     inspection: &'a dyn InspectionQueryPort,
     metrics: &'a dyn MetricsQueryPort,
     managed_gate_status: bool,
+    central_audit: bool,
 }
 
 impl<'a> InspectionSnapshotBuilder<'a> {
@@ -831,12 +878,19 @@ impl<'a> InspectionSnapshotBuilder<'a> {
             inspection,
             metrics,
             managed_gate_status: false,
+            central_audit: false,
         }
     }
 
     /// Requests the managed, status-only gate projection. The default retains the old wire shape.
     pub fn with_managed_gate_status(mut self) -> Self {
         self.managed_gate_status = true;
+        self
+    }
+
+    /// Adds review history to central delivery, independently of other sync options.
+    pub fn with_central_gate_audit(mut self) -> Self {
+        self.central_audit = true;
         self
     }
 
@@ -912,14 +966,24 @@ impl<'a> InspectionSnapshotBuilder<'a> {
                 .unwrap_or_default()
                 .into_iter()
                 .map(|gate| {
+                    let audit = if self.central_audit {
+                        self.inspection.gate_audit(run_id, &gate)?
+                    } else {
+                        None
+                    };
                     let mut row = snapshot_gate_from_gate(gate, &sync_policy);
-                    if self.managed_gate_status {
+                    row.audit = audit;
+                    if self.managed_gate_status || self.central_audit {
                         row.authorization = self.inspection.gate_authorization_status(
                             run_id,
                             &row.step_id,
                             &row.gate_id,
                         )?;
+                    }
+                    if self.managed_gate_status {
                         row.request_keys.clear();
+                    }
+                    if self.managed_gate_status && !self.central_audit {
                         for decision in row.decision.iter_mut().chain(&mut row.decision_history) {
                             decision.actor = None;
                             decision.reason = None;
@@ -933,7 +997,7 @@ impl<'a> InspectionSnapshotBuilder<'a> {
                 self.snapshot_step_metrics_and_usage(run_id, &detail.steps)?;
             let last_event_seq =
                 parse_optional_event_seq(detail.latest_event_id.as_deref())?.unwrap_or(0);
-            let run_fingerprint = if self.managed_gate_status {
+            let run_fingerprint = if self.managed_gate_status || self.central_audit {
                 fingerprint_hex(&(&detail.summary, &gates, last_event_seq))?
             } else {
                 run_fingerprint(&detail, last_event_seq)?
@@ -1227,6 +1291,7 @@ fn snapshot_gate_from_gate(
     };
 
     InspectionSnapshotGate {
+        audit: None,
         authorization: None,
         gate_id: gate.gate_id,
         status: gate.status,
