@@ -46,7 +46,17 @@ pub(crate) fn build_gates(
         Some(recipe) => recipe,
         None => return Ok(Vec::new()),
     };
-    let all_decisions = store.list_gate_decisions(run_id)?;
+    let mut all_decisions = store.list_gate_decisions(run_id)?;
+    let current_contract =
+        record.gate_contract_version == transist_protocol::runtime::GATE_CONTRACT_VERSION;
+    if current_contract {
+        for d in &all_decisions {
+            d.review_execution()
+                .map_err(anyhow::Error::msg)?
+                .context("missing feedback activation")?;
+        }
+        all_decisions.sort_by_key(|d| d.review_execution().ok().flatten());
+    }
     // Consumed history must still agree with each immutable completion, including
     // when a history file has been removed entirely from the enumeration above.
     for step in &recipe.steps {
@@ -103,9 +113,6 @@ pub(crate) fn build_gates(
                 decided_at_ms: record.decided_at_ms,
             });
     }
-    for entries in history_by_gate.values_mut() {
-        entries.sort_by_key(|entry| entry.decided_at_ms.unwrap_or(0));
-    }
     let mut decisions = BTreeMap::<String, Vec<GateDecisionRecord>>::new();
     for decision in all_decisions {
         decisions
@@ -145,7 +152,11 @@ pub(crate) fn build_gates(
         verified_by_request.insert(id, (request, view));
     }
     for entries in history_by_gate.values_mut() {
-        entries.sort_by_key(|entry| entry.decided_at_ms.unwrap_or(0));
+        if current_contract {
+            entries.sort_by_key(|entry| entry.verified.as_ref().map(|v| v.execution));
+        } else {
+            entries.sort_by_key(|entry| entry.decided_at_ms.unwrap_or(0));
+        }
     }
 
     let mut gates = Vec::new();
@@ -212,8 +223,6 @@ pub(crate) fn build_gates(
             })
             .map(|(_, decision)| decision.clone());
         let candidates = decisions.get(&gate_id).into_iter().flatten();
-        let current_contract =
-            record.gate_contract_version == transist_protocol::runtime::GATE_CONTRACT_VERSION;
         let decision = if current_contract {
             None
         } else {
@@ -331,8 +340,16 @@ pub(crate) fn build_gates(
                         .and_then(serde_json::Value::as_str)
                         .map(str::to_owned);
                 } else if result.output.get("decision").is_some() {
-                    plain_id = store
-                        .list_step_executions(run_id, &step.id)?
+                    let executions = store.list_step_executions(run_id, &step.id)?;
+                    let committed = executions
+                        .iter()
+                        .find(|e| e.execution == result.execution)
+                        .and_then(|e| e.result.as_ref())
+                        .context("missing feedback completion")?;
+                    if committed.output != result.output {
+                        anyhow::bail!("feedback projection differs from committed completion");
+                    }
+                    plain_id = executions
                         .into_iter()
                         .filter(|e| {
                             e.status == "blocked"
@@ -356,6 +373,21 @@ pub(crate) fn build_gates(
             let selected = matching.next();
             if matching.next().is_some() {
                 anyhow::bail!("ambiguous feedback for current review");
+            }
+            if !document_gate
+                && let Some(result) = step_state.and_then(|state| state.last_result.as_ref())
+                && result.output.get("decision").is_some()
+            {
+                let d = selected.context("missing completed feedback history")?;
+                let output = &result.output;
+                if output["decision"] != d.decision
+                    || output["actor"] != serde_json::json!(d.actor)
+                    || output["actor_source"] != serde_json::json!(d.actor_source)
+                    || output["reason"] != serde_json::json!(d.reason)
+                    || output["decided_at_ms"] != serde_json::json!(d.decided_at_ms)
+                {
+                    anyhow::bail!("feedback history differs from committed completion");
+                }
             }
             selected
         } else {

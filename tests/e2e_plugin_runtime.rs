@@ -285,8 +285,8 @@ steps:
                 actor: Some("reviewer@example.com".to_string()),
                 review_request_id: None,
                 actor_source: Some("test".to_string()),
-                reason: Some("approved".to_string()),
-                decided_at_ms: Some(1_700_000_000_001),
+                reason: None,
+                decided_at_ms: Some(1_699_999_999_999),
             },
         )
         .expect("approve");
@@ -307,8 +307,7 @@ steps:
             "decision": "approved",
             "actor": "reviewer@example.com",
             "actor_source": "test",
-            "reason": "approved",
-            "decided_at_ms": 1_700_000_000_001_i64,
+            "decided_at_ms": 1_699_999_999_999_i64,
         })
     );
 }

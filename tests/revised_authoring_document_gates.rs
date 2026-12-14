@@ -573,8 +573,28 @@ fn feedback_inspection_uses_activation_even_when_timestamps_go_backwards() {
         }
         let gates = f.ctx.inspection().list_gates("run").unwrap().unwrap();
         assert_eq!(gates[0].decision_history.len(), 3);
+        assert_eq!(gates[0].decision_history.last().unwrap().state, "approved");
         assert_eq!(gates[0].decision.as_ref().unwrap().state, "approved");
     }
+}
+
+#[test]
+fn completed_plain_feedback_requires_matching_history() {
+    let f = Fixture::new();
+    let consume = CONSUME.replace(", reviewed_by: review", "");
+    f.start(
+        "",
+        &format!("  - id: review\n    control: control.gate.manual\n{consume}"),
+    );
+    f.decide(GateDecision::Approved);
+    assert_eq!(f.resume(), "success");
+    let history = f.history();
+    let mut changed = read(&history);
+    changed["reason"] = "different".into();
+    write(&history, &changed);
+    assert!(f.ctx.inspection().list_gates("run").is_err());
+    fs::remove_file(history).unwrap();
+    assert!(f.ctx.inspection().list_gates("run").is_err());
 }
 
 #[test]

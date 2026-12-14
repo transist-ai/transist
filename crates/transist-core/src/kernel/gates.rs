@@ -1004,6 +1004,7 @@ pub(crate) fn select_latest_gate_decision_history_record(
 ) -> Result<Option<transist_protocol::GateDecisionRecord>> {
     let mut latest = None::<transist_protocol::GateDecisionRecord>;
     let mut latest_count = 0usize;
+    let mut visits = BTreeMap::new();
     for (index, raw) in records.iter().enumerate() {
         let record = serde_json::from_slice::<transist_protocol::GateDecisionRecord>(raw)
             .with_context(|| format!("invalid gate decision history record at index {index}"))?;
@@ -1035,6 +1036,12 @@ pub(crate) fn select_latest_gate_decision_history_record(
                 "gate decision history record at index {index} is missing decided_at_ms"
             )
         })?;
+        if let Some(visit) = record.review_execution().map_err(anyhow::Error::msg)? {
+            if visits.insert(visit, record).is_some() {
+                bail!("ambiguous feedback for gate '{gate_id}' review {visit}");
+            }
+            continue;
+        }
         if let Some(existing) = latest.as_ref() {
             let existing_timestamp = existing
                 .decided_at_ms
@@ -1049,6 +1056,9 @@ pub(crate) fn select_latest_gate_decision_history_record(
         }
         latest = Some(record);
         latest_count = 1;
+    }
+    if let Some((_, record)) = visits.pop_last() {
+        return Ok(Some(record));
     }
     if latest_count > 1 {
         let timestamp = latest
