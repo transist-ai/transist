@@ -369,6 +369,10 @@ pub fn collect_approval_provenance(
         .context("missing pinned recipe for approval evidence")?;
     let yaml = store.load_recipe_snapshot(&record.run_id)?;
     if super::sha256_hex(yaml.as_bytes()) != snapshot.sha256 {
+        // A patched test recipe has no pinned identity from which to claim approval.
+        if record.test_mode && super::test_mode::is_test_workflow(&record.workflow_version) {
+            return Ok(approvals);
+        }
         bail!("pinned recipe digest mismatch for approval evidence");
     }
     let recipe: Recipe = yaml_serde::from_str(&yaml)?;
