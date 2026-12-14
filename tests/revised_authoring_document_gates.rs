@@ -508,6 +508,41 @@ fn plain_feedback_retry_never_resets_a_new_wait() {
 }
 
 #[test]
+fn feedback_inspection_uses_activation_even_when_timestamps_go_backwards() {
+    for documents in [false, true] {
+        let f = Fixture::new();
+        let repeat = "  - id: repeat\n    control: control.noop\n    loop:\n      body: [{ref: review}]\n      until: 'steps.review.out.decision == \"approved\"'\n      max_iters: 3\n";
+        let gate = if documents {
+            GATE
+        } else {
+            "  - id: review\n    control: control.gate.manual\n"
+        };
+        let consume = CONSUME.replace(", reviewed_by: review", "");
+        f.start("", &format!("{repeat}{gate}{consume}"));
+        for (decision, timestamp, status) in [
+            (GateDecision::RequestChanges, 2000, "blocked"),
+            (GateDecision::Approved, 1000, "success"),
+        ] {
+            f.ctx
+                .record_gate_decision_with_input(
+                    "run",
+                    None,
+                    decision,
+                    GateDecisionInput {
+                        decided_at_ms: Some(timestamp),
+                        ..f.review_input()
+                    },
+                )
+                .unwrap();
+            assert_eq!(f.resume(), status);
+        }
+        let gates = f.ctx.inspection().list_gates("run").unwrap().unwrap();
+        assert_eq!(gates[0].decision_history.len(), 2);
+        assert_eq!(gates[0].decision.as_ref().unwrap().state, "approved");
+    }
+}
+
+#[test]
 fn document_feedback_rejects_an_action_from_a_previous_review() {
     let f = Fixture::new();
     let repeat = "  - id: repeat\n    control: control.noop\n    loop:\n      body: [{ref: review}]\n      until: 'steps.review.out.decision == \"approved\"'\n      max_iters: 3\n";

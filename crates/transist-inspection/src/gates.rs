@@ -106,32 +106,13 @@ pub(crate) fn build_gates(
     for entries in history_by_gate.values_mut() {
         entries.sort_by_key(|entry| entry.decided_at_ms.unwrap_or(0));
     }
-    let mut latest_by_gate: BTreeMap<String, GateDecisionRecord> = BTreeMap::new();
+    let mut decisions = BTreeMap::<String, Vec<GateDecisionRecord>>::new();
     for decision in all_decisions {
-        // A new plain-feedback wait must not inherit the previous visit's decision.
-        if record.gate_contract_version == transist_protocol::runtime::GATE_CONTRACT_VERSION
-            && decision.review_request.is_none()
-            && let Some(state) = record.steps.get(&decision.step_id)
-            && state.status == KernelStepStatus::Blocked
-            && !state.last_result.as_ref().is_some_and(|result| {
-                result
-                    .output
-                    .get("review_id")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|id| decision.review_id.as_deref() == Some(id))
-            })
-        {
-            continue;
-        }
-        let ts = decision.decided_at_ms.unwrap_or(0);
-        match latest_by_gate.get(&decision.gate_id) {
-            Some(existing) if existing.decided_at_ms.unwrap_or(0) >= ts => {}
-            _ => {
-                latest_by_gate.insert(decision.gate_id.clone(), decision);
-            }
-        }
+        decisions
+            .entry(decision.gate_id.clone())
+            .or_default()
+            .push(decision);
     }
-    let decisions = latest_by_gate;
     let local = LocalRunStore::new(LocalStorageConfig::new(store.home_dir()));
     let mut verified_by_request = BTreeMap::new();
     for (id, raw) in local.list_accepted_gate_decisions(run_id)? {
@@ -230,7 +211,14 @@ pub(crate) fn build_gates(
                         .is_none_or(|current| current == request)
             })
             .map(|(_, decision)| decision.clone());
-        let decision = decisions.get(&gate_id);
+        let candidates = decisions.get(&gate_id).into_iter().flatten();
+        let current_contract =
+            record.gate_contract_version == transist_protocol::runtime::GATE_CONTRACT_VERSION;
+        let decision = if current_contract {
+            None
+        } else {
+            candidates.clone().max_by_key(|d| d.decided_at_ms)
+        };
         let document_gate = !transist_protocol::gate_review_documents(step)
             .map_err(anyhow::Error::msg)?
             .is_empty();
@@ -327,6 +315,52 @@ pub(crate) fn build_gates(
                 current_review = Some(request);
             }
         }
+        // A completion follows its committed wait. The operator's timestamp can
+        // move backwards, so it cannot identify which visit was completed.
+        let decision = if current_contract && kind == transist_protocol::runtime::GateKind::Feedback
+        {
+            let mut plain_id = None;
+            if !document_gate
+                && let Some(state) = step_state
+                && let Some(result) = &state.last_result
+            {
+                if result.status == "blocked" {
+                    plain_id = result
+                        .output
+                        .get("review_id")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned);
+                } else if result.output.get("decision").is_some() {
+                    plain_id = store
+                        .list_step_executions(run_id, &step.id)?
+                        .into_iter()
+                        .filter(|e| {
+                            e.status == "blocked"
+                                && e.execution > state.activation_executions_baseline
+                                && e.execution < result.execution
+                        })
+                        .max_by_key(|e| e.execution)
+                        .and_then(|e| e.result)
+                        .and_then(|r| r.output.get("review_id")?.as_str().map(str::to_owned));
+                }
+            }
+            let mut matching = candidates.filter(|d| {
+                d.step_id == step.id
+                    && d.run_id == run_id
+                    && if document_gate {
+                        current_review.is_some() && d.review_request == current_review
+                    } else {
+                        plain_id.is_some() && d.review_id == plain_id
+                    }
+            });
+            let selected = matching.next();
+            if matching.next().is_some() {
+                anyhow::bail!("ambiguous feedback for current review");
+            }
+            selected
+        } else {
+            decision
+        };
         let decision = decision.filter(|decision| {
             !document_gate
                 || current_review
