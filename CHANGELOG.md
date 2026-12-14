@@ -2,20 +2,19 @@
 
 ## [Unreleased]
 
-- Require a signed decision for manual gates in governed homes and trusted
-  runs. Standalone gates may opt in. The old `--actor` flow remains available
-  for unverified standalone gates only.
-- Add offline signing, exact approver grants, and receipt export. Identical
-  submissions reuse the original receipt, including after key removal.
-- Add an opt-in, status-only gate summary for managed inspection snapshots.
-  See the [draft next-minor release notes](docs/developer/next-minor-gate-authorization.md).
-
 ## [0.2.0] — Feedback and Sign-off Gates
 
 - `control.gate.manual` records direct feedback. Actor identity is optional;
   only Request changes requires a comment.
+- Feedback decisions require `--review-id` for plain feedback or
+  `--review-request-id` for document feedback. Reuse the same ID on retry.
 - `control.gate.signoff` requires signed approval or rejection in governed mode.
   Standalone and development modes record a skip and continue.
+- Offline signing uses exact grants and supports receipt export. Identical signed
+  submissions reuse the original receipt, including after key removal.
+- `approvers grant` and `revoke` support independent `--all-signoffs` and
+  `--all-decisions` selectors. Grants apply only to the selected workflow version.
+- Managed inspection snapshots can opt in to a status-only authorization summary.
 - Definitions must replace `with.verified_authorization`. Old runs remain
   inspectable but cannot execute under the new gate contract.
 

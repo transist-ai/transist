@@ -51,7 +51,7 @@ The file is a simple JSON object:
 | **`review_id`** | Identifies one visit to a plain feedback step. Stored locally and omitted from plugin inputs. Document reviews use `review_request` instead. |
 | **`actor`** | Optional, self-reported operator identity for feedback. |
 | **`actor_source`** | (Optional) Where the actor came from: `flag`, `env`, `config`, `user-settings`, `prompt`, or a future external identity source. |
-| **`reason`** | (Optional for legacy reads, required for new CLI decisions) A human-readable rationale for the decision. |
+| **`reason`** | Required for Request changes. Optional for feedback approval and rejection. Signed sign-offs require a reason. |
 | **`decided_at_ms`** | (Optional for legacy reads, populated for new CLI decisions) A Unix timestamp of when the decision was made. |
 
 ---

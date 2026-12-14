@@ -879,12 +879,12 @@ identity:
 
 On macOS the user settings file lives at `~/Library/Application Support/transist/settings.yaml`.
 In the fullscreen TUI you can manage this user preference through Preferences -> `Set/Unset gate actor`.
-If no actor resolves from any source, TUI gate decisions prompt for a one-off actor before the decision is recorded.
+If no actor resolves from any source, the TUI records feedback without an actor.
 
 The runtime does not use `TRANSIST_REASON` for feedback.
 
 In the fullscreen TUI and interactive terminal action picker, `approve` and
-`request-changes` ask for confirmation after a non-empty reason is entered.
+`request-changes` ask for confirmation. Only `request-changes` prompts for a comment first.
 The confirmation defaults to **No**. Confirming records the decision and resumes
 the blocked run; requesting changes may rerun preceding work. Declining returns
 to the current screen or picker without recording a decision or resuming the run.

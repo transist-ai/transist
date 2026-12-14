@@ -171,7 +171,7 @@ there is no legacy reader, version alias or in-place migration. See
   delivery verifies signed packages; source validation is not trust verification.
   `--trusted-execution` does not authorize signing or supply missing grants.
 - Use `control.gate.manual` for feedback. Plain feedback binds to one visit (`--review-id`);
-  document feedback binds to exact revisions. For verified authorization use
+  document feedback uses `--review-request-id` to bind to exact revisions. For verified authorization use
   `control.gate.signoff` in a governed home. Grants cover approval or rejection only.
 - Never auto-approve real gates or edit persisted review/state/history. A run pins
   recipe/assets/inputs/workspace; source repairs need a fresh run, not retry/replay

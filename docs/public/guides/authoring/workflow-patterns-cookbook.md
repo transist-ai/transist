@@ -117,6 +117,9 @@ exact revision ID, digest, size and content links. A new revision, even with
 identical bytes, needs approval again. Two approvals require two distinct gates;
 document review does not approve arbitrary workspace mutations.
 
+For a document decision, copy the `--review-request-id` from `runs status` or
+read it with the exact request using `runs gate review-request <run-id>`.
+
 ## 4. Reusing Logic with Modules
 
 Don't repeat yourself. If you have a set of steps you need to run in multiple places, put it in a package-local `module`. It's like calling a function in a programming language.

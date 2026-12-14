@@ -4,13 +4,19 @@
 
 Governed sign-off requires a signed decision. Feedback uses the direct commands
 in every home mode. Replace `with.verified_authorization` with an explicit gate
-kind in each reviewed definition. The
+kind in each reviewed definition. Feedback decisions must retain the ID from the
+review shown to the operator: `--review-id` for plain feedback or
+`--review-request-id` for document feedback. The
 [two-machine example](../public/handbook/03-inspection-and-recovery/03-manual-gates.md#offline-review-on-two-machines)
 shows the operator sequence for sign-off.
 
 Register dedicated public approver keys and grant each permitted outcome for
 the exact pinned workflow version and gate. Workload trust does not grant
 approval authority. Keep private keys on the signing machine.
+
+For bulk administration, select `--all-signoffs` within the installed version
+and `--decision` for one outcome or `--all-decisions` for both. The registry still
+stores exact grants, including for nested modules.
 
 ## Existing homes and recovery
 
