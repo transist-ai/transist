@@ -14,7 +14,7 @@
   submissions reuse the original receipt, including after key removal.
 - `approvers grant` and `revoke` support independent `--all-signoffs` and
   `--all-decisions` selectors. Grants apply only to the selected workflow version.
-- Managed inspection snapshots can opt in to a status-only authorization summary.
+- Central inspection receives gate history, comments, reviewer identities and signed evidence with key fingerprints. Review order no longer depends on timestamps.
 - Definitions must replace `with.verified_authorization`. Old runs remain
   inspectable but cannot execute under the new gate contract.
 

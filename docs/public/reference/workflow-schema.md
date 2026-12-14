@@ -479,7 +479,10 @@ compiled recipe. Compilation freezes the target step id, its effective
 field through `with`.
 
 Before an invocation is staged, the runtime resolves the durable gate history
-for that frozen identity. When no matching decision exists, the receiving field
+for that frozen identity. The most recent review with a decision wins, ordered
+by its initial waiting execution, even if timestamps tie or move backwards.
+The complete record comes from that one review. An omitted reason stays absent.
+When no matching decision exists, the receiving field
 is omitted. Runtime injection, rather than `request.paths.run_root`, is the
 only supported way for a plugin to receive a gate decision.
 

@@ -136,6 +136,15 @@ In Transist, a Gate provides **Accountability**:
 
 This turns a simple "approval step" into a sturdy, auditable piece of your operational history.
 
+## Review history in central inspection
+
+Open the owning run's Gates tab. Each review shows who decided, the outcome,
+the comment if supplied, and when it was recorded. Expand Review evidence for
+document revision metadata and signed decision details. Anonymous feedback,
+self-reported actors, verified sign-offs and mode skips are distinct.
+Manual pushes and automatic sync both include this history. Keep credentials
+out of comments. The runtime sends the fingerprint, never the reviewer's key.
+
 ## Granting access to several sign-offs
 
 For example, to let a reviewer approve every sign-off in one installed release,

@@ -88,6 +88,7 @@ output projection.
 | `run_detail_summary.run_detail_full` | optional | present only when the sync policy allows the full run detail |
 | `gates[].request_keys` | present | keys only; gate request values are omitted |
 | `gates[].request_summary` | optional | present only when the sync policy allows the full gate request payload |
+| `gates[].audit` | central sync | Ordered visits with exact review metadata, actor/source, outcome, reason and decision time. Signed visits include exact request and signed envelope strings, grant and public fingerprint. No key material or document contents. |
 | `events[].summary` | present | validated against forbidden keys; raw payloads are optional |
 | `sync_policy` | present | defaults to `metadata_only` when absent from the producer |
 | `artifacts` / `evidence` | metadata only | never includes bytes |

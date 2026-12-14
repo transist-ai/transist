@@ -235,7 +235,25 @@ fn document_commands_submit_only_the_inspected_request() {
         transist::init_home_dir_with_mode(&home, transist::RuntimeOperatingMode::Standalone)
             .unwrap();
         let flow = temp.path().join("workflow.yaml");
-        fs::write(&flow, "schema: transist.flow.v1\nid: demo\nversion: 0.1.0\ndocuments: {draft: {kind: file, max_bytes: 64, initial: example}}\nsteps:\n- id: review\n  control: control.gate.manual\n  with: {review_documents: [draft]}\n").unwrap();
+        fs::write(
+            &flow,
+            r#"schema: transist.flow.v1
+id: demo
+version: 0.1.0
+documents: {draft: {kind: file, max_bytes: 64, initial: example}}
+steps:
+- id: repeat
+  control: control.noop
+  loop:
+    body: [{ref: review}]
+    until: 'steps.review.out.decision == "approved"'
+    max_iters: 3
+- id: review
+  control: control.gate.manual
+  with: {review_documents: [draft]}
+"#,
+        )
+        .unwrap();
         let ctx = transist::TransistContext::with_home(temp.path(), &home);
         ctx.compile_flow_file(&flow).unwrap();
         ctx.prepare_workflow("demo@0.1.0", Some("run"), Default::default())
@@ -281,7 +299,36 @@ fn document_commands_submit_only_the_inspected_request() {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         loop {
             let state = serde_json::Value::from(ctx.runs_show("run").unwrap());
+            if outcome == "request_changes"
+                && state["status"] == "blocked"
+                && state["steps"]["review"]["executions"].as_u64().unwrap() > 1
+            {
+                let current = ctx.current_document_review_request("run").unwrap().unwrap();
+                assert_ne!(current.id(), id);
+                assert_eq!(
+                    current.review_documents,
+                    serde_json::from_value::<transist::GateReviewRequest>(
+                        shown["review_request"].clone()
+                    )
+                    .unwrap()
+                    .review_documents
+                );
+                break;
+            }
             if matches!(state["status"].as_str(), Some("success" | "failed")) {
+                assert_ne!(outcome, "request_changes");
+                assert_eq!(
+                    state["status"],
+                    if outcome == "approved" {
+                        "success"
+                    } else {
+                        "failed"
+                    }
+                );
+                assert_eq!(
+                    state["steps"]["review"]["last_result"]["output"]["decision"],
+                    outcome
+                );
                 break;
             }
             assert!(std::time::Instant::now() < deadline, "{result:?}");

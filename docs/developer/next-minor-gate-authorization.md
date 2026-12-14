@@ -28,6 +28,6 @@ inspectable. Restoring a home does not undo external work.
 ## Inspection
 
 Local gate history shows verified signers and exact grants. The offline
-verifier works after a key is removed. Managed inspection producers can request
-the [status-only projection](../public/reference/compatibility-and-stability.md#gate-authorization-wire-formats).
+verifier works after a key is removed. Central inspection receives the
+[gate audit trail](../public/reference/compatibility-and-stability.md#gate-authorization-wire-formats).
 The signature proves key control, not human presence or trusted signing time.

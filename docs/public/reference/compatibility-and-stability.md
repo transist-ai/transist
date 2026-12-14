@@ -103,13 +103,18 @@ The parser rejects duplicate and unknown fields and mismatched schema versions.
 The signed decision file limit is 64 KiB; the decoded reason must be nonblank and
 at most 4 KiB in UTF-8. These formats do not change workload signatures.
 
-The managed snapshot producer can opt in to a status-only `authorization`
-field on each owning gate row. It reports `pending_verified`,
-`accepted_verified`, or `accepted_unverified`; accepted states include the
-decision. The default producer omits the field for older readers. The managed
-projection removes private gate details before computing fingerprints or
-checking size. [Synthetic fixtures](../../../examples/inspection-snapshot/gate-authorization-v1/)
-show the four supported cases, including a snapshot without the field.
+Central sync includes a gate `audit` for each current-contract gate. Manual pushes
+and automatic sync carry the same review history, including reviewer names and
+comments. Each visit identifies the owning workflow, run, step and activation.
+Signed visits include the original request, signed decision, matched grant and
+key fingerprint. Keys and reviewed file contents stay local. Keep secrets out
+of review comments. Fleet reports the runtime's verification result; independent
+verification requires a separately trusted public key.
+
+Deploy a compatible reader before enabling the producer. Older snapshots can
+omit `audit` and `authorization`; absence alone means neither approval nor skip.
+The optional `authorization` summary distinguishes `pending_verified`,
+`accepted_verified` and `accepted_unverified`. A mode skip has no decision.
 
 ## Dataflow, Documents, and Review
 

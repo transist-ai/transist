@@ -37,6 +37,10 @@ This contract protects the local runtime behavior that must not drift silently w
   must match exactly one immutable decision for that review, including its timestamp.
   A new activation needs its own ID. Unbound historical decisions
   remain readable but cannot advance a run. Plugins do not receive the ID.
+- Feedback history is scoped to the owning run and gate. The original waiting
+  execution orders reviews, including when clocks go backwards. A bound plugin
+  receives the latest complete decision, including the previous iteration's
+  feedback during a loop reset. Two decisions for one activation are an error.
 - Document feedback requires the ID of the exact request shown to the reviewer.
   The kernel checks that ID against the immutable waiting request while holding
   the root lease. It does not bind an older action to a newer request.
