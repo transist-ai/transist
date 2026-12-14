@@ -555,6 +555,7 @@ fn feedback_inspection_uses_activation_even_when_timestamps_go_backwards() {
         f.start("", &format!("{repeat}{gate}{consume}"));
         for (decision, timestamp, status) in [
             (GateDecision::RequestChanges, 2000, "blocked"),
+            (GateDecision::RequestChanges, 2000, "blocked"),
             (GateDecision::Approved, 1000, "success"),
         ] {
             f.ctx
@@ -571,7 +572,7 @@ fn feedback_inspection_uses_activation_even_when_timestamps_go_backwards() {
             assert_eq!(f.resume(), status);
         }
         let gates = f.ctx.inspection().list_gates("run").unwrap().unwrap();
-        assert_eq!(gates[0].decision_history.len(), 2);
+        assert_eq!(gates[0].decision_history.len(), 3);
         assert_eq!(gates[0].decision.as_ref().unwrap().state, "approved");
     }
 }

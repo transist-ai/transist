@@ -285,7 +285,13 @@ fn gate_history_file_gate_id(file_name: &str) -> Option<&str> {
         return None;
     }
     let (gate_id, timestamp) = prefix.rsplit_once('-')?;
-    if gate_id.is_empty() || timestamp.parse::<u64>().is_err() {
+    if gate_id.is_empty()
+        || timestamp
+            .strip_prefix('r')
+            .unwrap_or(timestamp)
+            .parse::<u64>()
+            .is_err()
+    {
         return None;
     }
     Some(gate_id)
@@ -1400,7 +1406,7 @@ impl RunStorePort for LocalRunStore {
             transist_protocol::validate_identifier(kind, value)?;
         }
         let active_path = self.gate_decision_path(home_dir, &record.run_id, &record.gate_id)?;
-        let history_path = run_paths::gate_decision_history_path(
+        let mut history_path = run_paths::gate_decision_history_path(
             &self.config.root,
             &record.run_id,
             &record.gate_id,
@@ -1409,6 +1415,12 @@ impl RunStorePort for LocalRunStore {
                 .decided_at_ms
                 .ok_or_else(|| anyhow::anyhow!("gate decision is missing its timestamp"))?,
         )?;
+        if let Some(execution) = record.review_execution().map_err(anyhow::Error::msg)? {
+            history_path.set_file_name(format!(
+                "{}-r{execution}-{}.json",
+                record.gate_id, record.decision
+            ));
+        }
         for path in [&active_path, &history_path] {
             let parent = path
                 .parent()

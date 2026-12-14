@@ -554,6 +554,30 @@ where
     }
 }
 
+impl GateDecisionRecord {
+    /// Returns the original waiting execution within this owning run and step.
+    /// Unbound historical decisions have no activation and remain inspection-only.
+    pub fn review_execution(&self) -> Result<Option<u32>, String> {
+        let n = match (&self.review_id, &self.review_request) {
+            (None, None) => return Ok(None),
+            (Some(id), None) => id
+                .strip_prefix(&format!("{}/{}/", self.run_id, self.step_id))
+                .and_then(|s| s.parse::<u32>().ok().filter(|n| n.to_string() == s)),
+            (None, Some(r))
+                if r.run_id == self.run_id
+                    && r.step_id == self.step_id
+                    && r.gate_id == self.gate_id =>
+            {
+                Some(r.execution)
+            }
+            _ => None,
+        };
+        n.filter(|n| *n > 0)
+            .map(Some)
+            .ok_or_else(|| "invalid gate review identity".into())
+    }
+}
+
 /// Persisted manual-gate decision record.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
