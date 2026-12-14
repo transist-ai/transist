@@ -110,6 +110,7 @@ fn install_shell_plugin(ctx: &TransistContext) {
 
 fn manual_gate_input(reason: &str) -> GateDecisionInput {
     GateDecisionInput {
+        review_request_id: None,
         review_id: None,
         actor: Some("reviewer@example.com".to_string()),
         actor_source: Some("flag".to_string()),

@@ -1389,9 +1389,12 @@ pub(super) fn execute_run_detail_action(
                 )));
             }
             Some(transist::GateDecisionInput {
-                review_id: resolved.review_id.clone(),
                 reason: reason.clone(),
-                ..Default::default()
+                ..resolved
+                    .review
+                    .as_ref()
+                    .map(|review| review.input())
+                    .unwrap_or_default()
             })
         }
         _ => None,
@@ -4121,15 +4124,9 @@ fn append_gate_detail_lines(
     for gate in matching_gates {
         lines.push(String::new());
         lines.push(format!("Human gate: {}", gate.gate_id));
-        let review_id = gate
-            .request_summary
-            .get("review_id")
-            .and_then(|value| match value {
-                transist::KernelValue::String(id) => Some(id.as_str()),
-                _ => None,
-            });
-        if let Some(id) = review_id {
-            lines.push(format!("  Review ID: {id}"));
+        let review = crate::display::summary::FeedbackReview::from_gate(gate);
+        if let Some(review) = &review {
+            lines.push(format!("  {}", review.description()));
         }
         if signed {
             lines.push("  Signed decision required.".into());
@@ -4146,10 +4143,11 @@ fn append_gate_detail_lines(
         append_gate_decision_history_lines(lines, &gate.decision_history);
         lines.push("  Next:".to_string());
         for command in &suggested_gate_commands {
-            lines.push(format!(
-                "    {}",
-                crate::display::summary::with_review_id(command.clone(), review_id)
-            ));
+            if signed {
+                lines.push(format!("    {command}"));
+            } else if let Some(review) = &review {
+                lines.push(format!("    {}", review.render(command.clone())));
+            }
         }
         if let Some(decision) = gate.decision.as_ref()
             && decision.verified.is_none()

@@ -56,6 +56,8 @@ impl GateDecision {
 pub struct GateDecisionInput {
     /// Expected plain feedback wait ID from the waiting step's output. Reuse it for retries.
     pub review_id: Option<String>,
+    /// ID of the exact document review request shown to the reviewer.
+    pub review_request_id: Option<String>,
     /// Optional actor identity for the decision record.
     pub actor: Option<String>,
     /// Optional source label that explains where the actor came from.
@@ -77,6 +79,7 @@ pub fn resolve_gate_actor_identity_in_home(home_dir: &Path) -> Result<Option<Str
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BlockedGateResolution {
     pub(crate) review_id: Option<String>,
+    pub(crate) review_request: Option<transist_protocol::GateReviewRequest>,
     pub(crate) run_id: String,
     pub(crate) step_id: String,
     pub(crate) gate_id: String,
@@ -483,14 +486,23 @@ fn resolve_blocked_gate_recursive(
         }
     }
 
+    let output = &steps[&step_id]["last_result"]["output"];
+    let kind = GateKind::from_execution(&step.execution).context("blocked step is not a gate")?;
     Ok(BlockedGateResolution {
-        review_id: steps[&step_id]["last_result"]["output"]["review_id"]
-            .as_str()
-            .map(str::to_owned),
+        review_request: if kind == GateKind::Feedback {
+            output
+                .get("review_request")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()?
+        } else {
+            None
+        },
+        review_id: output["review_id"].as_str().map(str::to_owned),
         run_id: run_id.to_string(),
         step_id: step_id.clone(),
         gate_id: gate_id_for_step(step)?,
-        kind: GateKind::from_execution(&step.execution).context("blocked step is not a gate")?,
+        kind,
     })
 }
 
@@ -534,7 +546,12 @@ fn persist_gate_decision(
         &target.run_id,
         false,
     )?;
-    let outcome = kernel.record_gate_decision(home_dir, &target.root_run_id, &payload)?;
+    let outcome = kernel.record_gate_decision(
+        home_dir,
+        &target.root_run_id,
+        &payload,
+        input.review_request_id.as_deref(),
+    )?;
     Ok(outcome.lease_release_warning)
 }
 
@@ -557,6 +574,7 @@ fn validate_gate_decision_input(
 
     Ok(GateDecisionInput {
         review_id: input.review_id,
+        review_request_id: input.review_request_id,
         actor,
         actor_source,
         reason,
@@ -708,6 +726,7 @@ mod tests {
             "request_changes",
             GateDecisionInput {
                 review_id: None,
+                review_request_id: None,
                 actor: Some("alice".to_string()),
                 actor_source: Some("flag".to_string()),
                 reason: Some("   ".to_string()),
@@ -765,6 +784,7 @@ mod tests {
             "approved",
             GateDecisionInput {
                 review_id: None,
+                review_request_id: None,
                 actor: None,
                 actor_source: Some("config".to_string()),
                 reason: Some("approved".to_string()),
@@ -837,6 +857,7 @@ mod tests {
             "approved",
             GateDecisionInput {
                 review_id: None,
+                review_request_id: None,
                 actor: None,
                 actor_source: None,
                 reason: Some("approved".to_string()),
@@ -1020,6 +1041,7 @@ steps:
             "approved",
             GateDecisionInput {
                 review_id: blocked_gate.review_id,
+                review_request_id: None,
                 actor: Some("reviewer@example.com".to_string()),
                 actor_source: Some("flag".to_string()),
                 reason: Some("looks good".to_string()),

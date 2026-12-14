@@ -89,9 +89,9 @@ pub(crate) fn build_blocked_summary_content(
                 Some(&actionable.run_id),
                 actor.as_deref(),
             );
-            let review_id = context.current_feedback_review_id(&actionable.run_id)?;
-            if let Some(id) = &review_id {
-                body_lines.push(format!("Review ID: {id}"));
+            let review = super::actions::FeedbackReview::from_gate(gate);
+            if let Some(review) = &review {
+                body_lines.push(review.description());
             }
             for action in &mut menu {
                 if matches!(
@@ -100,16 +100,15 @@ pub(crate) fn build_blocked_summary_content(
                         | SuggestedActionExecution::Reject { .. }
                         | SuggestedActionExecution::RequestChanges { .. }
                 ) {
-                    action.review_id.clone_from(&review_id);
-                    action.display_command = super::actions::with_review_id(
-                        action.execution.render_command(),
-                        review_id.as_deref(),
-                    );
+                    action.review.clone_from(&review);
+                    if let Some(review) = &review {
+                        action.display_command = review.render(action.execution.render_command());
+                    }
                 }
             }
             (
                 menu,
-                blocked_gate_plain_action_lines(root_run_id, review_id.as_deref()),
+                blocked_gate_plain_action_lines(root_run_id, review.as_ref()),
                 blocked_gate_interactive_action_lines(context, actionable, &gate.step_id),
             )
         }
@@ -229,8 +228,14 @@ fn blocked_without_gate_summary(
     }
 }
 
-fn blocked_gate_plain_action_lines(root_run_id: &str, review_id: Option<&str>) -> Vec<String> {
-    let command = |line| super::actions::with_review_id(line, review_id);
+fn blocked_gate_plain_action_lines(
+    root_run_id: &str,
+    review: Option<&super::actions::FeedbackReview>,
+) -> Vec<String> {
+    let command = |line: String| match review {
+        Some(review) => review.render(line),
+        None => line,
+    };
     vec![
         String::new(),
         "Continue:".to_string(),

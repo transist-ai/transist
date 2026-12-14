@@ -339,6 +339,7 @@ steps:
 fn gate_decision_input(reason: &str) -> GateDecisionInput {
     GateDecisionInput {
         review_id: None,
+        review_request_id: None,
         actor: Some("reviewer@example.com".to_string()),
         actor_source: Some("test".to_string()),
         reason: Some(reason.to_string()),

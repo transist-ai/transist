@@ -35,6 +35,9 @@ This contract protects the local runtime behavior that must not drift silently w
   and when it applies a decision. A retry can restore the same decision for the
   same review. A new activation needs its own ID. Unbound historical decisions
   remain readable but cannot advance a run. Plugins do not receive the ID.
+- Document feedback requires the ID of the exact request shown to the reviewer.
+  The kernel checks that ID against the immutable waiting request while holding
+  the root lease. It does not bind an older action to a newer request.
 - Approval evidence comes from committed executions of pinned gate steps. A
   signed decision requires a valid matching receipt, including during export.
   Missing or corrupt signed evidence is an error, not self-asserted feedback.

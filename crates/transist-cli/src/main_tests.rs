@@ -515,6 +515,15 @@ steps:
         context.run_started_run("demo-run").unwrap().status,
         "blocked"
     );
+    let inspected = context
+        .inspection()
+        .list_gates("demo-run")
+        .unwrap()
+        .unwrap();
+    actionable.detail.blocked_gates[0].request_summary.insert(
+        "review_id".into(),
+        inspected[0].request_summary["review_id"].clone(),
+    );
 
     let summary =
         build_blocked_summary_content(&context, &actionable.detail, "demo-run", &actionable)
@@ -2356,7 +2365,7 @@ steps:
 
     let mut prompt = ScriptedPrompt::default();
     let action = ResolvedSuggestedAction {
-        review_id: None,
+        review: None,
         display_command: "transist runs show run-show-demo".to_string(),
         execution: SuggestedActionExecution::RunsShow {
             run_id: "run-show-demo".to_string(),
@@ -2419,7 +2428,7 @@ steps:
 
     let mut prompt = ScriptedPrompt::default();
     let action = ResolvedSuggestedAction {
-        review_id: None,
+        review: None,
         display_command: "transist runs preflight run-preflight-demo".to_string(),
         execution: SuggestedActionExecution::RunsPreflight {
             run_id: "run-preflight-demo".to_string(),
@@ -4824,6 +4833,7 @@ steps:
             "review-cycle-decision",
             transist::GateDecisionInput {
                 review_id: context.current_feedback_review_id(&root_run_id).unwrap(),
+                review_request_id: None,
                 actor: Some("reviewer@example.com".to_string()),
                 actor_source: Some("flag".to_string()),
                 reason: Some("run one review cycle".to_string()),
@@ -4839,6 +4849,7 @@ steps:
             "review-plan-revision",
             transist::GateDecisionInput {
                 review_id: context.current_feedback_review_id(&root_run_id).unwrap(),
+                review_request_id: None,
                 actor: Some("reviewer@example.com".to_string()),
                 actor_source: Some("flag".to_string()),
                 reason: Some("approved nested review gate".to_string()),

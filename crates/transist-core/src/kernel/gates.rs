@@ -119,6 +119,7 @@ impl RuntimeKernel {
         home_dir: &Path,
         root_run_id: &str,
         record: &transist_protocol::GateDecisionRecord,
+        review_request_id: Option<&str>,
     ) -> Result<KernelOperationOutcome<()>> {
         validate_gate_decision_record(record)?;
         let mut record = record.clone();
@@ -158,7 +159,7 @@ impl RuntimeKernel {
                 .decided_at_ms
                 .get_or_insert_with(|| self.services.clock.now_unix_ms());
             self.check_gate_decision_capability(&run, &recipe, &step.id)?;
-            self.bind_gate_review_decision(home_dir, root_run_id, &mut record)?;
+            self.bind_gate_review_decision(home_dir, root_run_id, &mut record, review_request_id)?;
             if record.review_request.is_none() {
                 let state = &run.steps[&step.id];
                 let id = committed_feedback_review_id(store, &run.run_id, &step.id, state)?;

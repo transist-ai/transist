@@ -1316,7 +1316,7 @@ fn review_section_url(run_id: &str) -> String {
 fn gate_suggested_commands(
     root_run_id: &str,
     kind: Option<transist::GateKind>,
-    review_id: Option<&str>,
+    review: Option<(&str, &str)>,
 ) -> Vec<String> {
     fn shell_arg(value: &str) -> String {
         if !value.is_empty()
@@ -1333,15 +1333,16 @@ fn gate_suggested_commands(
     // Match the CLI's suggested commands: it resolves the current blocked gate
     // from the root run, even when that gate belongs to a nested run.
     let run_id = shell_arg(root_run_id);
-    let review = review_id
-        .map(|id| format!(" --review-id {}", shell_arg(id)))
-        .unwrap_or_default();
     match kind {
-        Some(transist::GateKind::Feedback) => vec![
+        Some(transist::GateKind::Feedback) => {
+            let Some((flag, id)) = review else { return Vec::new(); };
+            let review = format!(" {flag} {}", shell_arg(id));
+            vec![
             format!("transist runs gate approve{review} -- {run_id}"),
             format!("transist runs gate request-changes --reason 'Describe the changes'{review} -- {run_id}"),
             format!("transist runs gate reject{review} -- {run_id}"),
-        ],
+            ]
+        }
         Some(transist::GateKind::Signoff) => vec![
             format!("transist runs gate request --output request.json -- {run_id}"),
             "transist-admin gate sign --request request.json --expected-sha256 \"$REQUEST_DIGEST\" --private-key-file \"$APPROVER_KEY\" --decision approved --reason 'Review reason' --output signed.json".into(),
@@ -1356,7 +1357,7 @@ fn gate_remediation_suggests_only_actions_for_the_authored_gate() {
     let feedback = gate_suggested_commands(
         "root",
         Some(transist::GateKind::Feedback),
-        Some("root/gate/1"),
+        Some(("--review-id", "root/gate/1")),
     );
     assert!(
         feedback
@@ -1385,14 +1386,23 @@ fn build_operator_summary(
     let suggested_commands = blocked_gate_context
         .filter(|_| action_required)
         .map(|ctx| {
-            gate_suggested_commands(
-                &run.root_run_id,
-                ctx.gate.kind,
-                ctx.gate
-                    .request_summary
-                    .get("review_id")
-                    .and_then(serde_json::Value::as_str),
-            )
+            let summary = &ctx.gate.request_summary;
+            let document_id = summary
+                .get("review_request")
+                .and_then(|value| {
+                    serde_json::from_value::<transist::GateReviewRequest>(value.clone()).ok()
+                })
+                .map(|request| request.id());
+            let review = document_id
+                .as_deref()
+                .map(|id| ("--review-request-id", id))
+                .or_else(|| {
+                    summary
+                        .get("review_id")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|id| ("--review-id", id))
+                });
+            gate_suggested_commands(&run.root_run_id, ctx.gate.kind, review)
         })
         .unwrap_or_default();
     let expected_user_action = blocked_gate_context

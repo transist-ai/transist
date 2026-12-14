@@ -311,7 +311,19 @@ fn request(f: &Fixture, child: &str) -> Value {
 
 fn decide(f: &Fixture, child: &str, decision: GateDecision) {
     f.ctx
-        .record_gate_decision_with_input(child, None, decision, input())
+        .record_gate_decision_with_input(
+            child,
+            None,
+            decision,
+            transist::GateDecisionInput {
+                review_request_id: f
+                    .ctx
+                    .current_document_review_request(child)
+                    .unwrap()
+                    .map(|request| request.id()),
+                ..input()
+            },
+        )
         .unwrap();
 }
 

@@ -67,6 +67,14 @@ impl TransistContext {
         Ok(crate::application::runs::resolve_blocked_gate(self.home_dir(), run_id)?.review_id)
     }
 
+    /// Reads the document request for the current feedback review, including a waiting child.
+    pub fn current_document_review_request(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<transist_protocol::GateReviewRequest>> {
+        Ok(crate::application::runs::resolve_blocked_gate(self.home_dir(), run_id)?.review_request)
+    }
+
     /// Reads the runtime disposition of the current gate, including a contained wait.
     pub fn waiting_gate_disposition(&self, run_id: &str) -> Result<transist_core::GateDisposition> {
         let target = crate::application::runs::resolve_blocked_gate(self.home_dir(), run_id)?;

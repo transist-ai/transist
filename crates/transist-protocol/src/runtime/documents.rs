@@ -309,6 +309,13 @@ pub struct GateReviewRequest {
     pub review_documents: Vec<DocumentRevision>,
 }
 
+impl GateReviewRequest {
+    /// Identifies the immutable waiting execution that holds this document request.
+    pub fn id(&self) -> String {
+        format!("{}/{}/{}", self.run_id, self.step_id, self.execution)
+    }
+}
+
 /// Parses literal gate review names; rejects duplicates and other controls.
 pub fn gate_review_documents(step: &crate::RecipeStep) -> Result<Vec<String>, String> {
     let Some(value) = step.with.get("review_documents") else {

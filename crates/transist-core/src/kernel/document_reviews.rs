@@ -117,10 +117,11 @@ impl RuntimeKernel {
         home: &Path,
         root: &str,
         decision: &mut GateDecisionRecord,
+        review_request_id: Option<&str>,
     ) -> Result<()> {
         let store = self.services.run_store.as_ref();
         let Some(run) = store.load_run(&decision.run_id)? else {
-            if decision.review_request.is_some() {
+            if decision.review_request.is_some() || review_request_id.is_some() {
                 bail!("review decision run is missing");
             }
             return Ok(());
@@ -135,7 +136,7 @@ impl RuntimeKernel {
             .map_err(anyhow::Error::msg)?
             .is_empty()
         {
-            if decision.review_request.is_some() {
+            if decision.review_request.is_some() || review_request_id.is_some() {
                 bail!("unexpected gate review request");
             }
             return Ok(());
@@ -175,6 +176,14 @@ impl RuntimeKernel {
             bail!("review request belongs to another run or gate activation");
         }
         self.validate_review_request(step, &request)?;
+        if decision.review_id.is_some() {
+            bail!("--review-id applies to plain feedback only");
+        }
+        let expected = review_request_id
+            .context("document feedback requires --review-request-id from the displayed request")?;
+        if request.id() != expected {
+            bail!("stale document review request; inspect the current request before deciding");
+        }
         if decision
             .review_request
             .as_ref()

@@ -521,6 +521,8 @@ pub enum RunsSubcommand {
 pub enum GateSubcommand {
     /// Read the ID of the current plain feedback wait (including a waiting child).
     ReviewId { run_id: String },
+    /// Read the exact current document feedback request and its ID.
+    ReviewRequest { run_id: String },
     /// Export the exact waiting authorization request and report its SHA-256 digest.
     Request {
         run_id: String,
@@ -541,8 +543,11 @@ pub enum GateSubcommand {
     /// Record an approval decision for a manual gate and resume the run.
     Approve {
         /// Identity of the displayed plain feedback wait. Reuse this value when retrying.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "review_request_id")]
         review_id: Option<String>,
+        /// Identity of the displayed document request. Reuse this value when retrying.
+        #[arg(long)]
+        review_request_id: Option<String>,
         /// Run id to target. The top-level/root run id is usually enough.
         run_id: String,
         /// Optional specific gate id. Omit to decide the current blocked gate.
@@ -555,8 +560,11 @@ pub enum GateSubcommand {
     /// Record a rejection decision for a manual gate and resume the run.
     Reject {
         /// Identity of the displayed plain feedback wait. Reuse this value when retrying.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "review_request_id")]
         review_id: Option<String>,
+        /// Identity of the displayed document request. Reuse this value when retrying.
+        #[arg(long)]
+        review_request_id: Option<String>,
         /// Run id to target. The top-level/root run id is usually enough.
         run_id: String,
         /// Optional specific gate id. Omit to decide the current blocked gate.
@@ -569,8 +577,11 @@ pub enum GateSubcommand {
     /// Record a request-changes decision for a manual gate and resume the run.
     RequestChanges {
         /// Identity of the displayed plain feedback wait. Reuse this value when retrying.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "review_request_id")]
         review_id: Option<String>,
+        /// Identity of the displayed document request. Reuse this value when retrying.
+        #[arg(long)]
+        review_request_id: Option<String>,
         /// Run id to target. The top-level/root run id is usually enough.
         run_id: String,
         /// Optional specific gate id. Omit to decide the current blocked gate.

@@ -297,8 +297,10 @@ completions also retain `result.output.review_decision`. Clearing active state
 never removes the request, decision history or reviewed revisions. Current
 execution and activation counters, original-request identity and exact immutable
 history are checked before a reviewed consumer can copy content. The kernel
-derives decision content from the committed waiting request under the root lease;
-caller-supplied or edited request metadata cannot substitute different revisions.
+derives decision content from the committed waiting request under the root lease.
+The operator supplies its ID, which identifies the owning run, step, and initial
+waiting execution. The runtime rejects a missing or stale ID; supplied metadata
+cannot substitute different revisions.
 Retrying the same decision/actor/source/reason for that still-waiting request
 reconciles a byte-identical history publication and restores active state without
 changing its original timestamp or adding another record. A different decision

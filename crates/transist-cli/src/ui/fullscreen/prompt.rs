@@ -1690,7 +1690,7 @@ pub(super) fn pick_string_item(
     let actions = items
         .iter()
         .map(|item| SuggestedAction {
-            review_id: None,
+            review: None,
             display_command: item.clone(),
             execution: SuggestedActionExecution::Exit,
         })

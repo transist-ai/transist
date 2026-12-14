@@ -98,7 +98,8 @@ For plain feedback, copy the suggested command from `transist runs status <run-i
 or get the ID with `transist runs gate review-id <run-id>`. The gate ID names the
 step; the review ID names one visit to that step. Keep the original ID when
 retrying. The TUI supplies the displayed review ID automatically. Document-review
-gates use their exact review requests instead of `--review-id`.
+gates use `--review-request-id` instead of `--review-id`. Get it from the
+suggested command or read it with the exact request using `runs gate review-request`.
 
 Each decision creates a record in the run's `gates/` folder. Approve and Reject
 allow an omitted reason. Request changes requires this decision's explicit

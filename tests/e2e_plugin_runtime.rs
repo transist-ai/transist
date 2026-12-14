@@ -242,6 +242,7 @@ steps:
                     .current_feedback_review_id("gate-decision-run")
                     .unwrap(),
                 actor: Some("reviewer@example.com".to_string()),
+                review_request_id: None,
                 actor_source: Some("test".to_string()),
                 reason: Some("retain the boundary regression".to_string()),
                 decided_at_ms: Some(1_700_000_000_000),
@@ -282,6 +283,7 @@ steps:
                     .current_feedback_review_id("gate-decision-run")
                     .unwrap(),
                 actor: Some("reviewer@example.com".to_string()),
+                review_request_id: None,
                 actor_source: Some("test".to_string()),
                 reason: Some("approved".to_string()),
                 decided_at_ms: Some(1_700_000_000_001),

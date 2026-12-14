@@ -21,7 +21,7 @@ pub(crate) fn format_runs_show_command(run_id: &str, filter: RunsShowStepFilter)
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SuggestedAction {
-    pub(crate) review_id: Option<String>,
+    pub(crate) review: Option<FeedbackReview>,
     pub(crate) display_command: String,
     pub(crate) execution: SuggestedActionExecution,
 }
@@ -29,9 +29,62 @@ pub(crate) struct SuggestedAction {
 impl SuggestedAction {
     pub(crate) fn new(execution: SuggestedActionExecution) -> Self {
         Self {
-            review_id: None,
+            review: None,
             display_command: execution.render_command(),
             execution,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FeedbackReview {
+    Plain(String),
+    Document(String),
+}
+
+impl FeedbackReview {
+    pub(crate) fn from_gate(gate: &transist::InspectionGate) -> Option<Self> {
+        let summary = &gate.request_summary;
+        if let Some(request) = summary.get("review_request") {
+            let request: transist::GateReviewRequest =
+                serde_json::from_value(serde_json::to_value(request).ok()?).ok()?;
+            return Some(Self::Document(request.id()));
+        }
+        match summary.get("review_id")? {
+            transist::KernelValue::String(id) => Some(Self::Plain(id.clone())),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn flag_and_id(&self) -> (&'static str, &str) {
+        match self {
+            Self::Plain(id) => ("--review-id", id),
+            Self::Document(id) => ("--review-request-id", id),
+        }
+    }
+
+    pub(crate) fn render(&self, command: String) -> String {
+        let (flag, id) = self.flag_and_id();
+        format!("{command} {flag} {}", shell_words::quote(id))
+    }
+
+    pub(crate) fn description(&self) -> String {
+        match self {
+            Self::Plain(id) => format!("Review ID: {id}"),
+            Self::Document(id) => format!("Review request ID: {id}"),
+        }
+    }
+
+    pub(crate) fn input(&self) -> transist::GateDecisionInput {
+        match self {
+            Self::Plain(id) => transist::GateDecisionInput {
+                review_id: Some(id.clone()),
+                ..Default::default()
+            },
+            Self::Document(id) => transist::GateDecisionInput {
+                review_request_id: Some(id.clone()),
+                ..Default::default()
+            },
         }
     }
 }
@@ -354,7 +407,7 @@ pub(crate) enum SuggestedActionOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedSuggestedAction {
-    pub(crate) review_id: Option<String>,
+    pub(crate) review: Option<FeedbackReview>,
     pub(crate) display_command: String,
     pub(crate) execution: SuggestedActionExecution,
 }
@@ -489,18 +542,13 @@ pub(crate) fn resolve_selected_action(
     }
 
     Ok(Some(ResolvedSuggestedAction {
-        review_id: action.review_id.clone(),
-        display_command: with_review_id(execution.render_command(), action.review_id.as_deref()),
+        review: action.review.clone(),
+        display_command: match &action.review {
+            Some(review) => review.render(execution.render_command()),
+            None => execution.render_command(),
+        },
         execution,
     }))
-}
-
-pub(crate) fn with_review_id(mut command: String, review_id: Option<&str>) -> String {
-    if let Some(id) = review_id {
-        command.push_str(" --review-id ");
-        command.push_str(&shell_words::quote(id));
-    }
-    command
 }
 
 #[cfg(test)]

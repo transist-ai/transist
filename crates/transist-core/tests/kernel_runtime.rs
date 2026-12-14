@@ -2212,7 +2212,7 @@ fn gate_decision_use_case_propagates_lease_release_warning() {
     };
 
     let outcome = kernel
-        .record_gate_decision(&home, "gate-warning-run", &record)
+        .record_gate_decision(&home, "gate-warning-run", &record, None)
         .expect("gate decision remains successful after release failure");
 
     assert_eq!(

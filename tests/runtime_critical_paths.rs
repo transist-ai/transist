@@ -1455,6 +1455,7 @@ steps:
                 review_id: recovered_child["steps"]["review"]["last_result"]["output"]["review_id"]
                     .as_str()
                     .map(str::to_owned),
+                review_request_id: None,
                 actor: Some("reviewer@example.com".to_string()),
                 actor_source: Some("flag".to_string()),
                 reason: Some("approved".to_string()),

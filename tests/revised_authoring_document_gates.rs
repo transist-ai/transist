@@ -214,16 +214,19 @@ workflow_grants:
     }
     fn decide(&self, decision: GateDecision) {
         self.ctx
-            .record_gate_decision_with_input(
-                "run",
-                None,
-                decision,
-                GateDecisionInput {
-                    review_id: self.ctx.current_feedback_review_id("run").unwrap(),
-                    ..input()
-                },
-            )
+            .record_gate_decision_with_input("run", None, decision, self.review_input())
             .unwrap();
+    }
+    fn review_input(&self) -> GateDecisionInput {
+        GateDecisionInput {
+            review_id: self.ctx.current_feedback_review_id("run").unwrap(),
+            review_request_id: self
+                .ctx
+                .current_document_review_request("run")
+                .unwrap()
+                .map(|request| request.id()),
+            ..input()
+        }
     }
     fn history(&self) -> PathBuf {
         fs::read_dir(self.run_root().join("gates/history"))
@@ -451,6 +454,38 @@ fn plain_feedback_retry_never_resets_a_new_wait() {
 }
 
 #[test]
+fn document_feedback_rejects_an_action_from_a_previous_review() {
+    let f = Fixture::new();
+    let repeat = "  - id: repeat\n    control: control.noop\n    loop:\n      body: [{ref: review}]\n      until: 'steps.review.out.decision == \"approved\"'\n      max_iters: 3\n";
+    f.start("", &format!("{repeat}{GATE}{CONSUME}"));
+    let original = f.review_input();
+    f.decide(GateDecision::RequestChanges);
+    assert_eq!(f.resume(), "blocked");
+    let current = f.review_input();
+    assert_ne!(original.review_request_id, current.review_request_id);
+    let submit = |input| {
+        f.ctx
+            .record_gate_decision_with_input("run", None, GateDecision::Approved, input)
+    };
+    assert!(
+        submit(input())
+            .unwrap_err()
+            .to_string()
+            .contains("requires --review-request-id")
+    );
+    assert!(
+        submit(original)
+            .unwrap_err()
+            .to_string()
+            .contains("stale document review request")
+    );
+    assert!(!f.run_root().join("gates/operator-review.json").exists());
+    assert!(!f.workspace.join("startups").exists());
+    submit(current).unwrap();
+    assert_eq!(f.resume(), "success");
+}
+
+#[test]
 fn gate_split_operator_walkthrough_waits_or_skips_before_the_marker() {
     let loop_and_gate = r#"  - id: repeat
     control: control.noop
@@ -546,6 +581,7 @@ fn gate_split_feedback_records_optional_fields_and_all_outcomes() {
                     reason: comment,
                     actor: supplied.then(|| "  reviewer  ".to_owned()),
                     actor_source: supplied.then(|| "flag".to_owned()),
+                    review_request_id: f.review_input().review_request_id,
                     ..Default::default()
                 },
             )
@@ -1156,7 +1192,7 @@ fn gate_authorization_export_projects_current_status_and_preserves_local_evidenc
             GateDecision::Approved,
             GateDecisionInput {
                 reason: Some(CANARY.into()),
-                ..input()
+                ..unverified_home.review_input()
             },
         )
         .unwrap();
@@ -1288,7 +1324,7 @@ fn decision_retry_reconciles_history_without_replacing_or_duplicating_the_review
     );
     assert!(
         f.ctx
-            .record_gate_decision_with_input("run", None, GateDecision::Rejected, input())
+            .record_gate_decision_with_input("run", None, GateDecision::Rejected, f.review_input())
             .is_err()
     );
     assert_eq!(f.resume(), "success");
@@ -1532,6 +1568,7 @@ fn active_and_history_tampering_fails_closed_for_run_step_gate_execution_and_rev
 fn tampered_request_projection_cannot_change_runtime_owned_review_content() {
     let f = Fixture::new();
     f.start("", &(GATE.to_string() + CONSUME));
+    let displayed = f.review_input();
     let path = f.run_root().join("state.json");
     let mut state = read(&path);
     state["steps"]["review"]["last_result"]["output"]["review_request"]["review_documents"][0]["revision_id"] =
@@ -1539,7 +1576,7 @@ fn tampered_request_projection_cannot_change_runtime_owned_review_content() {
     write(&path, &state);
     assert!(
         f.ctx
-            .record_gate_decision_with_input("run", None, GateDecision::Approved, input())
+            .record_gate_decision_with_input("run", None, GateDecision::Approved, displayed)
             .is_err()
     );
     assert!(!f.workspace.join("startups").exists());

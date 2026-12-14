@@ -411,8 +411,13 @@ reports `changed_grants`; repeating it leaves that list empty.
 For plain feedback, read the current `review_id` before deciding. Pass that
 ID with `--review-id` to approve, reject, or request changes. Keep the same ID
 when retrying a submission: a later iteration has a different ID. The TUI
-captures the displayed wait for you. Document-review gates use their exact
-review requests instead; sign-offs use signed requests.
+captures the displayed ID for you.
+
+### `runs gate review-request <run-id>`
+
+For document feedback, read the exact `review_request` and its `review_request_id`
+together. Use `--review-request-id` with the decision after inspecting that request.
+Keep the same ID when retrying. Sign-offs use the separate signed request flow.
 
 ### `runs gate request <run-id> [<gate-id>] --output <file>`
 
@@ -843,15 +848,16 @@ same revision ID and digest before its first consumer probe. A new revision need
 new approval even when its digest is unchanged. Gate IDs and recipe-local step
 IDs are distinct; document review never approves arbitrary workspace mutations.
 
-### `runs gate approve <run-id> [<gate-id>] [--review-id <id>]`
+### `runs gate approve <run-id> [<gate-id>] (--review-id <id> | --review-request-id <id>)`
 
-### `runs gate reject <run-id> [<gate-id>] [--review-id <id>]`
+### `runs gate reject <run-id> [<gate-id>] (--review-id <id> | --review-request-id <id>)`
 
-### `runs gate request-changes <run-id> [<gate-id>] [--review-id <id>] --reason <reason>`
+### `runs gate request-changes <run-id> [<gate-id>] (--review-id <id> | --review-request-id <id>) --reason <reason>`
 
 For plain feedback, `--review-id` is required: copy the suggested command from
 `runs status` or capture the ID with `runs gate review-id`. For document feedback,
-omit the flag; the runtime binds the decision to its exact document review request.
+use `--review-request-id` from the exact request you inspected. The runtime rejects
+the decision if that request is no longer waiting.
 
 Feedback does not require an actor. Approve and Reject accept an omitted reason.
 Request changes requires an explicit nonblank `--reason`; `TRANSIST_REASON`

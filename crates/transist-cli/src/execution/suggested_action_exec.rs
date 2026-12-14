@@ -313,9 +313,12 @@ pub(crate) fn execute_suggested_action(
                 gate_id.as_deref(),
                 transist::GateDecision::Approved,
                 transist::GateDecisionInput {
-                    review_id: action.review_id.clone(),
                     reason: reason.clone(),
-                    ..Default::default()
+                    ..action
+                        .review
+                        .as_ref()
+                        .map(|review| review.input())
+                        .unwrap_or_default()
                 },
             )?;
             if let Some(warning) = &gate_result.lease_release_warning {
@@ -339,9 +342,12 @@ pub(crate) fn execute_suggested_action(
                 gate_id.as_deref(),
                 transist::GateDecision::Rejected,
                 transist::GateDecisionInput {
-                    review_id: action.review_id.clone(),
                     reason: reason.clone(),
-                    ..Default::default()
+                    ..action
+                        .review
+                        .as_ref()
+                        .map(|review| review.input())
+                        .unwrap_or_default()
                 },
             )?;
             if let Some(warning) = &gate_result.lease_release_warning {
@@ -365,9 +371,12 @@ pub(crate) fn execute_suggested_action(
                 gate_id.as_deref(),
                 transist::GateDecision::RequestChanges,
                 transist::GateDecisionInput {
-                    review_id: action.review_id.clone(),
                     reason: reason.clone(),
-                    ..Default::default()
+                    ..action
+                        .review
+                        .as_ref()
+                        .map(|review| review.input())
+                        .unwrap_or_default()
                 },
             )?;
             if let Some(warning) = &gate_result.lease_release_warning {

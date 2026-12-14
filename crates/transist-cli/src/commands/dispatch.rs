@@ -942,7 +942,7 @@ pub(crate) fn dispatch(
                     return Ok(0);
                 }
                 RunsSubcommand::Gate { command } => {
-                    let (run_id, gate_id, actor, reason, review_id, decision) = match command {
+                    let feedback = match command {
                         GateSubcommand::ReviewId { run_id } => {
                             let id = context
                                 .current_feedback_review_id(&run_id)?
@@ -951,6 +951,17 @@ pub(crate) fn dispatch(
                                 prompt,
                                 "transist runs gate review-id",
                                 &serde_json::json!({"review_id":id}),
+                            )?;
+                            return Ok(0);
+                        }
+                        GateSubcommand::ReviewRequest { run_id } => {
+                            let request = context
+                                .current_document_review_request(&run_id)?
+                                .context("not waiting for document feedback")?;
+                            emit_json_output(
+                                prompt,
+                                "transist runs gate review-request",
+                                &serde_json::json!({"review_request_id": request.id(), "review_request": request}),
                             )?;
                             return Ok(0);
                         }
@@ -1023,6 +1034,7 @@ pub(crate) fn dispatch(
                         }
                         GateSubcommand::Approve {
                             review_id,
+                            review_request_id,
                             run_id,
                             gate_id,
                             actor,
@@ -1033,10 +1045,12 @@ pub(crate) fn dispatch(
                             actor,
                             reason,
                             review_id,
+                            review_request_id,
                             transist::GateDecision::Approved,
                         ),
                         GateSubcommand::Reject {
                             review_id,
+                            review_request_id,
                             run_id,
                             gate_id,
                             actor,
@@ -1047,10 +1061,12 @@ pub(crate) fn dispatch(
                             actor,
                             reason,
                             review_id,
+                            review_request_id,
                             transist::GateDecision::Rejected,
                         ),
                         GateSubcommand::RequestChanges {
                             review_id,
+                            review_request_id,
                             run_id,
                             gate_id,
                             actor,
@@ -1061,9 +1077,12 @@ pub(crate) fn dispatch(
                             actor,
                             reason,
                             review_id,
+                            review_request_id,
                             transist::GateDecision::RequestChanges,
                         ),
                     };
+                    let (run_id, gate_id, actor, reason, review_id, review_request_id, decision) =
+                        feedback;
                     if context.waiting_gate_disposition(&run_id)?
                         != transist::GateDisposition::FeedbackWait
                     {
@@ -1077,6 +1096,7 @@ pub(crate) fn dispatch(
                         decision,
                         transist::GateDecisionInput {
                             review_id,
+                            review_request_id,
                             ..resolve_gate_decision_input(
                                 &context,
                                 actor.as_deref(),
@@ -2241,6 +2261,7 @@ fn resolve_gate_decision_input(
 
     Ok(transist::GateDecisionInput {
         review_id: None,
+        review_request_id: None,
         actor,
         actor_source,
         reason,

@@ -244,6 +244,10 @@ async fn review3_decision_tamper(phase: &'static str) {
                 transist::GateDecisionInput {
                     actor: Some("fixture".into()),
                     reason: Some("test approval".into()),
+                    review_request_id: ctx
+                        .current_document_review_request("review-run")
+                        .unwrap()
+                        .map(|request| request.id()),
                     ..Default::default()
                 },
             )
@@ -319,6 +323,10 @@ async fn document_reviews_review3_consumed_decision_cannot_hide_missing_history(
                 transist::GateDecisionInput {
                     actor: Some("fixture".into()),
                     reason: Some("test approval".into()),
+                    review_request_id: ctx
+                        .current_document_review_request("review-run")
+                        .unwrap()
+                        .map(|request| request.id()),
                     ..Default::default()
                 }
             )
@@ -653,6 +661,10 @@ async fn document_reviews_decision_history_exposes_the_exact_typed_request() {
             transist::GateDecisionInput {
                 actor: Some("test-reviewer".into()),
                 reason: Some("offline fixture".into()),
+                review_request_id: ctx
+                    .current_document_review_request("review-run")
+                    .unwrap()
+                    .map(|request| request.id()),
                 ..Default::default()
             },
         )
