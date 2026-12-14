@@ -33,7 +33,9 @@ This contract protects the local runtime behavior that must not drift silently w
 - Every plain feedback submission identifies the review shown to the reviewer.
   The kernel checks the review ID against the committed wait when it records
   and when it applies a decision. A retry can restore the same decision for the
-  same review. A new activation needs its own ID. Unbound historical decisions
+  same review. Before applying feedback or resetting a loop, the active record
+  must match exactly one immutable decision for that review, including its timestamp.
+  A new activation needs its own ID. Unbound historical decisions
   remain readable but cannot advance a run. Plugins do not receive the ID.
 - Document feedback requires the ID of the exact request shown to the reviewer.
   The kernel checks that ID against the immutable waiting request while holding

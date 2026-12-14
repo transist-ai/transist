@@ -337,6 +337,51 @@ fn gate_evidence_export_reverifies_receipt_on_each_read() {
 }
 
 #[test]
+fn plain_feedback_requires_one_exact_history_record_before_reentry() {
+    for case in ["missing", "changed", "duplicate", "timestamp"] {
+        let f = Fixture::new();
+        let steps = "  - id: repeat\n    control: control.noop\n    loop:\n      body: [{ref: review}]\n      until: 'steps.review.out.decision == \"approved\"'\n      max_iters: 3\n  - id: review\n    control: control.gate.manual\n";
+        f.start(
+            "",
+            &format!("{steps}{}", CONSUME.replace(", reviewed_by: review", "")),
+        );
+        f.decide(GateDecision::RequestChanges);
+        let active = f.run_root().join("gates/review.json");
+        let mut decision = read(&active);
+        match case {
+            "missing" => fs::remove_file(f.history()).unwrap(),
+            "duplicate" => {
+                decision["decision"] = "approved".into();
+                let path = transist_storage_local::run_paths::gate_decision_history_path(
+                    &f.home,
+                    "run",
+                    "review",
+                    "approved",
+                    decision["decided_at_ms"].as_u64().unwrap(),
+                )
+                .unwrap();
+                write(&path, &decision);
+            }
+            field => {
+                if field == "changed" {
+                    decision["decision"] = "approved".into();
+                } else {
+                    decision["decided_at_ms"] = 1.into();
+                }
+                write(&active, &decision);
+            }
+        }
+        let error = f.ctx.run_started_run("run").unwrap_err();
+        assert!(
+            format!("{error:#}").contains("plain-feedback decision"),
+            "{case}: {error:#}"
+        );
+        assert_eq!(f.state()["steps"]["review"]["executions"], 1);
+        assert!(active.exists());
+    }
+}
+
+#[test]
 fn plain_feedback_reentry_refuses_an_unbound_active_decision() {
     let f = Fixture::new();
     let consume = CONSUME.replace(", reviewed_by: review", "");

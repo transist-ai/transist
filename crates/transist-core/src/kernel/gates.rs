@@ -170,30 +170,14 @@ impl RuntimeKernel {
                 if expected != id {
                     bail!("stale feedback review; use --review-id {id} for a new decision");
                 }
-                let mut current = None;
-                for bytes in
-                    store.load_gate_decision_history(home_dir, &run.run_id, &record.gate_id)?
-                {
-                    let prior: transist_protocol::GateDecisionRecord =
-                        serde_json::from_slice(&bytes)?;
-                    validate_gate_decision_record(&prior)?;
-                    if prior.run_id != run.run_id
-                        || prior.step_id != step.id
-                        || prior.gate_id != record.gate_id
-                    {
-                        bail!("feedback history identity mismatch");
-                    }
+                if let Some(prior) = plain_feedback_history(store, home_dir, &record)? {
                     let same = prior.decision == record.decision
                         && prior.actor == record.actor
                         && prior.actor_source == record.actor_source
                         && prior.reason == record.reason;
-                    if prior.review_id.as_deref() == Some(id)
-                        && (!same || current.replace(prior).is_some())
-                    {
+                    if !same {
                         bail!("feedback wait already has a different or ambiguous decision");
                     }
-                }
-                if let Some(prior) = current {
                     record = prior;
                 }
             } else if record.review_id.is_some() {
@@ -259,7 +243,6 @@ impl RuntimeKernel {
             bail!("gate decision step identity mismatch");
         }
         if let Some(record) = feedback.as_mut() {
-            normalize_feedback_decision(record)?;
             if transist_protocol::gate_review_documents(step)
                 .map_err(anyhow::Error::msg)?
                 .is_empty()
@@ -277,7 +260,13 @@ impl RuntimeKernel {
                 if expected != current {
                     bail!("active plain-feedback decision does not match the current review");
                 }
+                let prior = plain_feedback_history(self.services.run_store.as_ref(), home, record)?
+                    .context("missing immutable plain-feedback decision")?;
+                if prior != *record {
+                    bail!("active plain-feedback decision differs from immutable history");
+                }
             }
+            normalize_feedback_decision(record)?;
         }
         Ok(feedback.map(|record| (None, record)))
     }
@@ -847,6 +836,30 @@ pub(super) fn review_id(result: &ExecutionResult) -> Option<&str> {
         .output
         .get("review_id")
         .and_then(serde_json::Value::as_str)
+}
+
+fn plain_feedback_history(
+    store: &dyn RunStorePort,
+    home: &Path,
+    decision: &transist_protocol::GateDecisionRecord,
+) -> Result<Option<transist_protocol::GateDecisionRecord>> {
+    let mut matched = None;
+    for bytes in store.load_gate_decision_history(home, &decision.run_id, &decision.gate_id)? {
+        let prior: transist_protocol::GateDecisionRecord = serde_json::from_slice(&bytes)?;
+        validate_gate_decision_record(&prior)?;
+        if prior.run_id != decision.run_id
+            || prior.step_id != decision.step_id
+            || prior.gate_id != decision.gate_id
+            || prior.review_request.is_some()
+            || prior.decided_at_ms.is_none()
+        {
+            bail!("feedback history identity mismatch");
+        }
+        if prior.review_id == decision.review_id && matched.replace(prior).is_some() {
+            bail!("ambiguous immutable plain-feedback decision");
+        }
+    }
+    Ok(matched)
 }
 
 fn committed_feedback_review_id<'a>(
