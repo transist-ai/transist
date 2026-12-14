@@ -656,10 +656,13 @@ pub fn cleanup_stale_staging(home_dir: &Path) -> Result<()> {
 }
 
 fn create_runtime_temp_root() -> Result<RuntimeTempRoot> {
-    let parent = runtime_temp_parent();
+    create_runtime_temp_root_in(&runtime_temp_parent())
+}
+
+fn create_runtime_temp_root_in(parent: &Path) -> Result<RuntimeTempRoot> {
     let mut unpublished_owner = Builder::new()
         .prefix(RUNTIME_TEMP_OWNER_INIT_PREFIX)
-        .tempfile_in(&parent)
+        .tempfile_in(parent)
         .with_context(|| {
             format!(
                 "failed creating unpublished runtime temporary owner lock in {}",
@@ -1832,7 +1835,9 @@ mod tests {
 
     #[test]
     fn runtime_temp_cleanup_reaps_stale_roots_without_removing_live_siblings() {
-        let parent = runtime_temp_parent();
+        // Other tests sweep the shared parent and may briefly hold an orphan lock.
+        let isolated = tempfile::tempdir().expect("isolated cleanup directory");
+        let parent = isolated.path();
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock")
@@ -1862,18 +1867,18 @@ mod tests {
         // before making the owner discoverable to concurrent cleanup scans.
         let publishing_lock = Builder::new()
             .prefix(RUNTIME_TEMP_OWNER_INIT_PREFIX)
-            .tempfile_in(&parent)
+            .tempfile_in(parent)
             .expect("publishing owner");
         set_mode(publishing_lock.path(), 0o600).expect("publishing owner mode");
         lock_runtime_temp_owner(publishing_lock.as_file()).expect("publishing owner lock");
         let publishing_lock = publishing_lock
             .persist_noclobber(&publishing_owner)
             .expect("publish locked owner");
-        let live = create_runtime_temp_root().expect("live root");
+        let live = create_runtime_temp_root_in(parent).expect("live root");
         let live_root = live.path().to_path_buf();
         let live_owner = live.owner_path.clone();
 
-        cleanup_stale_runtime_temp_roots().expect("cleanup");
+        cleanup_stale_runtime_temp_roots_in(parent).expect("cleanup");
 
         assert!(!stale_root.exists(), "stale root must be reaped");
         assert!(!stale_owner.exists(), "stale owner lock must be reaped");
@@ -1885,7 +1890,7 @@ mod tests {
         assert!(live_root.exists(), "live sibling must not be reaped");
         assert!(live_owner.exists(), "live owner lock must remain");
         drop(publishing_lock);
-        cleanup_stale_runtime_temp_roots().expect("reap unlocked owner");
+        cleanup_stale_runtime_temp_roots_in(parent).expect("reap unlocked owner");
         assert!(!publishing_owner.exists(), "unlocked owner must be reaped");
         drop(live);
         assert!(!live_root.exists(), "live root must be removed on drop");
