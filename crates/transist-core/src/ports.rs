@@ -280,8 +280,6 @@ pub enum RuntimeOperatingMode {
     Standalone,
     /// Governed execution: trust and policy inputs must be present and allowed.
     Governed,
-    /// Development-only execution; must be selected explicitly and should be visibly marked.
-    Development,
 }
 
 impl RuntimeOperatingMode {
@@ -290,7 +288,6 @@ impl RuntimeOperatingMode {
         match self {
             Self::Standalone => "standalone",
             Self::Governed => "governed",
-            Self::Development => "development",
         }
     }
 }

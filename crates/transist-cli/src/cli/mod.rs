@@ -578,7 +578,7 @@ pub enum WorkflowSubcommand {
     },
     /// Review and install a workflow into the active home.
     Install {
-        /// Path to an unsigned authored workflow (standalone/development only).
+        /// Path to an unsigned authored workflow (standalone only).
         #[arg(long, conflicts_with = "package")]
         path: Option<PathBuf>,
         /// Directory containing one signed workflow package (governed/trusted installs).
@@ -591,13 +591,13 @@ pub enum WorkflowSubcommand {
         /// JSON or YAML file containing workflow inputs.
         #[arg(long, hide = true)]
         inputs_file: Option<PathBuf>,
-        /// Require trusted workflow verification in standalone or development homes.
+        /// Require trusted workflow verification in standalone homes.
         #[arg(long)]
         trusted_execution: bool,
         /// Apply local-only policy restrictions while validating the installation plan.
         #[arg(long, hide = true)]
         local_only: bool,
-        /// Detached signature path for standalone or development homes.
+        /// Detached signature path for standalone homes.
         #[arg(long, hide = true)]
         signature: Option<PathBuf>,
         /// Policy-fragment destination for governed homes when a grant is required.
@@ -850,7 +850,6 @@ pub enum PolicySubcommand {
 pub enum HomeInitMode {
     Governed,
     Standalone,
-    Development,
 }
 
 impl HomeInitMode {
@@ -859,7 +858,6 @@ impl HomeInitMode {
         match self {
             Self::Governed => transist::RuntimeOperatingMode::Governed,
             Self::Standalone => transist::RuntimeOperatingMode::Standalone,
-            Self::Development => transist::RuntimeOperatingMode::Development,
         }
     }
 }
@@ -1550,17 +1548,33 @@ mod tests {
     }
 
     #[test]
-    fn parse_home_init_mode() {
-        let parsed = Cli::try_parse_from(["transist", "home", "init", "--mode", "development"])
-            .expect("parse");
-        assert!(matches!(
-            parsed.command,
-            Some(Commands::Home {
-                command: HomeSubcommand::Init {
-                    mode: HomeInitMode::Development
-                }
-            })
-        ));
+    fn mode_removal_cli_modes_and_help() {
+        for (args, expected) in [
+            (vec!["transist", "home", "init"], HomeInitMode::Governed),
+            (
+                vec!["transist", "home", "init", "--mode", "governed"],
+                HomeInitMode::Governed,
+            ),
+            (
+                vec!["transist", "home", "init", "--mode", "standalone"],
+                HomeInitMode::Standalone,
+            ),
+        ] {
+            let parsed = Cli::try_parse_from(args).expect("parse");
+            assert!(
+                matches!(parsed.command, Some(Commands::Home { command: HomeSubcommand::Init { mode } }) if mode == expected)
+            );
+        }
+        for value in ["development", "bogus"] {
+            let error =
+                Cli::try_parse_from(["transist", "home", "init", "--mode", value]).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+        }
+        let error = Cli::try_parse_from(["transist", "home", "init", "--help"]).unwrap_err();
+        let help = error.to_string();
+        assert!(help.contains("[default: governed]"));
+        assert!(help.contains("governed") && help.contains("standalone"));
+        assert!(!help.contains("development"));
     }
 
     #[test]

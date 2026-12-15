@@ -128,17 +128,27 @@ mod tests {
     }
 
     #[test]
-    fn mode_aware_init_writes_explicit_non_governed_postures() {
-        for mode in [
-            RuntimeOperatingMode::Standalone,
-            RuntimeOperatingMode::Development,
+    fn mode_removal_init_postures() {
+        for (mode, profile) in [
+            (None, "allowlist"),
+            (Some(RuntimeOperatingMode::Governed), "allowlist"),
+            (Some(RuntimeOperatingMode::Standalone), "permissive"),
         ] {
             let tmp = tempfile::tempdir().expect("tempdir");
-            init_home_dir_with_mode(tmp.path(), mode).expect("init");
+            match mode {
+                Some(mode) => init_home_dir_with_mode(tmp.path(), mode),
+                None => init_home_dir(tmp.path()),
+            }
+            .expect("init");
             let config = fs::read_to_string(tmp.path().join("config.yaml")).expect("config");
-            assert!(config.contains(&format!("mode: {}", mode.as_str())));
-            assert!(config.contains("profile: permissive"));
-            assert!(config.contains("process: false"));
+            assert!(config.contains(&format!(
+                "mode: {}",
+                mode.unwrap_or(RuntimeOperatingMode::Governed).as_str()
+            )));
+            assert!(config.contains(&format!("profile: {profile}")));
+            for adapter in ["process", "http", "mcp"] {
+                assert!(config.contains(&format!("{adapter}: false")));
+            }
         }
     }
 

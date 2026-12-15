@@ -346,13 +346,13 @@ pub(super) fn handle_dashboard_action(
         DashboardActionId::LaunchWorkflow => {
             if !dashboard.initialized {
                 return Ok(DashboardCommand::Status(
-                    "Initialize the effective home with `transist home init`, then install a runnable workflow: use `transist-admin workflow package` followed by `transist workflows install --package <package-directory>` for governed homes, or `transist workflows install --path <workflow.yaml>` for standalone and development homes."
+                    "Initialize the effective home with `transist home init`, then install a runnable workflow: use `transist-admin workflow package` followed by `transist workflows install --package <package-directory>` for governed homes, or `transist workflows install --path <workflow.yaml>` for standalone homes."
                         .to_string(),
                 ));
             }
             if launchable_workflow_refs(&dashboard.workflows).is_empty() {
                 return Ok(DashboardCommand::Status(
-                    "No runnable workflows are installed. For governed homes, create a package with `transist-admin workflow package` and install it with `transist workflows install --package <package-directory>`. For standalone and development homes, use `transist workflows install --path <workflow.yaml>`, then refresh the dashboard."
+                    "No runnable workflows are installed. For governed homes, create a package with `transist-admin workflow package` and install it with `transist workflows install --package <package-directory>`. For standalone homes, use `transist workflows install --path <workflow.yaml>`, then refresh the dashboard."
                         .to_string(),
                 ));
             }
