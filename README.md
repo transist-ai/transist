@@ -61,9 +61,81 @@ cannot run on the old approval. See [Manual Gates][manual-gates].
 
 ## Getting Started
 
-Start with the [Trusted Governed Execution Walkthrough][trusted-walkthrough]
-to evaluate trust and explicit allowlist grants. For isolated evaluation without
-trust setup, see the [Standalone Quickstart][standalone-guide].
+### Governed evaluation
+
+Start with the [Trusted Governed Execution Walkthrough][trusted-walkthrough].
+Use a verified archive and the prerequisites below. In a fresh governed home,
+import the bundled demo public root, install the signed packages, and grant the
+exact required capabilities. The offline demo guides you through cancellation,
+retry, and inspection of the local run record and evidence export. It does not
+use production keys, the kiosk integration, or a signed review decision.
+
+### Isolated standalone evaluation
+
+Use Bash, Python 3, and `jq` on a [supported Linux or macOS target][platforms].
+Linux also needs bubblewrap and usable user namespaces. Start in the verified,
+extracted **v0.1.6 archive root**. The block calls the archive binary directly.
+Standalone defaults to permissive policy, so this demo needs no explicit grants
+or trust verification, even though the archive includes package signatures.
+
+The block prints the last observed run and its evidence before cleanup. To
+inspect interactively on success, insert a pause before the subshell ends.
+On timeout or if runner shutdown cannot be confirmed, it prints and retains
+its temporary directory. Inspect it with `transist --home <directory>/home`
+and do not remove it until the detached runner has stopped.
+
+```bash
+(
+  set -eu
+  archive=$(pwd -P)
+  scratch=$(mktemp -d "${TMPDIR:-/tmp}/transist-quickstart.XXXXXXXX") || exit 1
+  cleanup=yes
+  trap 'if [ "$cleanup" = yes ]; then rm -rf -- "$scratch"; else
+    printf "Kept for inspection: %s\n" "$scratch" >&2; fi' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  physical=$(cd -- "$scratch" && pwd -P)
+  scratch=$physical
+  mkdir "$scratch/workspace"
+  cd -- "$scratch/workspace"
+  demo() { "$archive/bin/transist" --home "$scratch/home" "$@"; }
+
+  demo home init --mode standalone
+  demo plugins install --path "$archive/plugins/shell/plugin.yaml"
+  demo workflows install --approve \
+    --path "$archive/examples/quickstart/quickstart.workflow.yaml"
+
+  cleanup=no
+  launch=$(demo workflows run quickstart.demo@0.1.0 --run-ref qs \
+    --input subject=demo --ui plain --format json) || exit 1
+  pid=$(jq -er '.runner_pid | select(type == "number" and . > 0)' <<< "$launch") || exit 1
+  for ((i = 0; i < 60; i++)); do
+    if ! record=$(demo runs show qs --format json) ||
+       ! status=$(jq -er '.status | strings' <<< "$record"); then
+      printf 'Could not inspect run qs\n' >&2
+      exit 1
+    fi
+    case "$status" in
+      success|failed|canceled|blocked)
+        if ! kill -0 "$pid" 2>/dev/null; then
+          cleanup=yes
+          printf '%s\n' "$record" | jq '{run_id, status}'
+          [ "$status" = success ] || exit 1
+          cat "$scratch/home/runs/run_qs/artifacts/write_report/execution_001/evidence/"*summary.txt
+          exit 0
+        fi
+        ;;
+    esac
+    sleep 1
+  done
+  printf 'Timed out waiting for run qs (last status: %s)\n' "$status" >&2
+  exit 1
+)
+```
+
+Expect run `qs` to show `success` and the report to contain `subject=demo`
+and `status=completed`. See the [Standalone Quickstart][standalone-guide] for
+a longer walkthrough.
 
 ## Install
 
@@ -71,6 +143,9 @@ Pick the archive for your platform and [verify it before extracting or
 running it][verification]. Linux archives require `transist-sandbox-launcher`
 beside `transist`; macOS archives do not include it. See [Supported Platforms][platforms]
 and [Installation and Local Setup][installation] for prerequisites and setup.
+Verify against the committed `transist-release.minisign.pub`, not a key from
+an unverified download. Use an explicit `--home` per command for evaluation;
+this keeps your usual runtime home and saved preference unchanged.
 
 The supported distribution is the signed binary archive, not a public Rust
 library. The archive has its own distribution README, not this repository
@@ -107,7 +182,8 @@ README. To build from source, use the full checkout and Rust `1.88.0`; see
 
 Transist is licensed under [MPL-2.0](LICENSE). See [Support](SUPPORT.md) for
 help, [Contributing](CONTRIBUTING.md) to participate, and
-[Security](SECURITY.md) for private vulnerability reporting.
+[Security](SECURITY.md) for private vulnerability reporting. See also the
+[Maintainers](MAINTAINERS.md) and [Code of Conduct](CODE_OF_CONDUCT.md).
 
 [trusted-walkthrough]: https://github.com/transist-ai/transist/blob/v0.1.6/docs/public/guides/trust/trusted-execution-walkthrough.md
 [standalone-guide]: https://github.com/transist-ai/transist/blob/v0.1.6/docs/public/guides/getting-started/quickstart.md
