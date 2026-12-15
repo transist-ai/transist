@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] — Feedback and Sign-off Gates
+
 - **Breaking:** Removed the `development` runtime mode. Replace `--mode development` with `--mode standalone` in scripts. For an existing home, change only `runtime.mode` in `config.yaml` from `development` to `standalone`, then run `transist --home <path> policy validate`. `home init` does not overwrite existing configuration. Historical run records retain their original mode.
 - `control.gate.manual` records direct feedback. Actor identity is optional;
   only Request changes requires a comment.
@@ -17,7 +19,7 @@
 - Definitions must replace `with.verified_authorization`. Old runs remain
   inspectable but cannot execute under the new gate contract.
 
-See the [gate handbook](docs/public/handbook/03-inspection-and-recovery/03-manual-gates.md) for adoption and recovery.
+See the [release notes](docs/public/releases/0.2.0.md) for adoption and recovery.
 
 ## [0.1.6] — Run Inspection and Document Review
 
