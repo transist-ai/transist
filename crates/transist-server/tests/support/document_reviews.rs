@@ -190,6 +190,7 @@ async fn document_reviews_review3_authored_reserved_metadata_never_becomes_revie
                         .reject_current_gate_with_input(
                             "plain-run",
                             transist::GateDecisionInput {
+                                review_id: f.ctx.current_feedback_review_id("plain-run").unwrap(),
                                 actor: Some("fixture".into()),
                                 reason: Some("test rejection".into()),
                                 ..Default::default()
@@ -243,6 +244,10 @@ async fn review3_decision_tamper(phase: &'static str) {
                 transist::GateDecisionInput {
                     actor: Some("fixture".into()),
                     reason: Some("test approval".into()),
+                    review_request_id: ctx
+                        .current_document_review_request("review-run")
+                        .unwrap()
+                        .map(|request| request.id()),
                     ..Default::default()
                 },
             )
@@ -318,6 +323,10 @@ async fn document_reviews_review3_consumed_decision_cannot_hide_missing_history(
                 transist::GateDecisionInput {
                     actor: Some("fixture".into()),
                     reason: Some("test approval".into()),
+                    review_request_id: ctx
+                        .current_document_review_request("review-run")
+                        .unwrap()
+                        .map(|request| request.id()),
                     ..Default::default()
                 }
             )
@@ -568,8 +577,9 @@ async fn document_reviews_child_gate_preview_uses_owning_run_and_escapes_text() 
     let root_html = read_text(f.get("/inspect/runs/plain-run").await).await;
     assert!(root_html.contains("Suggested next commands"));
     for action in ["approve", "request-changes", "reject"] {
-        assert!(root_html.contains(&format!("transist runs gate {action} --actor")));
+        assert!(root_html.contains(&format!("transist runs gate {action} ")));
     }
+    assert!(!root_html.contains("--actor"));
     assert_eq!(root_html.matches("-- plain-run</code>").count(), 3);
     assert!(!root_html.contains("id=\"needs-review\""));
     assert!(root_html.contains(&format!("href=\"{owner_url}#needs-review\">Review gate")));
@@ -651,6 +661,10 @@ async fn document_reviews_decision_history_exposes_the_exact_typed_request() {
             transist::GateDecisionInput {
                 actor: Some("test-reviewer".into()),
                 reason: Some("offline fixture".into()),
+                review_request_id: ctx
+                    .current_document_review_request("review-run")
+                    .unwrap()
+                    .map(|request| request.id()),
                 ..Default::default()
             },
         )

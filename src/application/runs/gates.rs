@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::Path;
 use transist_core::LeaseReleaseWarning;
+use transist_protocol::runtime::GateKind;
 use transist_protocol::{GateDecisionRecord, KernelValue, Recipe, RecipeStep};
 
 use super::execution;
@@ -50,14 +51,18 @@ impl GateDecision {
     }
 }
 
-/// User-supplied metadata attached to a new manual-gate decision.
+/// A feedback decision must include exactly one binding from the displayed review.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GateDecisionInput {
+    /// Plain feedback review ID from the displayed step. Reuse it for retries.
+    pub review_id: Option<String>,
+    /// ID of the exact document review request shown to the reviewer.
+    pub review_request_id: Option<String>,
     /// Optional actor identity for the decision record.
     pub actor: Option<String>,
     /// Optional source label that explains where the actor came from.
     pub actor_source: Option<String>,
-    /// Optional human rationale. New decisions require a non-empty value.
+    /// Optional comment; Request changes requires a nonblank comment.
     pub reason: Option<String>,
     /// Optional precomputed timestamp. When absent, the runtime stamps `now`.
     pub decided_at_ms: Option<u64>,
@@ -67,22 +72,29 @@ pub struct GateDecisionInput {
 /// the same fallback order as gate decision validation.
 pub fn resolve_gate_actor_identity_in_home(home_dir: &Path) -> Result<Option<String>> {
     let actor_env = std::env::var("TRANSIST_ACTOR").ok();
-    let (actor, _, _) = resolve_gate_decision_input_sources(
-        home_dir,
-        None,
-        None,
-        None,
-        actor_env.as_deref(),
-        None,
-    )?;
+    let (actor, _) = resolve_gate_actor_sources(home_dir, None, None, actor_env.as_deref())?;
     Ok(actor)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct BlockedGateResolution {
-    pub(super) run_id: String,
-    pub(super) step_id: String,
-    pub(super) gate_id: String,
+pub(crate) struct BlockedGateResolution {
+    pub(crate) review_id: Option<String>,
+    pub(crate) review_request: Option<transist_protocol::GateReviewRequest>,
+    pub(crate) run_id: String,
+    pub(crate) step_id: String,
+    pub(crate) gate_id: String,
+    pub(crate) kind: GateKind,
+}
+
+impl BlockedGateResolution {
+    fn require_feedback(&self) -> Result<()> {
+        if self.kind != GateKind::Feedback {
+            bail!(
+                "sign-off requires a signed decision; export the gate request and submit a signed decision"
+            );
+        }
+        Ok(())
+    }
 }
 
 /// Result of recording a gate decision without re-entering its run.
@@ -105,6 +117,7 @@ pub(crate) fn decide_gate_in_home_with_cache(
 ) -> Result<RunReport> {
     let resolution = resolve_blocked_gate(home_dir, run_id)?;
     validate_and_match_gate_id(run_id, gate_id, &resolution.gate_id)?;
+    resolution.require_feedback()?;
     let root_run_id = ensure_gate_decision_capability(
         repo_root,
         home_dir,
@@ -163,6 +176,7 @@ pub(crate) fn record_gate_decision_in_home_with_cache(
 ) -> Result<GateDecisionReport> {
     let resolution = resolve_blocked_gate(home_dir, run_id)?;
     validate_and_match_gate_id(run_id, gate_id, &resolution.gate_id)?;
+    resolution.require_feedback()?;
     let root_run_id = ensure_gate_decision_capability(
         repo_root,
         home_dir,
@@ -199,6 +213,7 @@ fn ensure_gate_decision_capability(
     router_cache: &RouterCache,
 ) -> Result<String> {
     let recipe = load_persisted_recipe(home_dir, run_id)?;
+    recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
     // Select the persisted `approval:decide` checkpoint capability for this
     // gate step directly from the pinned recipe, mirroring the kernel's own
     // gate-dispatch selection (`persisted_capabilities_for_step`). This must
@@ -247,7 +262,7 @@ fn ensure_gate_decision_capability(
     Ok(root_run_id)
 }
 
-pub(super) fn resolve_blocked_gate(home_dir: &Path, run_id: &str) -> Result<BlockedGateResolution> {
+pub(crate) fn resolve_blocked_gate(home_dir: &Path, run_id: &str) -> Result<BlockedGateResolution> {
     let mut visited = BTreeSet::new();
     resolve_blocked_gate_recursive(home_dir, run_id, run_id, &mut visited)
 }
@@ -471,10 +486,23 @@ fn resolve_blocked_gate_recursive(
         }
     }
 
+    let output = &steps[&step_id]["last_result"]["output"];
+    let kind = GateKind::from_execution(&step.execution).context("blocked step is not a gate")?;
     Ok(BlockedGateResolution {
+        review_request: if kind == GateKind::Feedback {
+            output
+                .get("review_request")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()?
+        } else {
+            None
+        },
+        review_id: output["review_id"].as_str().map(str::to_owned),
         run_id: run_id.to_string(),
         step_id: step_id.clone(),
         gate_id: gate_id_for_step(step)?,
+        kind,
     })
 }
 
@@ -494,11 +522,12 @@ fn persist_gate_decision(
     input: GateDecisionInput,
     router_cache: &RouterCache,
 ) -> Result<Option<LeaseReleaseWarning>> {
-    let input = validate_gate_decision_input(home_dir, input)?;
+    let input = validate_gate_decision_input(home_dir, decision, input)?;
     let decided_at_ms = input
         .decided_at_ms
         .ok_or_else(|| anyhow::anyhow!("validated gate decision is missing its timestamp"))?;
     let payload = GateDecisionRecord {
+        review_id: input.review_id,
         review_request: None,
         schema: "transist.gate_decision.v1".to_string(),
         run_id: target.run_id.clone(),
@@ -510,81 +539,73 @@ fn persist_gate_decision(
         reason: input.reason,
         decided_at_ms: Some(decided_at_ms),
     };
-    let kernel = crate::composition::default_runtime_kernel(router_cache, repo_root, home_dir)?;
-    let outcome = kernel.record_gate_decision(home_dir, &target.root_run_id, &payload)?;
+    let kernel = execution::kernel_for_run_with_local_only(
+        home_dir,
+        repo_root,
+        router_cache,
+        &target.run_id,
+        false,
+    )?;
+    let outcome = kernel.record_gate_decision(
+        home_dir,
+        &target.root_run_id,
+        &payload,
+        input.review_request_id.as_deref(),
+    )?;
     Ok(outcome.lease_release_warning)
 }
 
 fn validate_gate_decision_input(
     home_dir: &Path,
+    decision: &str,
     input: GateDecisionInput,
 ) -> Result<GateDecisionInput> {
+    let reason = normalize_optional_string(input.reason.as_deref());
+    if decision == "request_changes" && reason.is_none() {
+        bail!("Request changes requires a non-empty comment; provide --reason");
+    }
     let actor_env = std::env::var("TRANSIST_ACTOR").ok();
-    let reason_env = std::env::var("TRANSIST_REASON").ok();
-    let (actor, actor_source, reason) = resolve_gate_decision_input_sources(
+    let (actor, actor_source) = resolve_gate_actor_sources(
         home_dir,
         input.actor.as_deref(),
         input.actor_source.as_deref(),
-        input.reason.as_deref(),
         actor_env.as_deref(),
-        reason_env.as_deref(),
     )?;
 
-    let Some(actor) = actor else {
-        bail!(
-            "manual gate decisions require actor identity; provide --actor, set TRANSIST_ACTOR, configure manual_gates.actor in <home>/config.yaml, or set identity.actor in user settings"
-        );
-    };
-    let Some(reason) = reason else {
-        bail!(
-            "manual gate decisions require a non-empty reason; provide --reason or set TRANSIST_REASON"
-        );
-    };
-
     Ok(GateDecisionInput {
-        actor: Some(actor),
+        review_id: input.review_id,
+        review_request_id: input.review_request_id,
+        actor,
         actor_source,
-        reason: Some(reason),
+        reason,
         decided_at_ms: Some(input.decided_at_ms.unwrap_or_else(current_unix_ms)),
     })
 }
 
-fn resolve_gate_decision_input_sources(
+fn resolve_gate_actor_sources(
     home_dir: &Path,
     actor: Option<&str>,
     actor_source: Option<&str>,
-    reason: Option<&str>,
     actor_env: Option<&str>,
-    reason_env: Option<&str>,
-) -> Result<(Option<String>, Option<String>, Option<String>)> {
+) -> Result<(Option<String>, Option<String>)> {
     let actor = normalize_optional_string(actor);
     let actor_source = normalize_optional_string(actor_source);
-    let reason = normalize_optional_string(reason);
     let actor_env = normalize_optional_string(actor_env);
-    let reason_env = normalize_optional_string(reason_env);
 
     if let Some(actor) = actor {
-        return Ok((Some(actor), actor_source, reason.or(reason_env)));
+        return Ok((Some(actor), actor_source));
     }
     if let Some(actor) = actor_env {
-        return Ok((Some(actor), Some("env".to_string()), reason.or(reason_env)));
+        return Ok((Some(actor), Some("env".to_string())));
     }
     if let Some(actor) = load_gate_actor_from_config(home_dir)? {
-        return Ok((
-            Some(actor),
-            Some("config".to_string()),
-            reason.or(reason_env),
-        ));
+        return Ok((Some(actor), Some("config".to_string())));
     }
     if let Some(actor) = crate::load_user_gate_actor()? {
-        return Ok((
-            Some(actor),
-            Some("user-settings".to_string()),
-            reason.or(reason_env),
-        ));
+        return Ok((Some(actor), Some("user-settings".to_string())));
     }
 
-    Ok((None, None, reason.or(reason_env)))
+    Ok((None, None))
 }
 
 fn normalize_optional_string(value: Option<&str>) -> Option<String> {
@@ -631,7 +652,7 @@ fn load_gate_actor_from_config(home_dir: &Path) -> Result<Option<String>> {
         .map(str::to_string))
 }
 
-fn gate_id_for_step(step: &RecipeStep) -> Result<String> {
+pub(crate) fn gate_id_for_step(step: &RecipeStep) -> Result<String> {
     // Strictly reject an authored-but-invalid gate id: whitespace/empty or a
     // non-string value fails closed rather than silently falling back to the
     // step id, and the authored value is never trimmed.
@@ -698,11 +719,14 @@ mod tests {
     }
 
     #[test]
-    fn validate_gate_decision_input_rejects_missing_reason() {
+    fn gate_split_feedback_rejects_blank_request_changes_comment() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let error = validate_gate_decision_input(
             tmp.path(),
+            "request_changes",
             GateDecisionInput {
+                review_id: None,
+                review_request_id: None,
                 actor: Some("alice".to_string()),
                 actor_source: Some("flag".to_string()),
                 reason: Some("   ".to_string()),
@@ -711,11 +735,11 @@ mod tests {
         )
         .expect_err("missing reason must fail");
 
-        assert!(error.to_string().contains("require a non-empty reason"));
+        assert!(error.to_string().contains("requires a non-empty comment"));
     }
 
     #[test]
-    fn validate_gate_decision_input_rejects_missing_actor_from_all_sources() {
+    fn gate_split_feedback_accepts_absent_actor_and_optional_reason() {
         let _guard = env_lock().lock().expect("env lock");
         let tmp = tempfile::tempdir().expect("tempdir");
         let config_home = tempfile::tempdir().expect("config-home");
@@ -728,18 +752,9 @@ mod tests {
             std::env::set_var("XDG_CONFIG_HOME", config_home.path());
         }
 
-        let error = validate_gate_decision_input(
-            tmp.path(),
-            GateDecisionInput {
-                actor: None,
-                actor_source: None,
-                reason: Some("approved".to_string()),
-                decided_at_ms: None,
-            },
-        )
-        .expect_err("missing actor must fail");
-
-        assert!(error.to_string().contains("require actor identity"));
+        let (actor, source) =
+            resolve_gate_actor_sources(tmp.path(), None, Some("orphan"), None).unwrap();
+        assert_eq!((actor, source), (None, None));
 
         // SAFETY: `env_lock` is held; restoring prior values under the same
         // guarded test section before the lock is released.
@@ -766,7 +781,10 @@ mod tests {
 
         let validated = validate_gate_decision_input(
             tmp.path(),
+            "approved",
             GateDecisionInput {
+                review_id: None,
+                review_request_id: None,
                 actor: None,
                 actor_source: Some("config".to_string()),
                 reason: Some("approved".to_string()),
@@ -790,19 +808,12 @@ mod tests {
         )
         .expect("write config");
 
-        let (actor, actor_source, reason) = resolve_gate_decision_input_sources(
-            tmp.path(),
-            None,
-            Some("flag"),
-            Some("approved"),
-            Some("env@example.com"),
-            None,
-        )
-        .expect("resolve decision sources");
+        let (actor, actor_source) =
+            resolve_gate_actor_sources(tmp.path(), None, Some("flag"), Some("env@example.com"))
+                .expect("resolve decision sources");
 
         assert_eq!(actor.as_deref(), Some("env@example.com"));
         assert_eq!(actor_source.as_deref(), Some("env"));
-        assert_eq!(reason.as_deref(), Some("approved"));
     }
 
     #[test]
@@ -843,7 +854,10 @@ mod tests {
 
         let validated = validate_gate_decision_input(
             tmp.path(),
+            "approved",
             GateDecisionInput {
+                review_id: None,
+                review_request_id: None,
                 actor: None,
                 actor_source: None,
                 reason: Some("approved".to_string()),
@@ -869,6 +883,115 @@ mod tests {
     }
 
     #[test]
+    fn gate_authorization_commit_returns_original_receipt_after_key_removal() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use ed25519_dalek::{Signer, SigningKey};
+        use transist_core::gate_authorization::{
+            gate_authorization_request_digest, gate_decision_signing_message,
+            parse_gate_authorization_request,
+        };
+        use transist_protocol::gate_authorization::{
+            GateDecisionPayload, GateOutcome, SIGNED_GATE_DECISION_SCHEMA_V1, SignedGateDecision,
+        };
+        use transist_storage_local::approver_registry::{
+            ApproverGrant, ApproverUpdate, LockedApproverRegistry,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        crate::init_home_dir_with_mode(&home, transist_core::RuntimeOperatingMode::Governed)
+            .unwrap();
+        fs::write(home.join("policy/workflows/review.yaml"), "schema: transist.policy_fragment.v1\ngrant_sets:\n  review:\n    capabilities:\n    - {capability: approval, resource: test/review, operations: [request, decide]}\nworkflow_grants:\n- {workflow: test@0.1.0, use: [review]}\n").unwrap();
+        let flow = tmp.path().join("workflow.yaml");
+        let workload_key = tmp.path().join("workload.key");
+        let workload_public = tmp.path().join("workload.pub");
+        fs::write(&flow, "schema: transist.flow.v1\nid: test\nversion: 0.1.0\nsteps:\n- id: review\n  control: control.gate.signoff\n").unwrap();
+        transist_admin::generate_key("test-workload", &workload_key).unwrap();
+        transist_admin::export_public_key(&workload_key, &workload_public).unwrap();
+        crate::import_trust_root_file(&home, &workload_public).unwrap();
+        transist_admin::sign_workflow(&flow, &workload_key, &crate::signature_sidecar_path(&flow))
+            .unwrap();
+        let ctx = crate::TransistContext::with_home(tmp.path(), &home);
+        ctx.compile_flow_file(&flow).unwrap();
+        assert_eq!(
+            ctx.launch_workflow("test@0.1.0", Some("run"), Default::default())
+                .unwrap()
+                .status,
+            "blocked"
+        );
+        let request_bytes = ctx
+            .gate_authorization_request("run", Some("review"))
+            .unwrap();
+        let request = parse_gate_authorization_request(&request_bytes).unwrap();
+        let signing_key = SigningKey::from_bytes(&[129; 32]);
+        let public = signing_key.verifying_key().to_bytes();
+        let key = transist_core::TrustRootRecord {
+            schema: transist_core::TRUST_ROOT_SCHEMA_V1.into(),
+            name: "reviewer".into(),
+            key_id: gate_authorization_request_digest(&public),
+            public_key: STANDARD.encode(public),
+        };
+        let mut payload = GateDecisionPayload {
+            schema: SIGNED_GATE_DECISION_SCHEMA_V1.into(),
+            request_id: request.request_id.clone(),
+            request_sha256: gate_authorization_request_digest(&request_bytes),
+            installation_id: request.installation_id,
+            run_id: request.run_id,
+            gate_id: request.gate_id.clone(),
+            key_id: key.key_id.clone(),
+            decision: GateOutcome::Approved,
+            reason: "reviewed".into(),
+            signed_at_ms: 123,
+        };
+        let sign = |payload: &GateDecisionPayload| {
+            let raw = serde_json::to_vec(payload).unwrap();
+            serde_json::to_vec(&SignedGateDecision {
+                schema: SIGNED_GATE_DECISION_SCHEMA_V1.into(),
+                signature: STANDARD.encode(
+                    signing_key
+                        .sign(&gate_decision_signing_message(&raw))
+                        .to_bytes(),
+                ),
+                payload: STANDARD.encode(raw),
+            })
+            .unwrap()
+        };
+        let raw = sign(&payload);
+        let denied = ctx.record_signed_gate_decision(&raw).unwrap_err();
+        assert!(
+            format!("{denied:#}").contains("not_authorized"),
+            "{denied:#}"
+        );
+        let update = |update| {
+            LockedApproverRegistry::open(&home)
+                .unwrap()
+                .update("reviewer", update)
+                .unwrap()
+        };
+        update(ApproverUpdate::Register {
+            display: "Reviewer".into(),
+            key,
+        });
+        update(ApproverUpdate::Grant(ApproverGrant {
+            workflow_id: request.workflow_id,
+            workflow_version: request.workflow_version,
+            gate_id: request.gate_id,
+            decision: GateOutcome::Approved,
+        }));
+        let accepted = ctx.record_signed_gate_decision(&raw).unwrap().value;
+        update(ApproverUpdate::Remove);
+        let retried = ctx.record_signed_gate_decision(&raw).unwrap().value;
+        assert_eq!(retried, accepted);
+        payload.reason = "different".into();
+        assert!(
+            ctx.record_signed_gate_decision(&sign(&payload))
+                .unwrap_err()
+                .to_string()
+                .contains("already_decided")
+        );
+    }
+
+    #[test]
     fn persist_gate_decision_writes_matching_active_and_history_records() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let home_dir = tmp.path().join("transist-home");
@@ -877,6 +1000,7 @@ mod tests {
         let recipe: Recipe = yaml_serde::from_str(
             r#"
 schema: transist.recipe.v1
+gate_contract_version: 1
 workflow:
   id: gate-records
   version: v1
@@ -916,6 +1040,8 @@ steps:
             },
             "approved",
             GateDecisionInput {
+                review_id: blocked_gate.review_id,
+                review_request_id: None,
                 actor: Some("reviewer@example.com".to_string()),
                 actor_source: Some("flag".to_string()),
                 reason: Some("looks good".to_string()),

@@ -355,6 +355,8 @@ fn approve_from_separate_process_drives_run_to_success() {
             "gate",
             "approve",
             run_id,
+            "--review-id",
+            &plain_feedback_id(&repo, run_id),
             "--actor",
             "reviewer@example.com",
             "--reason",
@@ -376,6 +378,19 @@ fn approve_from_separate_process_drives_run_to_success() {
             )
         });
     assert_eq!(status, "success");
+}
+
+fn plain_feedback_id(repo: &TestRepo, run_id: &str) -> String {
+    let result = repo
+        .cli()
+        .args(["--format", "json", "runs", "gate", "review-id", run_id])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()["review_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
 /// Each spawn produces a distinct runner pid. Verifies that gate decisions
@@ -421,6 +436,8 @@ fn approve_announces_a_fresh_runner_pid() {
             "gate",
             "approve",
             run_id,
+            "--review-id",
+            &plain_feedback_id(&repo, run_id),
             "--actor",
             "reviewer@example.com",
             "--reason",

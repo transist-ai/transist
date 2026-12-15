@@ -110,6 +110,8 @@ fn install_shell_plugin(ctx: &TransistContext) {
 
 fn manual_gate_input(reason: &str) -> GateDecisionInput {
     GateDecisionInput {
+        review_request_id: None,
+        review_id: None,
         actor: Some("reviewer@example.com".to_string()),
         actor_source: Some("flag".to_string()),
         reason: Some(reason.to_string()),
@@ -118,13 +120,26 @@ fn manual_gate_input(reason: &str) -> GateDecisionInput {
 }
 
 fn approve_gate(ctx: &TransistContext, run_id: &str, gate_id: &str) -> transist::RunReport {
-    ctx.approve_gate_with_input(run_id, gate_id, manual_gate_input("approved"))
-        .expect("approve")
+    ctx.approve_gate_with_input(
+        run_id,
+        gate_id,
+        GateDecisionInput {
+            review_id: ctx.current_feedback_review_id(run_id).unwrap(),
+            ..manual_gate_input("approved")
+        },
+    )
+    .expect("approve")
 }
 
 fn approve_current_gate(ctx: &TransistContext, run_id: &str) -> transist::RunReport {
-    ctx.approve_current_gate_with_input(run_id, manual_gate_input("approved"))
-        .expect("approve")
+    ctx.approve_current_gate_with_input(
+        run_id,
+        GateDecisionInput {
+            review_id: ctx.current_feedback_review_id(run_id).unwrap(),
+            ..manual_gate_input("approved")
+        },
+    )
+    .expect("approve")
 }
 
 fn request_changes_gate(
@@ -133,8 +148,15 @@ fn request_changes_gate(
     gate_id: &str,
     reason: &str,
 ) -> transist::RunReport {
-    ctx.request_changes_gate_with_input(run_id, gate_id, manual_gate_input(reason))
-        .expect("request changes")
+    ctx.request_changes_gate_with_input(
+        run_id,
+        gate_id,
+        GateDecisionInput {
+            review_id: ctx.current_feedback_review_id(run_id).unwrap(),
+            ..manual_gate_input(reason)
+        },
+    )
+    .expect("request changes")
 }
 
 fn request_changes_current_gate(
@@ -142,8 +164,14 @@ fn request_changes_current_gate(
     run_id: &str,
     reason: &str,
 ) -> transist::RunReport {
-    ctx.request_changes_current_gate_with_input(run_id, manual_gate_input(reason))
-        .expect("request changes")
+    ctx.request_changes_current_gate_with_input(
+        run_id,
+        GateDecisionInput {
+            review_id: ctx.current_feedback_review_id(run_id).unwrap(),
+            ..manual_gate_input(reason)
+        },
+    )
+    .expect("request changes")
 }
 
 #[test]

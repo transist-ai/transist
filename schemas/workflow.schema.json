@@ -203,6 +203,7 @@
     },
     "with": {
       "type": "object",
+      "not": { "required": ["verified_authorization"] },
       "default": {},
       "$ref": "#/$defs/actionData"
     },
@@ -331,11 +332,9 @@
       "additionalProperties": false
     },
     "controlStep": {
-      "if": { "properties": { "control": { "const": "control.gate.manual" } } },
-      "then": { "properties": { "with": { "properties": {
-        "review_documents": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" } }
-      } } } },
-      "else": { "properties": { "with": { "not": { "required": ["review_documents"] } } } },
+      "if": { "properties": { "control": { "enum": ["control.gate.manual", "control.gate.signoff"] } } },
+      "then": { "properties": { "with": { "$ref": "#/$defs/gateWith" } } },
+      "else": { "properties": { "with": { "not": { "anyOf": [{ "required": ["review_documents"] }, { "required": ["verified_authorization"] }] } } } },
       "oneOf": [
         {
           "type": "object",
@@ -360,12 +359,20 @@
           "required": ["id", "control"],
           "properties": {
             "id": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
-            "control": { "enum": ["control.finish", "control.gate.manual"] },
+            "control": { "enum": ["control.finish", "control.gate.manual", "control.gate.signoff"] },
             "with": { "$ref": "#/$defs/ordinaryWith" }
           },
           "additionalProperties": false
         }
       ]
+    },
+    "gateWith": {
+      "type": "object",
+      "not": { "required": ["verified_authorization"] },
+      "properties": {
+        "gate_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+        "review_documents": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" } }
+      }
     },
     "gateDecisionBinding": {
       "type": "object",

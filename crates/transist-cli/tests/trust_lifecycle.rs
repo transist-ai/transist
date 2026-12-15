@@ -27,6 +27,96 @@ fn parse_stdout_json(output: &std::process::Output) -> Value {
 }
 
 #[test]
+fn approver_registry_cli_lifecycle_and_separation() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    assert!(run_cli(&home, &["home", "init"]).status.success());
+    let first = fixture_root().join("test-org.pub");
+    let second = temp.path().join("second.pub");
+    fs::write(&second, r#"{"schema":"transist.trust_root.v1","name":"second","key_id":"1eea7b5feb09e066233bbe74d9b74740aeef38762312232c50da17ac79fe377c","public_key":"vYu7EsGv/BfEbXPLAM++lb4b5H4RWZltHRir2j7yte4="}"#).unwrap();
+    let call = |args: &[&str]| {
+        let output = run_cli(&home, &[&["--format", "json", "approvers"], args].concat());
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        parse_stdout_json(&output)
+    };
+    assert_eq!(call(&["list"]), serde_json::json!([]));
+    call(&[
+        "register",
+        "alice",
+        "--display",
+        "Alice",
+        "--public-key",
+        first.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        parse_stdout_json(&run_cli(&home, &["--format", "json", "trust", "list"])),
+        serde_json::json!([])
+    );
+    call(&[
+        "grant",
+        "alice",
+        "--workflow",
+        "demo@1.2.3",
+        "--gate",
+        "review",
+        "--decision",
+        "approved",
+    ]);
+    assert_eq!(
+        call(&["show", "alice"])["grants"][0]["workflow_version"],
+        "1.2.3"
+    );
+    call(&[
+        "revoke",
+        "alice",
+        "--workflow",
+        "demo@1.2.3",
+        "--gate",
+        "review",
+        "--decision",
+        "approved",
+    ]);
+    call(&["disable", "alice"]);
+    assert_eq!(
+        call(&[
+            "replace-key",
+            "alice",
+            "--public-key",
+            second.to_str().unwrap()
+        ])["disabled"],
+        true
+    );
+    call(&["remove", "alice"]);
+    assert!(
+        run_cli(&home, &["trust", "import", second.to_str().unwrap()])
+            .status
+            .success()
+    );
+    assert_eq!(call(&["list"]), serde_json::json!([]));
+    let private = temp.path().join("private.test");
+    fs::write(&private, r#"{"private_key":"SECRET_PROBE"}"#).unwrap();
+    let denied = run_cli(
+        &home,
+        &[
+            "approvers",
+            "register",
+            "bob",
+            "--display",
+            "Bob",
+            "--public-key",
+            private.to_str().unwrap(),
+        ],
+    );
+    assert!(!denied.status.success());
+    assert!(!String::from_utf8_lossy(&denied.stderr).contains("SECRET_PROBE"));
+    assert!(!String::from_utf8_lossy(&denied.stdout).contains("SECRET_PROBE"));
+}
+
+#[test]
 fn trust_lifecycle_commands_round_trip_under_home_override() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home_dir = temp.path().join("home");

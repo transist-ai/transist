@@ -1027,7 +1027,7 @@ steps:
         let error = crate::compile::compile_flow(&flow).expect_err("ambiguous gate id must fail");
         assert!(
             error.to_string().contains(
-                "gate_decision.step 'implementation_review' resolves to gate_id 'review' which is also used by manual gate step 'documentation_review'"
+                "gate_id 'review' is shared by gate steps 'implementation_review' and 'documentation_review'"
             ),
             "unexpected error: {error:#}"
         );

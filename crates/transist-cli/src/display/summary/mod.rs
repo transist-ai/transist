@@ -6,9 +6,10 @@ mod rendering;
 
 #[allow(unused_imports)]
 pub(crate) use actions::{
-    ResolvedSuggestedAction, RunsShowStepFilter, SuggestedAction, SuggestedActionExecution,
-    SuggestedActionOutcome, dedupe_suggested_actions, format_runs_show_command,
-    gate_picker_suggested_actions, gate_suggested_actions, resolve_selected_action,
+    FeedbackReview, ResolvedSuggestedAction, RunsShowStepFilter, SuggestedAction,
+    SuggestedActionExecution, SuggestedActionOutcome, dedupe_suggested_actions,
+    format_runs_show_command, gate_picker_suggested_actions, gate_suggested_actions,
+    resolve_selected_action, verified_gate_actions,
 };
 #[allow(unused_imports)]
 pub(crate) use advice::{

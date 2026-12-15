@@ -1224,11 +1224,17 @@ fn collect_static_recipe_validation(
             .get(&step.id)
             .cloned()
             .unwrap_or_default();
-        let applicable_capabilities = if matches!(
-            &step.execution,
-            StepExecutionDescriptor::Control { primitive }
-                if primitive == transist_core::ControlStepKind::GateManual.as_wire_str()
-        ) {
+        let gate_kind = transist_protocol::runtime::GateKind::from_execution(&step.execution);
+        if let Some(kind) = gate_kind {
+            let mode = crate::runtime_policy::load_posture(home_dir)?.operating_mode;
+            if matches!(
+                transist_core::GateDisposition::at_birth(kind, mode),
+                transist_core::GateDisposition::ModeSkip(_)
+            ) {
+                continue;
+            }
+        }
+        let applicable_capabilities = if gate_kind.is_some() {
             step_capabilities
                 .iter()
                 .filter(|request| {
@@ -1516,9 +1522,7 @@ fn collect_static_recipe_validation(
                     Err(error) => checks.push(static_request_preparation_check(&step_path, error)),
                 }
             }
-            StepExecutionDescriptor::Control { primitive }
-                if primitive == transist_core::ControlStepKind::GateManual.as_wire_str() =>
-            {
+            StepExecutionDescriptor::Control { .. } if gate_kind.is_some() => {
                 let descriptor = build_gate_policy_descriptor_for_workflow(
                     root_workflow_ref,
                     &applicable_capabilities,
@@ -2160,6 +2164,8 @@ pub(crate) fn prepare_workflow_in_home_with_trust_and_cache(
     workflow_inputs: BTreeMap<String, KernelValue>,
     modes: runs::execution::RunModes,
 ) -> Result<PrepareReport> {
+    let (recipe, recipe_path) = load_compiled_recipe(home_dir, workflow_ref)?;
+    recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
     reject_deterministic_pre_dispatch_blockers(
         repo_root,
         home_dir,
@@ -2168,7 +2174,6 @@ pub(crate) fn prepare_workflow_in_home_with_trust_and_cache(
         workflow_inputs.clone(),
         modes,
     )?;
-    let (recipe, recipe_path) = load_compiled_recipe(home_dir, workflow_ref)?;
     let bound_inputs = bind_workflow_inputs(&recipe, &recipe_path, workflow_inputs)?;
     runs::execution::prepare_recipe_with_trust_and_cache(
         repo_root,
@@ -2212,6 +2217,8 @@ pub(crate) fn launch_workflow_in_home_with_trust_and_cache(
     workflow_inputs: BTreeMap<String, KernelValue>,
     modes: runs::execution::RunModes,
 ) -> Result<RunReport> {
+    let (recipe, recipe_path) = load_compiled_recipe(home_dir, workflow_ref)?;
+    recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
     reject_deterministic_pre_dispatch_blockers(
         repo_root,
         home_dir,
@@ -2220,7 +2227,6 @@ pub(crate) fn launch_workflow_in_home_with_trust_and_cache(
         workflow_inputs.clone(),
         modes,
     )?;
-    let (recipe, recipe_path) = load_compiled_recipe(home_dir, workflow_ref)?;
     let bound_inputs = bind_workflow_inputs(&recipe, &recipe_path, workflow_inputs)?;
     runs::execution::run_recipe_with_inputs_and_trust_and_cache(
         repo_root,
@@ -2270,7 +2276,10 @@ fn reject_deterministic_pre_dispatch_blockers(
     );
 }
 
-fn load_compiled_recipe(home_dir: &Path, workflow_ref: &str) -> Result<(Recipe, PathBuf)> {
+pub(crate) fn load_compiled_recipe(
+    home_dir: &Path,
+    workflow_ref: &str,
+) -> Result<(Recipe, PathBuf)> {
     let (recipe, path, _) = load_compiled_recipe_with_digest(home_dir, workflow_ref)?;
     Ok((recipe, path))
 }

@@ -69,11 +69,12 @@ If you're running a complex or expensive workflow (like one that uses costly AI 
 
 ## Humans in the Loop (Gates)
 
-If your workflow includes a "Manual Gate" (a step where a human needs to approve something), the run will stop and wait. You can then use these commands to move forward:
+When a run stops for plain feedback, inspect it with `transist runs status <run-id>`.
+Choose one of the suggested commands. It includes the ID of the review you inspected:
 
-* `transist runs gate approve <run-id> --actor "Reviewer <reviewer@example.com>" --reason "Reviewed output and approved"`: Proceed to the next step.
-* `transist runs gate reject <run-id> --actor "Reviewer <reviewer@example.com>" --reason "Stop the run"`: Stop the run entirely.
-* `transist runs gate request-changes <run-id> --actor "Reviewer <reviewer@example.com>" --reason "Needs another pass"`: Ask for changes before proceeding.
+* `transist runs gate approve <run-id> --review-id <review-id>`: Proceed.
+* `transist runs gate reject <run-id> --review-id <review-id>`: Reject this review.
+* `transist runs gate request-changes <run-id> --review-id <review-id> --reason "Needs another pass"`: Ask for changes.
 
 ## Getting More Information
 

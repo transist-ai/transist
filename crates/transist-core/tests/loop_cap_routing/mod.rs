@@ -5,7 +5,8 @@ mod recovery;
 
 #[test]
 fn loop_cap_routing_frozen_unmarked_recipe_preserves_historical_skipped_successor() {
-    let recipe: Recipe = serde_json::from_str(include_str!("legacy.recipe.json")).unwrap();
+    let mut recipe: Recipe = serde_json::from_str(include_str!("legacy.recipe.json")).unwrap();
+    recipe.gate_contract_version = transist_protocol::runtime::GATE_CONTRACT_VERSION;
     let execution = Arc::new(RecordingExecution::default());
     let run_store = Arc::new(MemoryRunStore::default());
     let kernel = test_kernel(
@@ -37,6 +38,7 @@ fn loop_cap_routing_frozen_unmarked_recipe_preserves_historical_skipped_successo
 fn loop_cap_routing_kernel_observes_variable_mutations_before_cap() {
     use transist_protocol::{RecipeLoopRoute, RecipeLoopRouteRole};
     let mut recipe: Recipe = serde_json::from_str(include_str!("legacy.recipe.json")).unwrap();
+    recipe.gate_contract_version = transist_protocol::runtime::GATE_CONTRACT_VERSION;
     let predicate = "vars.done == true";
     recipe.steps[0].with.insert(
         "__transist_loop".into(),

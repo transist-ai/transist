@@ -144,6 +144,11 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    /// Manage local public credentials and exact grants for gate decisions.
+    Approvers {
+        #[command(subcommand)]
+        command: ApproverSubcommand,
+    },
     /// View or change Transist home settings.
     Home {
         #[command(subcommand)]
@@ -181,6 +186,78 @@ pub enum Commands {
         #[command(subcommand)]
         command: InspectionSubcommand,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ApproverSubcommand {
+    /// Register a new identity using an admin-exported public key.
+    Register {
+        id: String,
+        #[arg(long)]
+        display: String,
+        #[arg(long)]
+        public_key: PathBuf,
+    },
+    /// List registered approvers.
+    List,
+    /// Show one approver and their current grants.
+    Show { id: String },
+    /// Grant one exact workflow version, gate and outcome.
+    Grant {
+        id: String,
+        #[command(flatten)]
+        grant: ApproverGrantArgs,
+    },
+    /// Revoke one exact grant.
+    Revoke {
+        id: String,
+        #[command(flatten)]
+        grant: ApproverGrantArgs,
+    },
+    /// Disable an approver without deleting their metadata.
+    Disable { id: String },
+    /// Retire the identity and key and remove all grants.
+    Remove { id: String },
+    /// Replace the key without changing the grants or disabled status.
+    ReplaceKey {
+        id: String,
+        #[arg(long)]
+        public_key: PathBuf,
+    },
+}
+
+#[derive(Debug, clap::Args)]
+pub struct ApproverGrantArgs {
+    /// Pinned workflow as id@version.
+    #[arg(long)]
+    pub(crate) workflow: String,
+    /// Exact authored gate ID.
+    #[arg(
+        long,
+        required_unless_present = "all_signoffs",
+        conflicts_with = "all_signoffs"
+    )]
+    pub(crate) gate: Option<String>,
+    /// Select all sign-offs in the installed workflow and its modules.
+    #[arg(long)]
+    all_signoffs: bool,
+    /// Exact stored decision value.
+    #[arg(long, required_unless_present = "all_decisions", conflicts_with = "all_decisions", value_parser = ["approved", "rejected"])]
+    decision: Option<String>,
+    /// Select both approval and rejection.
+    #[arg(long)]
+    all_decisions: bool,
+}
+
+impl ApproverGrantArgs {
+    pub(crate) fn decisions(&self) -> &[transist::GateOutcome] {
+        use transist::GateOutcome::{Approved, Rejected};
+        match self.decision.as_deref() {
+            Some("approved") => &[Approved],
+            Some("rejected") => &[Rejected],
+            _ => &[Approved, Rejected],
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -442,8 +519,35 @@ pub enum RunsSubcommand {
 
 #[derive(Debug, Subcommand)]
 pub enum GateSubcommand {
+    /// Read the current plain feedback review ID, including a child review.
+    ReviewId { run_id: String },
+    /// Read the exact current document feedback request and its ID.
+    ReviewRequest { run_id: String },
+    /// Export the exact waiting authorization request and report its SHA-256 digest.
+    Request {
+        run_id: String,
+        gate_id: Option<String>,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Accept a signed gate decision and resume the run on first acceptance.
+    Submit { signed_file: PathBuf },
+    /// Export a local acceptance receipt by owning run and request ID.
+    Evidence {
+        run_id: String,
+        #[arg(long)]
+        request_id: String,
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Record an approval decision for a manual gate and resume the run.
     Approve {
+        /// Displayed plain feedback review ID. Reuse this value when retrying.
+        #[arg(long, conflicts_with = "review_request_id")]
+        review_id: Option<String>,
+        /// Identity of the displayed document request. Reuse this value when retrying.
+        #[arg(long)]
+        review_request_id: Option<String>,
         /// Run id to target. The top-level/root run id is usually enough.
         run_id: String,
         /// Optional specific gate id. Omit to decide the current blocked gate.
@@ -455,6 +559,12 @@ pub enum GateSubcommand {
     },
     /// Record a rejection decision for a manual gate and resume the run.
     Reject {
+        /// Displayed plain feedback review ID. Reuse this value when retrying.
+        #[arg(long, conflicts_with = "review_request_id")]
+        review_id: Option<String>,
+        /// Identity of the displayed document request. Reuse this value when retrying.
+        #[arg(long)]
+        review_request_id: Option<String>,
         /// Run id to target. The top-level/root run id is usually enough.
         run_id: String,
         /// Optional specific gate id. Omit to decide the current blocked gate.
@@ -466,6 +576,12 @@ pub enum GateSubcommand {
     },
     /// Record a request-changes decision for a manual gate and resume the run.
     RequestChanges {
+        /// Displayed plain feedback review ID. Reuse this value when retrying.
+        #[arg(long, conflicts_with = "review_request_id")]
+        review_id: Option<String>,
+        /// Identity of the displayed document request. Reuse this value when retrying.
+        #[arg(long)]
+        review_request_id: Option<String>,
         /// Run id to target. The top-level/root run id is usually enough.
         run_id: String,
         /// Optional specific gate id. Omit to decide the current blocked gate.

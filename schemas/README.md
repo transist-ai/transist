@@ -77,6 +77,9 @@ each run's `state.json`:
 - `runtime/run-state.v1.schema.json` (every run-status and step-status variant,
   every optional-field shape, lineage/cleanup/preflight/trust/asset-lock
   structures)
+- `runtime/recipe.v1.schema.json` checks the executable gate contract for a
+  compiled recipe and embedded recipes. It does not describe unrelated recipe
+  metadata or make historical recipes executable.
 
 The schema matches the serialized Rust type
 `transist_core::types::PersistedRunRecord` (and its nested record structures)

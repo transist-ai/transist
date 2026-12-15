@@ -6,12 +6,13 @@
 
 mod capabilities;
 pub mod execution;
-mod gates;
+pub(crate) mod gates;
 mod helpers;
 /// Run lifecycle service facade for execution, gate decisions, and cancellation.
 pub mod service;
 pub use service::RunService;
 
+pub(crate) use gates::resolve_blocked_gate;
 pub use gates::{
     GateDecision, GateDecisionInput, GateDecisionReport, resolve_gate_actor_identity_in_home,
 };

@@ -15,6 +15,7 @@ pub mod capability;
 pub mod error;
 pub mod explanation;
 pub mod filesystem_policy;
+pub mod gate_authorization;
 pub mod ids;
 pub mod network_policy;
 pub mod prerequisites;

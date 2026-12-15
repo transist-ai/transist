@@ -3,6 +3,10 @@
 use super::*;
 
 fn start(f: &Fixture, cap: u32, fail_publication_once: bool) {
+    start_with_authorization(f, cap, fail_publication_once, false);
+}
+
+fn start_with_authorization(f: &Fixture, cap: u32, fail_publication_once: bool, verified: bool) {
     f.ctx
         .install_plugin_file(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/shell/plugin.yaml"),
@@ -40,7 +44,15 @@ steps:
     - {path: {$document: missing, access: write}, op: write, content: reviewed}
 - id: finish
   control: control.finish
-"#,
+"#
+        .replace(
+            "control.gate.manual",
+            if verified {
+                "control.gate.signoff"
+            } else {
+                "control.gate.manual"
+            },
+        ),
     )
     .unwrap();
     fs::write(
@@ -82,7 +94,199 @@ steps:
     f.ctx
         .prepare_workflow("reviews@0.1.0", Some("run"), BTreeMap::new())
         .unwrap();
-    assert_eq!(f.resume(), "blocked");
+    assert_eq!(f.resume(), "blocked", "{}", f.state());
+}
+
+#[test]
+#[ignore = "run scripts/ci/run_gate_authorization_walkthrough.sh with built binaries"]
+fn gate_authorization_offline_cli_walkthrough() {
+    use std::{
+        io::Write,
+        process::{Command, Output, Stdio},
+    };
+    let runtime = std::env::var_os("TRANSIST_WALKTHROUGH_RUNTIME").unwrap();
+    let admin = std::env::var_os("TRANSIST_WALKTHROUGH_ADMIN").unwrap();
+    let f = Fixture::new();
+    start_with_authorization(&f, 3, false, true);
+    let reviewer = f.root.join("separate-reviewer-machine");
+    fs::create_dir(&reviewer).unwrap();
+    let run = |program: &std::ffi::OsStr, work: &Path, args: &[&str], input: Option<&[u8]>| {
+        let mut command = Command::new(program);
+        command
+            .current_dir(work)
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if input.is_some() {
+            command.stdin(Stdio::piped());
+        }
+        let mut child = command.spawn().unwrap();
+        if let Some(input) = input {
+            child.stdin.take().unwrap().write_all(input).unwrap();
+        }
+        child.wait_with_output().unwrap()
+    };
+    let checked = |result: Output| {
+        assert!(
+            result.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    let admin_cmd = |args: &[&str], input| run(&admin, &reviewer, args, input);
+    let runtime_cmd = |args: &[&str]| {
+        run(
+            &runtime,
+            &f.workspace,
+            &[
+                &["--home", f.home.to_str().unwrap(), "--format", "json"][..],
+                args,
+            ]
+            .concat(),
+            None,
+        )
+    };
+    checked(admin_cmd(
+        &[
+            "key",
+            "generate",
+            "--name",
+            "walkthrough",
+            "--private-key-file",
+            "reviewer.key",
+        ],
+        None,
+    ));
+    checked(admin_cmd(
+        &[
+            "key",
+            "export-public",
+            "--private-key-file",
+            "reviewer.key",
+            "--trust-root-file",
+            "reviewer.pub",
+        ],
+        None,
+    ));
+    fs::copy(
+        reviewer.join("reviewer.pub"),
+        f.workspace.join("reviewer.pub"),
+    )
+    .unwrap();
+    checked(runtime_cmd(&[
+        "approvers",
+        "register",
+        "walkthrough",
+        "--display",
+        "Offline reviewer",
+        "--public-key",
+        "reviewer.pub",
+    ]));
+    let sign = |label: &str, decision: &str| {
+        let name = format!("{label}.request.json");
+        let file = format!("{label}.signed.json");
+        let exported: Value = serde_json::from_slice(&checked(runtime_cmd(&[
+            "runs", "gate", "request", "run", "--output", &name,
+        ])))
+        .unwrap();
+        fs::copy(f.workspace.join(&name), reviewer.join(&name)).unwrap();
+        let request = read(&reviewer.join(&name));
+        let workflow = format!(
+            "{}@{}",
+            request["workflow_id"].as_str().unwrap(),
+            request["workflow_version"].as_str().unwrap()
+        );
+        checked(runtime_cmd(&[
+            "approvers",
+            "grant",
+            "walkthrough",
+            "--workflow",
+            &workflow,
+            "--gate",
+            request["gate_id"].as_str().unwrap(),
+            "--decision",
+            decision,
+        ]));
+        checked(admin_cmd(
+            &[
+                "gate",
+                "sign",
+                "--request",
+                &name,
+                "--expected-sha256",
+                exported["sha256"].as_str().unwrap(),
+                "--private-key-file",
+                "reviewer.key",
+                "--decision",
+                decision,
+                "--reason",
+                "Synthetic offline review",
+                "--output",
+                &file,
+            ],
+            Some(b"sign\n"),
+        ));
+        fs::copy(reviewer.join(&file), f.workspace.join(&file)).unwrap();
+        (request, file)
+    };
+    let (a, a_signed) = sign("a", "request_changes");
+    let bytes = fs::read(f.workspace.join(&a_signed)).unwrap();
+    f.ctx.record_signed_gate_decision(&bytes).unwrap();
+    let restarted = TransistContext::with_home(&f.workspace, &f.home);
+    assert_eq!(restarted.run_started_run("run").unwrap().status, "blocked");
+    let (b, b_signed) = sign("b", "approved");
+    assert_ne!(a["request_id"], b["request_id"]);
+    assert_ne!(
+        a["review_request"]["review_documents"][0]["revision_id"],
+        b["review_request"]["review_documents"][0]["revision_id"]
+    );
+    let replay: Value = serde_json::from_slice(&checked(runtime_cmd(&[
+        "runs", "gate", "submit", &a_signed,
+    ])))
+    .unwrap();
+    assert_eq!(replay["new_acceptance"], false);
+    assert_eq!(active_iteration(&f), b["run_id"].as_str().unwrap());
+    checked(runtime_cmd(&["runs", "gate", "submit", &b_signed]));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline
+        && matches!(f.state()["status"].as_str(), Some("running" | "blocked"))
+    {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(f.state()["status"], "success");
+    checked(runtime_cmd(&["approvers", "remove", "walkthrough"]));
+    checked(runtime_cmd(&[
+        "runs",
+        "gate",
+        "evidence",
+        b["run_id"].as_str().unwrap(),
+        "--request-id",
+        b["request_id"].as_str().unwrap(),
+        "--output",
+        "receipt.json",
+    ]));
+    fs::copy(
+        f.workspace.join("receipt.json"),
+        reviewer.join("receipt.json"),
+    )
+    .unwrap();
+    let verified: Value = serde_json::from_slice(&checked(admin_cmd(
+        &[
+            "gate",
+            "verify",
+            "--evidence",
+            "receipt.json",
+            "--public-key",
+            "reviewer.pub",
+        ],
+        None,
+    )))
+    .unwrap();
+    assert_eq!(verified["signature"], "verified");
+    assert_eq!(verified["independent_key_match"], "matched");
+    assert!(!f.home.join("reviewer.key").exists());
 }
 
 fn implementation(f: &Fixture) -> Value {
@@ -107,7 +311,19 @@ fn request(f: &Fixture, child: &str) -> Value {
 
 fn decide(f: &Fixture, child: &str, decision: GateDecision) {
     f.ctx
-        .record_gate_decision_with_input(child, None, decision, input())
+        .record_gate_decision_with_input(
+            child,
+            None,
+            decision,
+            transist::GateDecisionInput {
+                review_request_id: f
+                    .ctx
+                    .current_document_review_request(child)
+                    .unwrap()
+                    .map(|request| request.id()),
+                ..input()
+            },
+        )
         .unwrap();
 }
 

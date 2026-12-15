@@ -28,6 +28,73 @@ This contract protects the local runtime behavior that must not drift silently w
 
 ## Protected v1 Behavior
 
+### Gate contract revision
+
+- Every plain feedback submission identifies the review shown to the reviewer.
+  The kernel checks the review ID against the committed wait when it records
+  and when it applies a decision. A retry can restore the same decision for the
+  same review. Before applying feedback or resetting a loop, the active record
+  must match exactly one immutable decision for that review, including its timestamp.
+  A new activation needs its own ID. Unbound historical decisions
+  remain readable but cannot advance a run. Plugins do not receive the ID.
+- Feedback history is scoped to the owning run and gate. The original waiting
+  execution orders reviews, including when clocks go backwards. A bound plugin
+  receives the latest complete decision, including the previous iteration's
+  feedback during a loop reset. Two decisions for one activation are an error.
+- Document feedback requires the ID of the exact request shown to the reviewer.
+  The kernel checks that ID against the immutable waiting request while holding
+  the root lease. It does not bind an older action to a newer request.
+- Approval evidence comes from committed executions of pinned gate steps. A
+  signed decision requires a valid matching receipt, including during export.
+  Missing or corrupt signed evidence is an error, not self-asserted feedback.
+
+- Request changes commits the loop reset and the accepted decision's digest
+  together before removing the active decision. Restart removes only the
+  matching decision and continues the committed reset. Older state without a
+  cleanup marker keeps its original meaning; history alone is not replayed.
+
+- Direct kernel prepare, start, and execute calls validate the gate contract of
+  the entire recipe tree before resolving authority or acquiring a run lease.
+
+- The compiler and run birth pin `gate_contract_version: 1` for the root and
+  every embedded recipe or child run. The authored control primitive determines
+  the gate kind. Policy, actor identity, and receipts cannot change that kind.
+- Missing or unsupported revisions are inspection-only. Preparation, execution,
+  gate mutations, and recovery refuse them before probing or rewriting history.
+  The runtime does not convert waits or decisions from a prior gate contract.
+
+- Feedback accepts direct decisions in every home mode, including forced
+  workload trust. The pinned `approval:decide` capability still applies.
+  Approve and Reject need no actor or comment. Request changes requires this
+  decision's explicit nonblank comment. Feedback never issues signed requests
+  or accepts signed receipts.
+
+### Signed sign-off request binding
+
+- Run birth stores the home mode. Contained runs inherit it. A sign-off run
+  refuses re-entry across the governed/non-governed boundary. Forced workload
+  trust does not change sign-off behavior.
+- Governed sign-off accepts only signed approval or rejection. Standalone and
+  development sign-off commit `gate_mode_skip` and take the normal successor.
+  A mode skip has no decision, request, or receipt. It cannot authorize a
+  document-review consumer.
+- The first blocked execution stores the exact request bytes with its result.
+  Waiting retries keep those bytes and the initial execution number. A new
+  activation gets a fresh request ID. Export checks the immutable execution,
+  installation, owning gate and current document revision IDs before returning
+  the bytes. A new revision with identical content still invalidates the request.
+- Request storage and export are separate from signature acceptance. Do not
+  ship an intermediate build as verified gate authorization.
+- The root mutation lease protects gate acceptance. The approver registry lock
+  is acquired inside that lease and held through the durable receipt write.
+  The pinned approval capability and an exact current credential grant are both
+  required. An identical signed retry returns the original receipt.
+- Signed decisions use a transient projection of the immutable receipt. The
+  gate execution stores the request ID with its decision. A loop reset stores
+  the applied request ID with the reset state before the next dispatch. Recovery
+  does not depend on a mutable active decision file or on the key still being
+  registered.
+
 ### 1. Workflow Execution Semantics
 
 - **Release Trust Boundary**: Ordinary SemVer plugin releases, including `0.x.y`

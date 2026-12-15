@@ -45,6 +45,9 @@ If working from a source checkout instead of an installed binary, substitute `ca
 - Match the CLI/TUI: suggested `transist runs gate approve`, `request-changes`,
   and `reject` commands for the current blocked gate use the **root run ID**.
   Omit the gate ID in these suggestions so the CLI resolves the current gate.
+  For plain feedback, include the displayed `--review-id` and keep it on retries.
+  For document feedback, include `--review-request-id` from the exact request shown.
+  A governed sign-off uses a signed decision.
 - Review links serve a different purpose: link directly to **Needs review** on
   the run that owns the gate, even when it is a nested run. Do not duplicate the
   review panel on an ancestor page or require a child run ID in the command just
@@ -91,6 +94,11 @@ Use facts in this order when guidance conflicts:
 5. `crates/transist-server`
 
 ## Sync vs metrics boundary
+
+- Central delivery includes gate audit history for manual pushes and automatic sync.
+  Read the owning run's visits in execution order. Feedback actors are optional and
+  self-reported. Signed decisions include runtime verification and a fingerprint;
+  keys and document contents stay local. Keep credentials out of comments.
 
 - The `transist.inspection.snapshot.v1` envelope is a separate library-level
   outbound sync contract, not a companion-server surface. `transist-server`

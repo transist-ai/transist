@@ -1,4 +1,4 @@
-# Manual Gates (Human Decisions)
+# Feedback and Sign-off Gates
 
 A **manual gate** is a first-class feature in Transist that brings human judgment into a workflow run. It is not just a pause; it is a recorded decision point.
 
@@ -8,20 +8,113 @@ When a workflow hits a `control.gate.manual` step, the runner stops and waits fo
 
 ## Recording a Decision
 
-To move the workflow forward, an operator must use the CLI to record a decision. There are three options:
+`control.gate.manual` is for direct feedback in every home mode. Use the
+separate `control.gate.signoff` primitive for signed approval. In governed mode,
+a signed decision requires the workflow's pinned `approval:decide` capability
+and a current grant for the reviewer's key, workflow version, gate, and outcome.
 
-1. **`transist runs gate approve <run-id> [gate-id] --actor "Reviewer <reviewer@example.com>" --reason "Reviewed output and approved"`**: The workflow proceeds to the next step.
-2. **`transist runs gate reject <run-id> [gate-id] --actor "Reviewer <reviewer@example.com>" --reason "..."`**: The workflow stops through the rejection path.
-3. **`transist runs gate request-changes <run-id> [gate-id] --actor "Reviewer <reviewer@example.com>" --reason "..."`**: The workflow records that changes are needed, often inside a loop-backed review path.
+In the fullscreen TUI, open the blocked run and select **Export review
+request…**. Enter a new file path. The result shows the saved path and SHA-256
+digest. Sign the request with `transist-admin` on the signing machine. Back in
+the TUI, select **Submit signed decision…**, enter the signed file path, and
+check the gate, decision, and reason before confirming. The receipt is shown
+separately from the result of starting the runner.
 
-Each of these commands creates a permanent record in the `gates/` folder of the run directory. New decisions require a non-empty reason. Actor resolution precedence is `--actor`, then `TRANSIST_ACTOR`, then `manual_gates.actor` in `<home>/config.yaml`, then `identity.actor` in the user settings file.
+### Offline review on two machines
+
+This example assumes `release@0.1.0` is installed and `release-run` is waiting
+at `publish-review`. The signing machine has `transist-admin` installed. Generate
+a dedicated approver key on that machine:
+
+```bash
+transist-admin key generate --name release-reviewer --private-key-file reviewer.key
+transist-admin key export-public --private-key-file reviewer.key --trust-root-file reviewer.pub
+```
+
+Transfer only `reviewer.pub` to the runtime. On the runtime machine:
+
+```bash
+transist approvers register release-reviewer --display 'Release reviewer' --public-key reviewer.pub
+transist approvers grant release-reviewer --workflow release@0.1.0 --gate publish-review --decision approved
+transist runs gate request release-run publish-review --output request.json
+```
+
+Read the SHA-256 from the trusted runtime console. Transfer the request and
+the exact reviewed content to the signing machine. Use local inspection to find
+the committed revision and download its content. Check the revision ID and
+hash the file, or check the tree manifest and its members for a tree review.
+Check the digest against the request, not against a newer document head.
+
+```bash
+read -r REQUEST_DIGEST
+transist-admin gate sign --request request.json --expected-sha256 "$REQUEST_DIGEST" \
+  --private-key-file reviewer.key --decision approved --reason 'Reviewed the committed revision' \
+  --output signed.json
+```
+
+Paste the digest from the runtime console at `read`. Check the details shown by
+the signer and type `sign` to confirm. Transfer `signed.json` to the runtime:
+
+```bash
+transist runs gate submit signed.json
+```
+
+The runtime reports receipt acceptance before it attempts re-entry. Repeating
+the same submission returns the original receipt. If re-entry was interrupted,
+inspect the run and use its recovery command. Use `rejected` to stop the run.
+Approve and Reject each require their own exact grant.
+
+To audit later, use the owning run and request ID from the receipt, which can
+refer to a child run:
+
+```bash
+read -r OWNING_RUN_ID REQUEST_ID
+transist runs gate evidence "$OWNING_RUN_ID" --request-id "$REQUEST_ID" --output receipt.json
+# On the signing machine, with an independently retained public key:
+transist-admin gate verify --evidence receipt.json --public-key reviewer.pub
+```
+
+The receipt remains verifiable after key removal. The signature proves control
+of the key, not human presence or trusted signing time. Keep runtime state
+protected by the local OS, and keep the private key off the runtime machine.
+
+The runtime does not convert an old wait or reissue its request. Preserve the
+old home and its matching binary. To adopt the new gate kinds, reinstall
+reviewed definitions and start a fresh run in a compatible new home.
+
+Standalone and development homes continue past sign-off and record the reason:
+**Skipped — standalone mode** or **Skipped — development mode**. A skipped gate
+has no decision or receipt and cannot satisfy a `reviewed_by` binding.
+
+### Direct feedback
+
+Feedback gates accept three outcomes:
+
+1. **`transist runs gate approve <run-id> --review-id <review-id>`**: The workflow proceeds to the next step.
+2. **`transist runs gate reject <run-id> --review-id <review-id>`**: The workflow stops through the rejection path.
+3. **`transist runs gate request-changes <run-id> --review-id <review-id> --reason "..."`**: The workflow records the requested changes, often inside a review loop.
+
+For plain feedback, copy the suggested command from `transist runs status <run-id>`
+or get the ID with `transist runs gate review-id <run-id>`. The gate ID names the
+step; the review ID names one visit to that step. Keep the original ID when
+retrying. The TUI supplies the displayed review ID automatically. Document-review
+gates use `--review-request-id` instead of `--review-id`. Get it from the
+suggested command or read it with the exact request using `runs gate review-request`.
+
+Each decision creates a record in the run's `gates/` folder. Approve and Reject
+allow an omitted reason. Request changes requires this decision's explicit
+comment. Actor identity is optional and self-asserted. The runtime checks
+`--actor`, then `TRANSIST_ACTOR`, then `manual_gates.actor` in `<home>/config.yaml`,
+then `identity.actor` in user settings.
 
 Gate decisions are stored under the **exact validated gate id**: every authored and persisted gate id must satisfy the identifier rule (ASCII alphanumerics plus `.`, `_`, and `-` after a mandatory alphanumeric first character). No lossy slug normalization is applied, so `review-a`, `review_a`, and `review.a` remain distinct gates. A decision record is only honored when its stored `run_id` and `gate_id` match the request; a mismatched record fails closed rather than being treated as a decision for a different run or gate.
 
-The fullscreen TUI uses the same precedence. You can persist a personal reviewer identity through Preferences -> `Set/Unset gate actor`. If no actor resolves, the TUI prompts for a one-off actor before recording the decision and reminds you that the value can be set in user config.
+The fullscreen TUI uses the same optional identity sources without prompting.
+You can save an actor through Preferences → `Set/Unset gate actor`.
 
 When selecting `approve` or `request-changes` in the fullscreen TUI or interactive
-terminal action picker, enter the required reason, then confirm the action. The
+terminal action picker, confirm the action. Only Request changes prompts for a
+comment first. The
 confirmation defaults to **No**. **Yes** records the decision and resumes the
 blocked run; requesting changes may rerun preceding work. **No** (or **Esc** in
 the TUI) returns to the current screen or picker with the gate unchanged. A blank
@@ -36,12 +129,34 @@ In many systems, a "pause" is invisible. You don't know who approved it, why the
 
 In Transist, a Gate provides **Accountability**:
 
-- **Who:** The identity of the operator who made the decision is recorded on both the active gate record and the append-only history record.
+- **Who:** History identifies the verified credential or labels the identity as self-asserted.
 - **When:** The timestamp of the decision is saved.
 - **Why:** Operators can provide a reason, such as "The PR description needs a security note."
 - **What:** The run record points reviewers to the artifacts and evidence produced before the gate.
 
 This turns a simple "approval step" into a sturdy, auditable piece of your operational history.
+
+## Review history in central inspection
+
+Open the owning run's Gates tab. Each review shows who decided, the outcome,
+the comment if supplied, and when it was recorded. Expand Review evidence for
+document revision metadata and signed decision details. Anonymous feedback,
+self-reported actors, verified sign-offs and mode skips are distinct.
+Manual pushes and automatic sync both include this history. Keep credentials
+out of comments. The runtime sends the fingerprint, never the reviewer's key.
+
+## Granting access to several sign-offs
+
+For example, to let a reviewer approve every sign-off in one installed release,
+including its nested modules, use:
+
+```bash
+transist approvers grant release-reviewer --workflow release@0.1.0 --all-signoffs --decision approved
+```
+
+This does not grant rejection or access to the next version. Use `--gate <id>`
+to narrow the selection or `--all-decisions` to select both approval and rejection.
+`revoke` accepts the same selectors. `changed_grants` lists only entries that changed.
 
 ## Other gate shapes
 

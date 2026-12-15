@@ -320,7 +320,7 @@ fn manual_gate_step_ids(recipe: &Recipe) -> Vec<String> {
             matches!(
                 &step.execution,
                 StepExecutionDescriptor::Control { primitive }
-                    if primitive == "control.gate.manual"
+                    if transist_protocol::runtime::GateKind::from_primitive(primitive).is_some()
             )
         })
         .map(|step| step.id.clone())

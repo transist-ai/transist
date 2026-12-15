@@ -265,6 +265,11 @@ struct NoopTelemetry {
 
 impl TelemetryPort for NoopTelemetry {
     fn record(&self, event: &TelemetryEvent) {
+        if matches!(event, TelemetryEvent::GateWaitFinished { .. })
+            && let Some(trace) = &self.operation_trace
+        {
+            trace.record("telemetry:gate_wait_finished");
+        }
         if matches!(event, TelemetryEvent::StepFinished { .. })
             && let Some(trace) = &self.operation_trace
         {
@@ -2061,6 +2066,7 @@ fn looping_child_recipe(workflow_id: &str) -> Recipe {
 
 fn recipe(workflow_id: &str, steps: Vec<RecipeStep>, graph: Option<RecipeGraph>) -> Recipe {
     Recipe {
+        gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
         schema: "transist.recipe.v1".to_string(),
         workflow: WorkflowRef {
             id: workflow_id.to_string(),
@@ -2182,11 +2188,21 @@ fn gate_decision_use_case_propagates_lease_release_warning() {
         Arc::new(NoopLease::failing_release("release failed")),
     );
     let tmp = tempfile::tempdir().expect("tempdir");
+    let home = test_home_dir(&tmp);
+    let waiting = recipe(
+        "leased-gate",
+        vec![control_step("gate", "control.gate.manual", BTreeMap::new())],
+        None,
+    );
+    kernel
+        .execute_recipe(tmp.path(), &home, &waiting, Some("gate-warning-run"))
+        .expect("wait at gate");
     let record = transist_protocol::GateDecisionRecord {
+        review_id: Some("gate-warning-run/gate/1".into()),
         review_request: None,
         schema: "transist.gate_decision.v1".to_string(),
         run_id: "gate-warning-run".to_string(),
-        gate_id: "review".to_string(),
+        gate_id: "gate".to_string(),
         step_id: "gate".to_string(),
         decision: "approved".to_string(),
         actor: Some("alice".to_string()),
@@ -2196,7 +2212,7 @@ fn gate_decision_use_case_propagates_lease_release_warning() {
     };
 
     let outcome = kernel
-        .record_gate_decision(tmp.path(), "gate-warning-run", &record)
+        .record_gate_decision(&home, "gate-warning-run", &record, None)
         .expect("gate decision remains successful after release failure");
 
     assert_eq!(
@@ -3332,6 +3348,178 @@ fn unsupported_contract_versions_reject_all_reentry_without_mutation() {
     }
 }
 
+#[test]
+fn gate_remediation_rejects_compiled_unknown_control_before_dispatch() {
+    let execution = Arc::new(RecordingExecution::default());
+    let store = Arc::new(MemoryRunStore::default());
+    let kernel = test_kernel(
+        execution.clone(),
+        store.clone(),
+        Arc::new(RecordingEvents::default()),
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let home = test_home_dir(&temp);
+    for (id, steps) in [
+        (
+            "root",
+            vec![
+                control_step("review", "control.gate.signof", BTreeMap::new()),
+                invoke_step("marker"),
+            ],
+        ),
+        (
+            "nested",
+            vec![
+                subflow_step(
+                    "child",
+                    recipe(
+                        "child",
+                        vec![control_step(
+                            "review",
+                            "control.gate.signof",
+                            BTreeMap::new(),
+                        )],
+                        None,
+                    ),
+                ),
+                invoke_step("marker"),
+            ],
+        ),
+    ] {
+        let error = kernel
+            .execute_recipe(temp.path(), &home, &recipe("demo", steps, None), Some(id))
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("unsupported control primitive 'control.gate.signof'")
+        );
+    }
+    assert!(execution.invocations().is_empty());
+    assert!(store.runs.lock().unwrap().is_empty());
+}
+
+#[test]
+fn gate_evidence_excludes_plugin_results_shaped_like_decisions() {
+    let execution = Arc::new(RecordingExecution::default());
+    let store = Arc::new(MemoryRunStore::default());
+    let kernel = test_kernel(
+        execution.clone(),
+        store.clone(),
+        Arc::new(RecordingEvents::default()),
+    );
+    let mut result = failed_result("audit", "plugin", 1, "fixture");
+    result.output =
+        serde_json::json!({"gate_id":"publish", "decision":"approved", "actor":"fixture"});
+    execution.plan_result("audit", "plugin", 1, result);
+    let temp = tempfile::tempdir().unwrap();
+    kernel
+        .execute_recipe(
+            temp.path(),
+            &test_home_dir(&temp),
+            &recipe("demo", vec![invoke_step("plugin")], None),
+            Some("audit"),
+        )
+        .unwrap();
+    let record = store.load_run("audit").unwrap().unwrap();
+    assert_eq!(
+        record.steps["plugin"].last_result.as_ref().unwrap().output["decision"],
+        "approved"
+    );
+    assert!(
+        transist_core::collect_approval_provenance(store.as_ref(), &record)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn gate_remediation_mode_skip_does_not_finish_an_approval_wait() {
+    let trace = OperationTrace::default();
+    let execution = Arc::new(RecordingExecution::default());
+    let kernel = test_kernel_with_phase_trace(
+        execution.clone(),
+        Arc::new(MemoryRunStore::default()),
+        Arc::new(RecordingEvents::default()),
+        trace.clone(),
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let home = test_home_dir(&temp);
+    let recipe = recipe(
+        "skip",
+        vec![
+            control_step("review", "control.gate.signoff", BTreeMap::new()),
+            invoke_step("marker"),
+        ],
+        None,
+    );
+    let run = kernel
+        .execute_recipe(temp.path(), &home, &recipe, Some("skip"))
+        .unwrap();
+    assert_eq!(run.status, KernelRunStatus::Success);
+    assert_eq!(execution.invocations().len(), 1);
+    assert!(
+        !trace
+            .snapshot()
+            .iter()
+            .any(|item| item == "telemetry:gate_wait_finished")
+    );
+}
+
+#[test]
+fn gate_remediation_version_precedes_preparation_for_root_and_child() {
+    let execution = Arc::new(RecordingExecution::default());
+    let store = Arc::new(MemoryRunStore::default());
+    let kernel = test_kernel(
+        execution.clone(),
+        store.clone(),
+        Arc::new(RecordingEvents::default()),
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let home = test_home_dir(&temp);
+    for version in [0, 999] {
+        for nested in [false, true] {
+            let mut unsupported = recipe("unsupported", vec![invoke_step("marker")], None);
+            unsupported.gate_contract_version = version;
+            let mut root = if nested {
+                recipe("parent", vec![subflow_step("child", unsupported)], None)
+            } else {
+                unsupported
+            };
+            // A missing workspace would fail preparation if it ran before the version guard.
+            root.workspace = Some(transist_protocol::WorkspaceBinding {
+                path: temp.path().join("missing-workspace").display().to_string(),
+                access: transist_protocol::WorkspaceAccessMode::Full,
+            });
+            for error in [
+                kernel
+                    .prepare_recipe(temp.path(), &home, &root, Some("prepare"), BTreeMap::new())
+                    .unwrap_err(),
+                kernel
+                    .start_recipe(temp.path(), &home, &root, Some("start"), BTreeMap::new())
+                    .unwrap_err(),
+                kernel
+                    .execute_recipe(temp.path(), &home, &root, Some("execute"))
+                    .unwrap_err(),
+            ] {
+                assert!(
+                    format!("{error:#}").contains(&format!(
+                        "recipe unsupported@v1: unsupported gate contract version {version}"
+                    )),
+                    "{error:#}"
+                );
+            }
+        }
+    }
+    assert!(execution.invocations().is_empty());
+    assert!(store.runs.lock().unwrap().is_empty());
+}
+
+#[test]
+fn gate_split_version_kernel_refuses_missing_and_unknown_run_revisions() {
+    for version in [0, 2, u32::MAX] {
+        assert_unsupported_contract_reentry("gate_contract_version", version, true, true);
+    }
+}
+
 fn assert_unsupported_contract_reentry(field: &str, version: u32, marker: bool, test_mode: bool) {
     let execution = Arc::new(RecordingExecution::default());
     let run_store = Arc::new(MemoryRunStore {
@@ -3386,10 +3574,10 @@ fn assert_unsupported_contract_reentry(field: &str, version: u32, marker: bool, 
             .replay_run(tmp.path(), &home_dir, &run_id, Some("unsupported-replay"))
             .expect_err("replay"),
     ] {
-        let contract = if field == "asset_lock_version" {
-            "asset lock"
-        } else {
-            "capability authority"
+        let contract = match field {
+            "asset_lock_version" => "asset lock",
+            "gate_contract_version" => "gate contract",
+            _ => "capability authority",
         };
         assert!(
             error
@@ -4211,6 +4399,7 @@ fn run_prepared_run_rejects_stale_preflight_with_custom_filesystem_mode() {
     );
     record.asset_lock_version = 1;
     record.preflight = Some(PersistedPreflightRecord::from_checks(1, vec![]));
+    record.gate_contract_version = custom_recipe.gate_contract_version;
     seed_run_locator(&home_dir, "stale-custom-run");
     run_store.inject_record(record);
 
@@ -4761,6 +4950,8 @@ fn legacy_record(run_id: &str, step_ids: &[String]) -> PersistedRunRecord {
         PersistedRunRecord::from_snapshot(snapshot, None, None, BTreeMap::new(), 0, 1, 1);
     record.recipe_snapshot = None;
     record.asset_lock_version = 0;
+    // Isolate the older asset-lock guard from gate compatibility.
+    record.gate_contract_version = transist_protocol::runtime::GATE_CONTRACT_VERSION;
     record
 }
 
@@ -7472,6 +7663,7 @@ fn resume_recovers_failed_looping_run_that_has_no_failed_steps() {
         1,
     );
     record.asset_lock_version = 1;
+    record.gate_contract_version = recipe.gate_contract_version;
     seed_run_locator(&home_dir, "stuck-loop-run");
     run_store.inject_record(record);
 
@@ -7570,6 +7762,7 @@ fn recovering_parent_step_reuses_successful_child_subflow() {
         1,
     );
     parent_record.asset_lock_version = 1;
+    parent_record.gate_contract_version = parent_recipe.gate_contract_version;
     seed_run_locator(&home_dir, "parent-run");
     run_store.inject_record(parent_record);
 

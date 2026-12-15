@@ -747,6 +747,40 @@ pub struct DocumentOutput {
 
 /// Port used by the kernel to persist run state, step state, and step executions.
 pub trait RunStorePort: Send + Sync {
+    /// Reads the immutable request issued for a legacy gate during upgrade.
+    fn load_upgraded_gate_request(&self, _run_id: &str, _step: &str) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    /// Publishes an upgrade request without replacing the original execution record.
+    fn store_upgraded_gate_request(&self, _run_id: &str, _step: &str, _raw: &[u8]) -> Result<()> {
+        anyhow::bail!("gate request upgrade storage unavailable")
+    }
+    /// Loads an immutable accepted decision by its owning run and request ID.
+    fn load_accepted_gate_decision(
+        &self,
+        _run_id: &str,
+        _request_id: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    /// Publishes one acceptance under current registry authorization. The kernel caller
+    /// holds the root lease and supplies a verifier to run under the registry lock.
+    fn commit_authorized_gate_decision(
+        &self,
+        _request: &transist_protocol::gate_authorization::GateAuthorizationRequest,
+        _payload: &transist_protocol::gate_authorization::GateDecisionPayload,
+        _verify: &mut dyn FnMut(crate::gate_authorization::AuthorizedApprover) -> Result<Vec<u8>>,
+    ) -> Result<()> {
+        anyhow::bail!("approver registry unavailable")
+    }
+
+    /// Loads the stable audience for gate requests in this home.
+    fn gate_installation_id(&self) -> Result<String> {
+        anyhow::bail!("gate installation identity unavailable")
+    }
+
     /// Returns document support composed with this same execution-record store.
     /// Backends without support must reject recipes with document declarations.
     fn document_store(&self) -> Option<&dyn DocumentStorePort> {

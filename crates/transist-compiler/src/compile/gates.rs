@@ -3,8 +3,17 @@ use crate::flow::{Flow, FlowStep};
 use anyhow::{Result, bail};
 use std::path::Path;
 use transist_protocol::KernelValue;
+use transist_protocol::runtime::GateKind;
 
-/// Freezes a manifest-declared manual-gate decision binding for one invoke step.
+/// Classifies an authored control step after normalizing its primitive name.
+pub(crate) fn authored_gate_kind(step: &FlowStep) -> Option<GateKind> {
+    step.control
+        .as_deref()
+        .map(str::trim)
+        .and_then(GateKind::from_primitive)
+}
+
+/// Freezes a manifest-declared gate decision binding for one invoke step.
 pub(crate) fn compile_gate_decision_binding(
     home_dir: &Path,
     flow: &Flow,
@@ -26,10 +35,9 @@ pub(crate) fn compile_gate_decision_binding(
                 authored.step
             )
         })?;
-    let primitive = gate_step.control.as_deref().unwrap_or_default().trim();
-    if primitive != "control.gate.manual" {
+    if authored_gate_kind(gate_step).is_none() {
         bail!(
-            "flow.steps[{step_idx}] '{}' gate_decision.step '{}' must reference a control.gate.manual step",
+            "flow.steps[{step_idx}] '{}' gate_decision.step '{}' must reference a control.gate.manual or control.gate.signoff step",
             step.id,
             authored.step
         );
@@ -78,7 +86,7 @@ pub(crate) fn effective_gate_id(step: &FlowStep) -> Result<String> {
     };
     if gate_id.contains("{{") || gate_id.contains("}}") {
         bail!(
-            "gate step '{}' gate_id must be a literal to support gate_decision bindings",
+            "gate step '{}' gate_id must be a literal, not runtime data",
             step.id
         );
     }

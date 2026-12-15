@@ -48,9 +48,10 @@ The file is a simple JSON object:
 | **`gate_id`** | The unique ID of the manual gate (as defined in the workflow YAML). |
 | **`step_id`** | The ID of the step that created the gate. |
 | **`decision`** | One of `approved`, `rejected`, or `request_changes`. |
-| **`actor`** | (Optional for legacy reads, required for new CLI decisions) The recorded operator identity. |
-| **`actor_source`** | (Optional) Where the actor came from: `flag`, `env`, `config`, `user-settings`, `prompt`, or a future external identity source. |
-| **`reason`** | (Optional for legacy reads, required for new CLI decisions) A human-readable rationale for the decision. |
+| **`review_id`** | Identifies one visit to a plain feedback step. Stored locally and omitted from plugin inputs. Document reviews use `review_request` instead. |
+| **`actor`** | Optional, self-reported operator identity for feedback. |
+| **`actor_source`** | Optional feedback identity source: `flag`, `env`, `config`, or `user-settings`. Historical records may contain `prompt`. |
+| **`reason`** | Required for Request changes. Optional for feedback approval and rejection. Signed sign-offs require a reason. |
 | **`decided_at_ms`** | (Optional for legacy reads, populated for new CLI decisions) A Unix timestamp of when the decision was made. |
 
 ---
@@ -62,7 +63,8 @@ The file is a simple JSON object:
 The easiest and safest way to record a decision is using the `transist` CLI:
 
 ```bash
-transist runs gate approve my-run-123 security-review \
+review_id=$(transist --format json runs gate review-id my-run-123 | jq -er .review_id)
+transist runs gate approve my-run-123 security-review --review-id "$review_id" \
   --actor "Reviewer <reviewer@example.com>" \
   --reason "Security scan passed and docs are updated."
 ```

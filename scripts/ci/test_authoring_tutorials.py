@@ -199,12 +199,14 @@ class RuntimeTests(unittest.TestCase):
             if self.state(run)["status"] not in {"success", "failed", "canceled"}:
                 state = self.state(run)
                 if state["status"] == "blocked":
-                    self.wait(run, "blocked")
+                    state = self.wait(run, "blocked")
                     self.cli(
                         "runs",
                         "gate",
                         "reject",
                         run,
+                        "--review-id",
+                        state["steps"]["review"]["last_result"]["output"]["review_id"],
                         "--actor",
                         "tutorial-test",
                         "--reason",
@@ -270,6 +272,8 @@ class WorkflowTests(RuntimeTests):
             "approve",
             "review-demo",
             "greeting-review",
+            "--review-id",
+            state["steps"]["review"]["last_result"]["output"]["review_id"],
             "--actor",
             "Tutorial Reviewer <reviewer@example.com>",
             "--reason",

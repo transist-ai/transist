@@ -21,6 +21,7 @@ mod execution_graph;
 mod expr;
 mod failures;
 mod filesystem_policy;
+pub mod gate_authorization;
 mod gate_state;
 mod infra;
 mod input_binding;
@@ -44,9 +45,9 @@ pub use execution_graph::{reachable_recipe_step_ids, reachable_recipe_step_ids_i
 pub use failures::{FailureClass, FailureFlags, FailureRecord, StateMutation};
 pub use filesystem_policy::{FilesystemDenial, FilesystemOperation};
 pub use infra::execution_faults::{
-    FAULT_STEP_COMPLETION_EVENT, FAULT_STEP_DISPATCH_INTENT, FAULT_STEP_EXECUTION_RECORD,
-    FAULT_STEP_FAILURE_APPEND, FAULT_STEP_RESULT_PROMOTION, FAULT_STEP_START_EVENT,
-    FAULT_STEP_STATE_PROJECTION, check_fault, clear, set, set_occurrence,
+    FAULT_GATE_LOOP_RESET, FAULT_STEP_COMPLETION_EVENT, FAULT_STEP_DISPATCH_INTENT,
+    FAULT_STEP_EXECUTION_RECORD, FAULT_STEP_FAILURE_APPEND, FAULT_STEP_RESULT_PROMOTION,
+    FAULT_STEP_START_EVENT, FAULT_STEP_STATE_PROJECTION, check_fault, clear, set, set_occurrence,
 };
 pub use infra::records::schema_versions::{
     LIVE_PROGRESS_RECORD_SCHEMA_V1, RUN_PROVENANCE_RECORD_SCHEMA_V1, RUN_STATE_RECORD_SCHEMA_V1,
@@ -58,9 +59,10 @@ pub use input_binding::{
 };
 pub use invocation_paths::{runtime_temp_parent, validate_runtime_temp_parent};
 pub use kernel::bind_deferred_subflow_inputs;
+pub use kernel::collect_approval_provenance;
 pub use kernel::{
-    BoundWorkflow, RuntimeKernel, RuntimeServiceParts, RuntimeServices,
-    bind_and_materialize_recipe, build_gate_policy_descriptor,
+    BoundWorkflow, GATE_MODE_SKIP, GateDisposition, RuntimeKernel, RuntimeServiceParts,
+    RuntimeServices, bind_and_materialize_recipe, build_gate_policy_descriptor,
     build_gate_policy_descriptor_for_workflow, build_step_policy_descriptor,
     persisted_capabilities_for_step, subflow_provided_inputs,
 };

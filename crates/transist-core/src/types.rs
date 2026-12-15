@@ -361,6 +361,9 @@ pub struct RunProviderProvenance {
 /// Persisted approval summary for one manual gate decision.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RunApprovalProvenance {
+    /// Verified credential metadata for the exact accepted request, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified: Option<crate::gate_authorization::VerifiedGateAuthorization>,
     /// Stable gate id.
     pub gate_id: String,
     /// Recorded decision such as `approved` or `rejected`.
@@ -474,6 +477,9 @@ pub struct RunProvenanceRecord {
     /// Manual-gate approval summaries captured for the run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approval_summary: Vec<RunApprovalProvenance>,
+    /// Sign-off steps that continued without a decision, keyed by step ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub signoff_mode_skips: BTreeMap<String, String>,
     /// Run-level outcome: `allowed` or `denied`.
     pub decision: String,
     /// Denial metadata when the run was refused before dispatch.
@@ -764,6 +770,15 @@ pub struct PersistedRunRecord {
     /// Whether trusted-execution mode is enforced for this run.
     #[serde(default)]
     pub trusted_execution_mode: bool,
+    /// Run-wide floor for verified gate authorization, inherited by children.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub verified_gate_authorization: bool,
+    /// Applied signed loop-reset decisions keyed by the gate step. Stored with the reset state.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub applied_gate_requests: BTreeMap<String, String>,
+    /// Feedback decision digests whose loop resets committed but whose active files may remain.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending_feedback_cleanup: BTreeMap<String, String>,
     /// Persisted trusted-execution decision for this run when the mode is enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust_decision: Option<TrustDecisionRecord>,
@@ -807,6 +822,9 @@ pub struct PersistedRunRecord {
     /// capability projection on current non-test recipe snapshots.
     #[serde(default)]
     pub capability_authority_version: u32,
+    /// Gate behavior pinned at run birth. Zero denotes a historical run.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub gate_contract_version: u32,
     /// Record creation timestamp in Unix milliseconds.
     #[serde(default)]
     pub created_at_ms: u64,
@@ -849,6 +867,9 @@ impl PersistedRunRecord {
             cleanup: None,
             preflight: None,
             trusted_execution_mode: false,
+            verified_gate_authorization: false,
+            applied_gate_requests: BTreeMap::new(),
+            pending_feedback_cleanup: BTreeMap::new(),
             trust_decision: None,
             local_only_mode: false,
             runtime_mode: default_runtime_mode(),
@@ -859,6 +880,7 @@ impl PersistedRunRecord {
             workflow_asset_snapshot: false,
             test_mode: false,
             capability_authority_version: 0,
+            gate_contract_version: 0,
             created_at_ms,
             updated_at_ms,
         }
@@ -883,6 +905,12 @@ impl PersistedRunRecord {
             );
         }
         Ok(())
+    }
+
+    /// Checks the run's gate revision before execution or mutation, not inspection.
+    pub fn require_gate_contract(&self) -> anyhow::Result<()> {
+        transist_protocol::runtime::require_gate_contract_version(self.gate_contract_version)
+            .map_err(|error| anyhow::anyhow!("run '{}': {error}", self.run_id))
     }
 
     /// Returns whether this record requires captured workflow assets.

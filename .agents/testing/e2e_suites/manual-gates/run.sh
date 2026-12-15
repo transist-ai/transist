@@ -7,13 +7,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 
-TRANSIST_BIN="$REPO_ROOT/target/debug/transist"
-TRANSIST_ADMIN_BIN="$REPO_ROOT/target/debug/transist-admin"
+TRANSIST_BIN="${TRANSIST_BIN:-$REPO_ROOT/target/debug/transist}"
+TRANSIST_ADMIN_BIN="${TRANSIST_ADMIN_BIN:-$REPO_ROOT/target/debug/transist-admin}"
 export SUITE_ID=manual-gates
-export TRANSIST_HOME="$(mktemp -d -t ".transist-${SUITE_ID}-XXXXXX")"
+export TRANSIST_HOME="$(mktemp -d "${TMPDIR:-/tmp}/gate-home.XXXXXX")"
 export TRANSIST_HOME="$(cd "$TRANSIST_HOME" && pwd -P)"
-export TRANSIST_ACTOR="e2e-runner@test.local"
-work_root="$(mktemp -d -t "transist-${SUITE_ID}-XXXXXX")"
+work_root="$(mktemp -d "${TMPDIR:-/tmp}/gate-work.XXXXXX")"
 
 cleanup() {
   rm -rf "$TRANSIST_HOME" "$work_root" 2>/dev/null || true
@@ -83,6 +82,19 @@ policy_files=("$TRANSIST_HOME"/policy/workflow-authorizations/*.yaml)
 [ "${#policy_files[@]}" -eq 1 ] && echo "OK: generated policy fragment applied" || { echo "FAIL: generated policy fragment missing"; exit 1; }
 shopt -u nullglob
 
+submit_decision() {
+  local run_id="$1" decision="$2" reason="$3" action
+  case "$decision" in
+    approved) action=approve ;;
+    rejected) action=reject ;;
+    request_changes) action=request-changes ;;
+    *) return 1 ;;
+  esac
+  local review_id
+  review_id="$("$TRANSIST_BIN" --home "$TRANSIST_HOME" --format json runs gate review-id "$run_id" | jq -er .review_id)"
+  "$TRANSIST_BIN" --home "$TRANSIST_HOME" runs gate "$action" "$run_id" review-gate --review-id "$review_id" --reason "$reason"
+}
+
 [ -f "$TRANSIST_HOME/registry/recipes/demo_08_manual_gate-0.1.0.yaml" ] && echo "OK: manual gate compiled" || { echo "FAIL: missing manual gate recipe"; exit 1; }
 
 # Step 2 -- Approve path
@@ -94,7 +106,7 @@ request_json_path="$TRANSIST_HOME/runs/run_${approve_run_id}/steps/review_gate.j
 # gates/review-gate.json is a transient decision, not the pending request.
 [ -f "$request_json_path" ] && echo "OK: gate request captured" || { echo "FAIL: missing gate request"; exit 1; }
 jq -e '.last_result.output.gate_id == "review-gate"' "$request_json_path" >/dev/null && echo "OK: gate id pinned" || { echo "FAIL: gate id mismatch"; exit 1; }
-$TRANSIST_BIN --home "$TRANSIST_HOME" runs gate approve "$approve_run_id" --reason "lgtm"
+submit_decision "$approve_run_id" approved lgtm
 python3 "$REPO_ROOT/.agents/testing/manual_gate_wait.py" \
   "$TRANSIST_HOME/runs/run_${approve_run_id}" approved lgtm --expected-status success
 
@@ -103,7 +115,7 @@ reject_run_id="gate-reject-$(now_ms)"
 $TRANSIST_BIN --home "$TRANSIST_HOME" workflows run demo_08_manual_gate@0.1.0 --run-ref "$reject_run_id" --trusted-execution --local-only
 wait_for_blocked "$reject_run_id"
 set +e
-$TRANSIST_BIN --home "$TRANSIST_HOME" runs gate reject "$reject_run_id" --reason "no-go"
+submit_decision "$reject_run_id" rejected no-go
 reject_rc=$?
 set -e
 
@@ -115,7 +127,7 @@ python3 "$REPO_ROOT/.agents/testing/manual_gate_wait.py" \
 changes_run_id="gate-changes-$(now_ms)"
 $TRANSIST_BIN --home "$TRANSIST_HOME" workflows run demo_08_manual_gate@0.1.0 --run-ref "$changes_run_id" --trusted-execution --local-only
 wait_for_blocked "$changes_run_id"
-$TRANSIST_BIN --home "$TRANSIST_HOME" runs gate request-changes "$changes_run_id" --reason "fixes"
+submit_decision "$changes_run_id" request_changes fixes
 
 python3 "$REPO_ROOT/.agents/testing/manual_gate_wait.py" \
   "$TRANSIST_HOME/runs/run_${changes_run_id}" request_changes fixes
@@ -130,6 +142,6 @@ mismatch_rc=$?
 set -e
 
 [ "$mismatch_rc" -ne 0 ] && echo "OK: wrong gate id rejected" || { echo "FAIL: wrong gate id accepted"; exit 1; }
-printf '%s' "$mismatch_out" | grep -Eq 'blocked on gate|gate_id|not found' && echo "OK: mismatch token present" || echo "WARN: mismatch token changed"
+printf '%s' "$mismatch_out" | grep -Fq "not 'wrong-gate-id'" && echo "OK: mismatch token present"
 
 echo "PASS: $SUITE_ID"

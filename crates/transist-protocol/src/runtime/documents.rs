@@ -309,14 +309,20 @@ pub struct GateReviewRequest {
     pub review_documents: Vec<DocumentRevision>,
 }
 
-/// Parses literal manual-gate review names; rejects duplicates, unknown names and other controls.
+impl GateReviewRequest {
+    /// Identifies the immutable waiting execution that holds this document request.
+    pub fn id(&self) -> String {
+        format!("{}/{}/{}", self.run_id, self.step_id, self.execution)
+    }
+}
+
+/// Parses literal gate review names; rejects duplicates and other controls.
 pub fn gate_review_documents(step: &crate::RecipeStep) -> Result<Vec<String>, String> {
     let Some(value) = step.with.get("review_documents") else {
         return Ok(Vec::new());
     };
-    if !matches!(&step.execution, crate::StepExecutionDescriptor::Control { primitive } if primitive == "control.gate.manual")
-    {
-        return Err("review_documents is reserved for manual gates".into());
+    if super::GateKind::from_execution(&step.execution).is_none() {
+        return Err("review_documents is reserved for feedback and sign-off gates".into());
     }
     let names: Vec<String> =
         serde_json::from_value(serde_json::to_value(value).map_err(|e| e.to_string())?)
@@ -339,6 +345,13 @@ pub fn validate_document_reviews(recipe: &crate::Recipe) -> Result<(), String> {
         .iter()
         .chain(recipe.cleanup.iter().map(|s| &s.step))
     {
+        if step.with.contains_key("verified_authorization") {
+            return Err(format!(
+                "step '{}': {}",
+                step.id,
+                super::LEGACY_GATE_FLAG_ERROR
+            ));
+        }
         for name in gate_review_documents(step)? {
             if !recipe.documents.contains_key(&name) {
                 return Err(format!("undeclared review document '{name}'"));

@@ -9,10 +9,13 @@ mod cleanup;
 mod document_reviews;
 mod documents;
 mod failure_mapping;
+mod gate_requests;
+pub use gate_requests::{GATE_MODE_SKIP, GateDisposition};
 mod gates;
 mod inputs;
 mod preflight;
 mod provenance;
+pub use provenance::collect_approval_provenance;
 mod replay;
 mod run_execution;
 mod step_execution;
@@ -61,8 +64,8 @@ pub(crate) use self::failure_mapping::{
     policy_denied_result, policy_denied_result_with_code, secret_resolution_failed_result,
 };
 pub(crate) use self::gates::{
-    consume_gate_decision_record, load_gate_decision_record,
-    load_latest_gate_decision_history_record, validate_recipe_gate_ids, validated_gate_id_for_step,
+    consume_gate_decision_record, load_latest_gate_decision_history_record,
+    validate_recipe_gate_ids, validated_gate_id_for_step,
 };
 
 /// Stable reason code for managed secret-ref policy denials.

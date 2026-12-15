@@ -4745,7 +4745,9 @@ fn seed_blocked_run(
                 count: 1,
                 external_transfers: Vec::new(),
             },
+            signoff_mode_skips: Default::default(),
             approval_summary: vec![RunApprovalProvenance {
+                verified: None,
                 gate_id: "security-review".to_string(),
                 decision: "approved".to_string(),
                 actor: Some("alice@example.com".to_string()),
@@ -5780,6 +5782,7 @@ fn seed_bypassed_trust_run(
                 external_transfers: Vec::new(),
             },
             approval_summary: Vec::new(),
+            signoff_mode_skips: Default::default(),
             decision: "allowed".to_string(),
             denied: None,
             organization_id: None,
@@ -5888,6 +5891,7 @@ fn seed_denied_trust_run(
                 external_transfers: Vec::new(),
             },
             approval_summary: Vec::new(),
+            signoff_mode_skips: Default::default(),
             decision: "denied".to_string(),
             denied: Some(RunProvenanceDenied {
                 reason: "workflow_digest_mismatch".to_string(),
@@ -5985,6 +5989,7 @@ fn seed_local_only_run(
                 external_transfers: Vec::new(),
             },
             approval_summary: Vec::new(),
+            signoff_mode_skips: Default::default(),
             decision: "allowed".to_string(),
             denied: None,
             organization_id: None,

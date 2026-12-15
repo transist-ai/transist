@@ -5,14 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
-use transist::InspectionGateDecision;
 use transist::{BlobFamily, InspectionGate, InspectionStep, TransistInspectionContext};
 
 use crate::actionable::{
     ActionableRun, child_run_id_for_inspection_step, collect_manual_gate_and_workflow_file_lines,
 };
 use crate::display::progress::progress_top_level_step_id;
-use crate::display::summary::gate_suggested_actions;
 use crate::guidance::shell_quote;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,29 +72,25 @@ pub(crate) fn build_persisted_gate_step_output_blocks(
     let Some(decision) = gate.decision.as_ref() else {
         return Ok(Vec::new());
     };
+    if decision.verified.is_some() {
+        return Ok(Vec::new());
+    }
     let Some(anchor_step_id) =
         progress_top_level_step_id(root_run_id, &actionable.run_id, &gate.step_id)
     else {
         return Ok(Vec::new());
     };
-    let Some((selected_index, selected_command)) =
-        persisted_gate_selected_action(root_run_id, decision)
-    else {
-        return Ok(Vec::new());
-    };
-
+    let mut recorded = vec![format!("Recorded decision: {}", decision.state)];
+    if let Some(actor) = &decision.actor {
+        recorded.push(format!("  Actor: {actor}"));
+    }
+    if let Some(reason) = &decision.reason {
+        recorded.push(format!("  Reason: {reason}"));
+    }
     Ok(build_attached_step_output_blocks(
         &persisted_gate_step_output_lines(context, actionable, gate)?,
         Some(anchor_step_id),
-        format_suggested_action_list(
-            "Next:",
-            &gate_suggested_actions(
-                root_run_id,
-                None,
-                transist::resolve_gate_actor_identity_in_home(context.home_dir())?.as_deref(),
-            ),
-            Some((selected_index, selected_command.as_str())),
-        ),
+        recorded,
     ))
 }
 
@@ -141,45 +135,6 @@ pub(crate) fn build_persisted_workflow_file_step_output_blocks(
 pub(crate) fn step_has_historical_workflow_files(step: &InspectionStep) -> bool {
     matches!(step.status.as_str(), "success" | "succeeded")
         && !step.output_summary.workflow_files.is_empty()
-}
-
-pub(crate) fn persisted_gate_selected_action(
-    root_run_id: &str,
-    decision: &InspectionGateDecision,
-) -> Option<(usize, String)> {
-    match decision.state.as_str() {
-        "approved" => Some((
-            0,
-            crate::guidance::render_gate_command(
-                "approve",
-                root_run_id,
-                &None,
-                decision.actor.as_deref(),
-                decision.reason.as_deref(),
-            ),
-        )),
-        "request_changes" => Some((
-            1,
-            crate::guidance::render_gate_command(
-                "request-changes",
-                root_run_id,
-                &None,
-                decision.actor.as_deref(),
-                decision.reason.as_deref(),
-            ),
-        )),
-        "rejected" => Some((
-            2,
-            crate::guidance::render_gate_command(
-                "reject",
-                root_run_id,
-                &None,
-                decision.actor.as_deref(),
-                decision.reason.as_deref(),
-            ),
-        )),
-        _ => None,
-    }
 }
 
 pub(crate) fn collect_persisted_step_output_blocks(

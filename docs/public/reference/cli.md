@@ -43,7 +43,6 @@ These flags can be used with any `transist` command:
 
 - **`TRANSIST_HOME`**: An alternative way to set the home directory path.
 - **`TRANSIST_ACTOR`**: Fallback operator identity for manual gate decisions.
-- **`TRANSIST_REASON`**: Fallback decision reason for manual gate decisions.
 - **`TRANSIST_PROGRESS_RENDER=plain`**: Disables the rich UI (same as `--ui plain`).
 - **`TRANSIST_UI`**: Alternative way to set UI mode (`plain` or `tui`).
 - **`TRANSIST_PREFLIGHT_PROBE_CONCURRENCY`**: Maximum sandbox-isolated process
@@ -342,6 +341,105 @@ that workflow, including created, planned, running, waiting, blocked, canceled,
 and failed runs that have not completed failed-run cleanup.
 
 ---
+
+## Approver Management (Next Minor)
+
+Use the admin-exported public key file. Keep the private key on the signing
+machine. Approver registration does not import workload trust, and `trust import`
+does not grant authority to decide gates.
+
+```bash
+transist approvers register alice --display Alice --public-key alice.pub
+transist approvers grant alice --workflow demo@0.1.0 --gate review --decision approved
+transist approvers list
+transist approvers show alice
+transist approvers revoke alice --workflow demo@0.1.0 --gate review --decision approved
+transist approvers replace-key alice --public-key alice-next.pub
+transist approvers disable alice
+transist approvers remove alice
+```
+
+Each grant covers one workflow version, gate, and outcome (`approved` or
+`rejected`). Rotation keeps grants and does not enable a disabled
+approver. Removed identities and retired keys cannot be reused.
+
+### `approvers register <id> --display <label> --public-key <file>`
+
+Register a public credential with no grants.
+
+### `approvers list`
+
+List current and disabled approvers.
+
+### `approvers show <id>`
+
+Show one approver and their exact grants.
+
+### `approvers grant <id> --workflow <id@version> (--gate <gate> | --all-signoffs) (--decision <value> | --all-decisions)`
+
+Add the selected exact grants in one registry write. For example, grant approval
+and rejection on every sign-off in `release@0.1.0`:
+
+```bash
+transist approvers grant alice --workflow release@0.1.0 --all-signoffs --all-decisions
+```
+
+### `approvers revoke <id> --workflow <id@version> (--gate <gate> | --all-signoffs) (--decision <value> | --all-decisions)`
+
+Remove the selected exact grants in one registry write.
+
+### `approvers disable <id>`
+
+Stop accepting new decisions from the identity.
+
+### `approvers remove <id>`
+
+Retire the identity and key, and remove all their grants.
+
+### `approvers replace-key <id> --public-key <file>`
+
+Rotate the public key without changing the grants or disabled status.
+
+For `approvers grant` and `approvers revoke`, select exactly one of `--gate` or
+`--all-signoffs` and exactly one of `--decision` or `--all-decisions`.
+`--all-signoffs` expands the exact installed workflow version and its nested
+modules. `--all-decisions` selects `approved` and `rejected`. Each operation
+reports `changed_grants`; repeating it leaves that list empty.
+
+### `runs gate review-id <run-id>`
+
+For plain feedback, read the current `review_id` before deciding. Pass that
+ID with `--review-id` to approve, reject, or request changes. Keep the same ID
+when retrying a submission: a later iteration has a different ID. The TUI
+captures the displayed ID for you.
+
+### `runs gate review-request <run-id>`
+
+For document feedback, read the exact `review_request` and its `review_request_id`
+together. Use `--review-request-id` with the decision after inspecting that request.
+Keep the same ID when retrying. Sign-offs use the separate signed request flow.
+
+### `runs gate request <run-id> [<gate-id>] --output <file>`
+
+For a verified wait, `transist runs gate request <run-id> --output request.json`
+exports the exact request and reports its SHA-256 separately. Obtain that digest
+from the trusted runtime console before signing on the administrative machine.
+
+### `runs gate submit <signed-file>`
+
+`transist runs gate submit signed.json` reports acceptance before trying to resume
+the run. An identical submission returns the existing receipt. If re-entry was
+interrupted, inspect the run and use the ordinary recovery command.
+
+### `runs gate evidence <run-id> --request-id <id> --output <file>`
+
+Export the immutable receipt for the owning run for offline verification.
+
+When upgrading a home, an old unsigned pending decision cannot resolve a gate
+that requires verification. The request command can issue a fresh request only
+if the runtime can prove the saved wait, owner, posture, and exact review. If it
+cannot, preserve the old home and start a fresh reviewed run in a compatible new
+home. Completed old decisions remain inspectable as self-asserted.
 
 ## Trust Management
 
@@ -750,19 +848,23 @@ same revision ID and digest before its first consumer probe. A new revision need
 new approval even when its digest is unchanged. Gate IDs and recipe-local step
 IDs are distinct; document review never approves arbitrary workspace mutations.
 
-### `runs gate approve <run-id> [<gate-id>] --actor <actor> --reason <reason>`
+### `runs gate approve <run-id> [<gate-id>] (--review-id <id> | --review-request-id <id>)`
 
-### `runs gate reject <run-id> [<gate-id>] --actor <actor> --reason <reason>`
+### `runs gate reject <run-id> [<gate-id>] (--review-id <id> | --review-request-id <id>)`
 
-### `runs gate request-changes <run-id> [<gate-id>] --actor <actor> --reason <reason>`
+### `runs gate request-changes <run-id> [<gate-id>] (--review-id <id> | --review-request-id <id>) --reason <reason>`
 
-When a workflow is blocked on a `control.gate.manual` step, use these commands to move it forward:
+For plain feedback, `--review-id` is required: copy the suggested command from
+`runs status` or capture the ID with `runs gate review-id`. For document feedback,
+use `--review-request-id` from the exact request you inspected. The runtime rejects
+the decision if that request is no longer waiting.
 
-- **`approve <run-id> [<gate-id>] --actor "Reviewer <reviewer@example.com>" --reason "Reviewed output and approved"`**: Approves the gate and resumes the workflow.
-- **`reject <run-id> [<gate-id>] --actor "Reviewer <reviewer@example.com>" --reason "Stop the run"`**: Rejects the gate, stopping the workflow.
-- **`request-changes <run-id> [<gate-id>] --actor "Reviewer <reviewer@example.com>" --reason "Needs another pass"`**: Sends the workflow back for changes (often resetting a loop).
-
-`--reason` is required for all three decisions. Actor resolution precedence is `--actor`, then `TRANSIST_ACTOR`, then `manual_gates.actor` in `<home>/config.yaml`, then `identity.actor` in the user settings file:
+Feedback does not require an actor. Approve and Reject accept an omitted reason.
+Request changes requires an explicit nonblank `--reason`; `TRANSIST_REASON`
+does not supply a comment. If you provide an actor, it is self-asserted. Actor
+resolution precedence is `--actor`, then `TRANSIST_ACTOR`, then
+`manual_gates.actor` in `<home>/config.yaml`, then `identity.actor` in the user
+settings file:
 
 ```yaml
 manual_gates:
@@ -777,12 +879,12 @@ identity:
 
 On macOS the user settings file lives at `~/Library/Application Support/transist/settings.yaml`.
 In the fullscreen TUI you can manage this user preference through Preferences -> `Set/Unset gate actor`.
-If no actor resolves from any source, TUI gate decisions prompt for a one-off actor before the decision is recorded.
+If no actor resolves from any source, the TUI records feedback without an actor.
 
-Reason resolution checks `--reason` first and then `TRANSIST_REASON`.
+The runtime does not use `TRANSIST_REASON` for feedback.
 
 In the fullscreen TUI and interactive terminal action picker, `approve` and
-`request-changes` ask for confirmation after a non-empty reason is entered.
+`request-changes` ask for confirmation. Only `request-changes` prompts for a comment first.
 The confirmation defaults to **No**. Confirming records the decision and resumes
 the blocked run; requesting changes may rerun preceding work. Declining returns
 to the current screen or picker without recording a decision or resuming the run.

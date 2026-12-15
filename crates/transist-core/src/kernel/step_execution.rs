@@ -2,9 +2,9 @@
 //! Step-state progression and control-step execution helpers.
 
 use super::*;
-use crate::ControlStepKind;
 use crate::domain::taxonomy::LOOP_META_KEY;
 use crate::scheduler::incoming_edge_reachability;
+use transist_protocol::runtime::GateKind;
 
 impl RuntimeKernel {
     pub(crate) fn terminal_status(&self, snapshot: &KernelRunSnapshot) -> KernelRunStatus {
@@ -173,6 +173,7 @@ impl RuntimeKernel {
         Some(self.services.clock.now_unix_ms().saturating_add(wait_ms))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn execute_control_step(
         &self,
         home_dir: &Path,
@@ -181,6 +182,8 @@ impl RuntimeKernel {
         execution: u32,
         activation_execution: u32,
         previous: Option<&ExecutionResult>,
+        gate_decision: Option<(Option<String>, transist_protocol::GateDecisionRecord)>,
+        mode_skip: bool,
     ) -> ExecutionResult {
         let primitive = match &step.execution {
             StepExecutionDescriptor::Control { primitive } => primitive.clone(),
@@ -191,44 +194,38 @@ impl RuntimeKernel {
         let mut output = serde_json::json!({ "primitive": primitive });
         let mut stderr = String::new();
 
-        if primitive == ControlStepKind::GateManual.as_wire_str() {
+        if !transist_protocol::runtime::is_supported_control_primitive(&primitive) {
+            status = "failed".to_string();
+            stderr = format!("unsupported control primitive '{primitive}'");
+        } else if !mode_skip && GateKind::from_primitive(&primitive).is_some() {
             match validated_gate_id_for_step(step) {
                 Ok(gate_id) => {
                     output["gate_id"] = serde_json::Value::String(gate_id.clone());
-                    match self.load_reviewed_gate_decision(
-                        home_dir,
-                        run_id,
-                        step,
-                        execution,
-                        previous,
-                        &mut output,
-                    ) {
-                        Ok(Some(record)) => {
+                    let checked = self
+                        .gate_review_request(run_id, step, execution, previous)
+                        .and_then(|review| {
+                            self.validate_gate_execution_review(
+                                home_dir,
+                                review,
+                                gate_decision.as_ref(),
+                                &mut output,
+                            )
+                        });
+                    match checked.map(|()| gate_decision) {
+                        Ok(Some((applied, record))) => {
+                            if let Some(id) = &applied {
+                                output[super::gate_requests::APPLIED_REQUEST] = id.clone().into();
+                            }
                             output["decision"] = serde_json::Value::String(record.decision.clone());
-                            output["actor"] = serde_json::Value::String(
-                                record
-                                    .actor
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .unwrap_or("")
-                                    .to_string(),
-                            );
-                            output["actor_source"] = serde_json::Value::String(
-                                record
-                                    .actor_source
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .unwrap_or("")
-                                    .to_string(),
-                            );
-                            output["reason"] = serde_json::Value::String(
-                                record
-                                    .reason
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .unwrap_or("")
-                                    .to_string(),
-                            );
+                            for (field, value) in [
+                                ("actor", &record.actor),
+                                ("actor_source", &record.actor_source),
+                                ("reason", &record.reason),
+                            ] {
+                                if let Some(value) = value {
+                                    output[field] = value.clone().into();
+                                }
+                            }
                             if let Some(decided_at_ms) = record.decided_at_ms {
                                 output["decided_at_ms"] =
                                     serde_json::Value::Number(decided_at_ms.into());
@@ -242,18 +239,31 @@ impl RuntimeKernel {
                             // A consumed decision must never reappear: a
                             // deletion or directory-sync failure is surfaced as
                             // a failed step rather than silently discarded.
-                            if let Err(error) = consume_gate_decision_record(
-                                self.services.run_store.as_ref(),
-                                home_dir,
-                                run_id,
-                                &gate_id,
-                            ) {
+                            if applied.is_none()
+                                && let Err(error) = consume_gate_decision_record(
+                                    self.services.run_store.as_ref(),
+                                    home_dir,
+                                    run_id,
+                                    &gate_id,
+                                )
+                            {
                                 status = "failed".to_string();
                                 stderr = error.to_string();
                             }
                         }
                         Ok(None) => {
                             status = "blocked".to_string();
+                            if GateKind::from_primitive(&primitive) == Some(GateKind::Feedback)
+                                && transist_protocol::gate_review_documents(step)
+                                    .is_ok_and(|docs| docs.is_empty())
+                            {
+                                let id = previous
+                                    .filter(|r| r.status == "blocked")
+                                    .and_then(super::gates::review_id)
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| format!("{run_id}/{}/{execution}", step.id));
+                                output["review_id"] = id.into();
+                            }
                         }
                         Err(error) => {
                             status = "failed".to_string();

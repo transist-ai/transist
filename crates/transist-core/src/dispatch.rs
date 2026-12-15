@@ -653,7 +653,7 @@ fn inject_gate_decision_binding(
 fn inject_gate_decision_record(
     input: &mut BTreeMap<String, KernelValue>,
     binding: GateDecisionBinding,
-    record: transist_protocol::GateDecisionRecord,
+    mut record: transist_protocol::GateDecisionRecord,
 ) -> Result<()> {
     if input.contains_key(&binding.decision_field) {
         bail!(
@@ -661,6 +661,7 @@ fn inject_gate_decision_record(
             binding.decision_field
         );
     }
+    record.review_id = None;
     input.insert(
         binding.decision_field,
         KernelValue::from(serde_json::to_value(record).context("serialize gate decision")?),
@@ -1583,6 +1584,7 @@ mod tests {
             &mut input,
             binding,
             transist_protocol::GateDecisionRecord {
+                review_id: None,
                 review_request: None,
                 schema: "transist.gate_decision.v1".to_string(),
                 run_id: "run-1".to_string(),

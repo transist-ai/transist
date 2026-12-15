@@ -475,8 +475,36 @@ impl InspectionRunDetailSummary {
             || policy.include_gate_request_summary)
             .then(|| {
                 let mut full = detail.clone();
+                for gate in &mut full.blocked_gates {
+                    gate.redact_snapshot_review();
+                    if !policy.include_gate_request_summary {
+                        gate.request_summary.clear();
+                    }
+                }
                 for step in &mut full.steps {
                     step.latest_output = None;
+                    if step.step_kind == "control" {
+                        let local_fields = [
+                            "review_id",
+                            "review_request",
+                            "review_decision",
+                            "gate_authorization_request_bytes",
+                        ];
+                        step.output_summary
+                            .output_object_keys
+                            .retain(|key| !local_fields.contains(&key.as_str()));
+                        for execution in &mut step.executions {
+                            if let Some(output) = execution
+                                .result
+                                .as_mut()
+                                .and_then(|r| r.output.as_object_mut())
+                            {
+                                for field in local_fields {
+                                    output.remove(field);
+                                }
+                            }
+                        }
+                    }
                 }
                 full
             });
@@ -825,6 +853,9 @@ pub struct InspectionStepExecution {
 /// Persisted decision details for a manual gate.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InspectionGateDecision {
+    /// Verified credential metadata, absent for self-asserted decisions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified: Option<transist_core::gate_authorization::VerifiedGateAuthorization>,
     /// Exact immutable document review request, absent for ordinary gates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_request: Option<transist_protocol::GateReviewRequest>,
@@ -841,6 +872,9 @@ pub struct InspectionGateDecision {
 /// Inspection view of a manual gate step.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InspectionGate {
+    /// Authored gate kind. Historical rows may not carry this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<transist_protocol::runtime::GateKind>,
     /// Stable gate id.
     pub gate_id: String,
     /// Gate status string.
@@ -1051,7 +1085,11 @@ mod tests {
             if flags == 0 {
                 assert!(json.get("run_detail_full").is_none());
             } else {
-                assert_eq!(json["run_detail_full"], expected);
+                let mut projected = expected.clone();
+                if !policy.include_gate_request_summary {
+                    projected["blocked_gates"][0]["request_summary"] = serde_json::json!({});
+                }
+                assert_eq!(json["run_detail_full"], projected);
                 for step in json["run_detail_full"]["steps"].as_array().unwrap() {
                     assert!(step.get("latest_output").is_none());
                 }
@@ -1097,6 +1135,7 @@ mod tests {
             cleanup: None,
             active_lease: None,
             blocked_gates: vec![InspectionGate {
+                kind: None,
                 gate_id: "review".to_string(),
                 status: "blocked".to_string(),
                 step_id: "step-1".to_string(),

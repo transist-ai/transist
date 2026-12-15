@@ -191,6 +191,7 @@ pub(crate) fn map_gate_summary(
         super::ApiProblem::log_and_storage_query_failure("gate_review_documents", e)
     })?;
     Ok(GateSummary {
+        kind: gate.kind,
         review_documents,
         run_id: run_id.into(),
         gate_id: gate.gate_id,
@@ -778,6 +779,7 @@ fn portable_basename(path: &str) -> String {
 impl From<InspectionGateDecision> for GateDecisionSummary {
     fn from(decision: InspectionGateDecision) -> Self {
         let InspectionGateDecision {
+            verified,
             review_request,
             state,
             actor,
@@ -785,6 +787,7 @@ impl From<InspectionGateDecision> for GateDecisionSummary {
             decided_at_ms,
         } = decision;
         Self {
+            verified,
             review_request,
             state,
             actor,

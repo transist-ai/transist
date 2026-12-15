@@ -27,6 +27,7 @@
         "gate_id": { "$ref": "#/$defs/identifier" },
         "step_id": { "$ref": "#/$defs/identifier" },
         "decision": { "enum": ["approved", "rejected", "request_changes"] },
+        "review_id": { "type": "string", "minLength": 1, "description": "Identifies one visit to a plain feedback step. Local decision records only; omitted from plugin input." },
         "actor": { "type": "string" }, "actor_source": { "type": "string" }, "reason": { "type": "string" },
         "decided_at_ms": { "type": "integer", "minimum": 0 },
         "review_request": { "$ref": "#/$defs/request" }
