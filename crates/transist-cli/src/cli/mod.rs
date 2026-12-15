@@ -1549,6 +1549,10 @@ mod tests {
 
     #[test]
     fn mode_removal_cli_modes_and_help() {
+        assert_eq!(
+            HomeInitMode::value_variants(),
+            &[HomeInitMode::Governed, HomeInitMode::Standalone]
+        );
         for (args, expected) in [
             (vec!["transist", "home", "init"], HomeInitMode::Governed),
             (
@@ -1573,7 +1577,7 @@ mod tests {
         let error = Cli::try_parse_from(["transist", "home", "init", "--help"]).unwrap_err();
         let help = error.to_string();
         assert!(help.contains("[default: governed]"));
-        assert!(help.contains("governed") && help.contains("standalone"));
+        assert!(help.contains("possible values: governed, standalone"));
         assert!(!help.contains("development"));
     }
 

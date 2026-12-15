@@ -323,10 +323,11 @@ assert_file_contains_literal docs/developer/architecture/dependency-direction.md
 assert_file_contains_literal .github/ISSUE_TEMPLATE/bug_report.yml 'Include relevant error output or inspection details. Before submission, remove secrets, tokens, customer data, private paths, and sensitive run artifacts.' "bug reports must warn contributors to redact sensitive output"
 assert_file_contains_literal .github/ISSUE_TEMPLATE/bug_report.yml 'Add any screenshots, logs, or notes that help isolate the bug. Before submission, remove secrets, tokens, customer data, private paths, and sensitive run artifacts.' "bug reports must warn contributors to redact sensitive logs and screenshots"
 
-# A mode claim must not pair a runtime mode with disabling bwrap:
-# sandboxing is unconditional on Linux.
-if rg -n --hidden -g '!.git/**' -g '*.md' -e '--mode (governed|standalone|development)' . \
-  | grep -q 'bwrap'; then
+# Catch direct claims that a mode disables bwrap. A mention of both is fine.
+sandbox_mode='`?--mode (governed|standalone|development)\b`?'
+sandbox_disable='(disables|skips|bypasses)'
+if rg -qi --hidden -g '!.git/**' -g '*.md' \
+  -e "${sandbox_mode}[[:blank:]]+${sandbox_disable}[[:blank:]]+\`?bwrap\b" .; then
   report_failure "docs claim a runtime mode disables the bwrap sandbox (no mode disables sandboxing)"
 fi
 

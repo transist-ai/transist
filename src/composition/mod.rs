@@ -95,7 +95,6 @@ pub(crate) fn default_runtime_services_with_router(
     let storage_root = home_dir.to_path_buf();
     let config = LocalStorageConfig::new(storage_root.clone());
     let owner = crate::runtime_owner_identity()?;
-    crate::runtime_policy::load_posture(home_dir)?;
     let (policy, secrets) =
         runtime_policy_and_secrets_with_modes(home_dir, owner.clone(), trust_decision, local_only)?;
     let summary_store = LocalRunSummaryStore::new(home_dir);
