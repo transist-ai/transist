@@ -19,21 +19,24 @@ and recover runs. No hosted service or separate checkout is required to evaluate
 
 ## Why govern local execution?
 
-Running close to a device does not tell you which code to trust, what it may
-change, or what happened after it failed.
+**You trust a signed workflow. Does that let it run in any workspace?**
 
-**Illustrative kiosk workflow (not bundled):** Device diagnostics collect
-signals. A local model recommends a predefined action, such as restarting the
-kiosk app. A reviewer uses the Transist CLI to record a decision at a manual
-gate. A corrective-action plugin performs the restart only on the approved path
-and only if local policy permits the action. The model cannot grant permission.
+In the [governed quickstart][trusted-walkthrough], the bundled workflow uses
+the `shell` plugin to write a report. Your local policy grants access to one
+workspace. Start the same workflow from a different directory and the signature
+still checks out, but the grant no longer matches. Transist blocks execution
+before the first shell command runs.
 
-An operator can use the run reference to inspect the workflow and plugin
-provenance, the review target, the recorded outcome, and the next step's state.
-In v0.1.6, a manual gate records an actor and a reason; the actor is not an
-authenticated signer. A gate configured to review a managed document can bind
-approval to an exact revision. If the revision changes, the consuming step
-cannot run on the old approval. See [Manual Gates][manual-gates].
+In the approved workspace, cancel the run during its six-second wait, then retry
+it. Use the same run reference to inspect the cancellation and retry on your
+machine. The report in `summary.txt` shows what the workflow produced. The
+evidence export identifies the workflow and plugin by digest and signer key ID.
+
+Some workflows also pause for [manual review][manual-gates]. In v0.1.6, the
+run records the actor and reason but does not verify the reviewer's identity.
+If a step requires approval of a specific managed document revision, changing
+the revision requires a new approval. Neither approval nor a model's
+recommendation overrides local policy.
 
 ## What v0.1.6 provides
 
@@ -63,12 +66,11 @@ cannot run on the old approval. See [Manual Gates][manual-gates].
 
 ### Governed evaluation
 
-Start with the [Trusted Governed Execution Walkthrough][trusted-walkthrough].
-Use a verified archive and the prerequisites below. In a fresh governed home,
-import the bundled demo public root, install the signed packages, and grant the
-exact required capabilities. The offline demo guides you through cancellation,
-retry, and inspection of the local run record and evidence export. It does not
-use production keys, the kiosk integration, or a signed review decision.
+Follow the [Trusted Governed Execution Walkthrough][trusted-walkthrough] to
+try the report example offline. Start with a verified archive and the
+prerequisites below. In a fresh governed home, import the demo public trust
+root, install the signed packages, and grant the exact capabilities the workflow
+needs. The demo uses no production keys or manual gates.
 
 ### Isolated standalone evaluation
 

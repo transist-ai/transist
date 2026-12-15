@@ -64,6 +64,6 @@ Ask what trust gap a proposal closes and which outcome or edge deployment it
 improves. Could an extension do the work instead? Will local control, inspection,
 and recovery still work after a failure?
 
-For example, a kiosk's diagnostic command belongs in a plugin. The kernel should
-control whether it may run and record what happened, not interpret the kiosk's
-device-specific checks.
+For example, a plugin can generate a report. The kernel should check whether
+that action may run and record what happened. It should not decide what goes
+in the report.
