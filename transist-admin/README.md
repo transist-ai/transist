@@ -270,7 +270,8 @@ cargo test --test admin_tooling_digest_parity
 scripts/ci/check_no_runtime_signing.sh
 scripts/ci/check_workspace_dependencies.sh
 ```
-# Offline gate signing (next minor)
+
+## Offline gate signing (next minor)
 
 Read the expected digest from the trusted runtime console, independently of the
 request file. Obtain the reviewed document content locally and check its digest
