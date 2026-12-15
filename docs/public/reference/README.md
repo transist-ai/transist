@@ -9,7 +9,7 @@ These reference pages provide exact technical details for workflow authors, oper
 - [**Dependency Update Policy**](dependency-update-policy.md): How automated dependency updates are reviewed, validated, and kept within the MSRV and security guardrails.
 - [**Error Taxonomy**](error-taxonomy.md): A guide to the error codes and categories used by the Transist kernel.
 - [**Known Limitations**](known-limitations.md): Current release, platform, and runtime constraints.
-- [**Runtime Modes**](runtime-modes.md): Choose governed, standalone, or development posture and understand the related controls.
+- [**Runtime Modes**](runtime-modes.md): Choose governed or standalone posture and understand the related controls.
 
 ## Schemas and Manifests
 

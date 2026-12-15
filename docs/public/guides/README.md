@@ -46,4 +46,4 @@ Guides show the workflow. Reference pages own the exact command, schema,
 protocol, and API contract details.
 
 See [Runtime Modes](../reference/runtime-modes.md) before choosing a local
-evaluation, governed runtime, or development home.
+evaluation or governed runtime.

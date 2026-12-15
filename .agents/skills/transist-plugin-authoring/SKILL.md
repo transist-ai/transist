@@ -77,7 +77,7 @@ If working from a source checkout instead of an installed CLI, substitute `cargo
     - `transist plugins uninstall <plugin-id> --version <version>` only for reviewed cleanup of unpinned packages; use a fresh home for changed same-version bytes
 5. Validate the plugin through a real workflow:
     - `transist workflows check --path <flow.yaml>` for authored checks
-    - install governed workflows with `transist workflows install --package <package-directory>` or unsigned standalone/development source with `--path <flow.yaml>`
+    - install governed workflows with `transist workflows install --package <package-directory>` or unsigned standalone source with `--path <flow.yaml>`
     - `transist workflows check <id@version> --inputs-file <inputs.json>` for probe-free validation; add `--live` or `--output readiness.json` for live readiness
     - `transist workflows authorize <id>@<version>` with the same repeatable `--input key=value` arguments or `--inputs-file <inputs.json>` only when validation contains exact missing authority and no other blockers, then rerun check
     - `transist workflows check <id@version> --inputs-file <inputs.json> --live` when plugin readiness must be confirmed, then `transist workflows run <id@version> [--run-ref <run-ref>]` for the normal happy path
@@ -173,7 +173,7 @@ If working from a source checkout instead of an installed CLI, substitute `cargo
 - Use `transist plugins install`, `transist plugins list`, `transist plugins inspect`, and `transist plugins uninstall` as the public lifecycle.
 - When a plugin package is expected to participate in trusted execution, treat `plugin_dir_sha256` and its detached signature as part of the package contract. `<plugin-dir>.sig` is the default; `plugins install --signature <path>` verifies an explicit source and persists the verified bytes with the installed package.
 - Governed homes automatically require trusted plugin verification at install and
-  every governed execution entry point; standalone/development bypass is only
+  every governed execution entry point; standalone bypass is only
   valid when explicitly selected by the operator.
 - Trusted-mode result handling rechecks adapter-reported artifact and evidence checksums before descriptor metadata is persisted, so reported files must stay byte-stable between the adapter result and runtime persistence.
 - Run-level asset locks pin the installed plugin package for prepared runs. Changing plugin bytes after `prepare` is a re-entry compatibility break, not a silent update.

@@ -71,7 +71,7 @@ Transist stores all of its data—plugins, run histories, and logs—in a "home 
 
     You should see a message like `initialized /home/user/.local/state/transist`. New homes are governed
     by default. For an explicit non-governed home, use `transist home init --mode
-    standalone` or `--mode development`. The fullscreen TUI shows home state but
+    standalone`. The fullscreen TUI shows home state but
     does not initialize or change homes.
 
 ## 3. Understand the Home Directory
@@ -104,7 +104,7 @@ policy:
 Add version-pinned `policy.allow.plugin_grants` for plugin actions and exact
 `policy.allow.capabilities` for secrets, filesystem, network, and approvals
 before running governed work. The runtime rejects unsigned or ungranted work
-before dispatch. Existing explicit standalone/development homes may retain
+before dispatch. Explicit standalone homes may retain
 `profile: permissive`; capability enforcement is then recorded as bypassed. A
 missing `config.yaml` is an error.
 
@@ -171,7 +171,7 @@ time to accept the Gatekeeper prompt interactively.
 
 Plugins provide the actions that workflows invoke. The demo bundle or source checkout includes a bundled `shell` plugin (`default_provider_kind: local`) used by the getting-started examples. A detached `plugins/shell.sig` sidecar ships next to it.
 
-**Standalone or development homes** (`--mode standalone` or `--mode development`)
+**Standalone homes** (`--mode standalone`)
 use permissive policy; unsigned install works directly:
 
 ```bash

@@ -171,7 +171,7 @@ for a bounded window so you can cancel it.
 
 The fullscreen TUI provides the same trusted run path without a command-line
 flag. After selecting a workflow, governed homes proceed with trusted execution
-automatically; standalone and development homes show an execution-mode picker
+automatically; standalone homes show an execution-mode picker
 with standard execution preselected. The selected mode is preserved while
 moving back through the run-reference and input steps.
 
