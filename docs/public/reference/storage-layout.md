@@ -6,6 +6,10 @@ This document describes the on-disk storage layout for a Transist home directory
 
 ## The Transist Home Directory
 
+New run state and recipe snapshots store `gate_contract_version: 1`.
+Old records without this field remain readable for inspection. Recovery and gate
+decisions require a supported revision; the runtime does not upgrade these files.
+
 Transist uses a single "home" directory for runtime-managed data, including
 installed plugins, run history, configuration, accepted artifacts/evidence and
 managed document revisions. Maintained delivery workflows use bounded root
@@ -35,7 +39,8 @@ A typical Transist home directory (`<home>`, resolved via `transist home get`) c
 <home>/
 ├── config.yaml          # Required operating mode and runtime policy root.
 ├── policy/              # Optional operator-owned policy fragments, including
-│   └── workflows/       #   workflow-family YAML fragments.
+│   ├── approvers.json   #   optional public credentials and exact gate grants.
+│   └── workflows/      #   workflow-family YAML fragments.
 ├── settings.yaml        # Optional local defaults, including filesystem policy.
 ├── toolchains.yaml      # Toolchain configuration created by home init.
 ├── installation.json    # Stable installation id and workspace salt.
@@ -60,6 +65,11 @@ Governed-home initialization creates `<home>/trust/keys` and an empty loaded
 `<home>/policy/workflows/` source (`policy.sources: [workflows]`). The trust
 store remains empty until an operator imports a public trust root with `transist
 trust import`; Transist never stores private signing keys in the runtime home.
+
+`policy/approvers.json` holds public sign-off credentials. It does not
+import keys into workload trust. A missing file grants no authority; an invalid
+file blocks authorization. Use `transist approvers` to update it under the
+policy-directory lock. Removed identities and replaced keys remain reserved.
 
 Workflow installation persists only signed public package material in governed
 or trusted homes. Private keys remain outside `<home>` and are used only by
@@ -258,9 +268,20 @@ missing document output trees.
 
 ### Manual-gate history and invocation input
 
+An accepted signed decision is stored once at `gates/accepted/<request-id>.json`
+in the owning run, with its exact request, signed file, public key and matched
+grant. This write is the acceptance point. The execution or loop reset stores
+the applied request ID. Recovery can rebuild the decision without the current
+registry or a mutable active decision file. Older homes may contain historical
+`gates/upgraded/<step-id>.json` records. The current runtime does not upgrade
+legacy waits. Keep these records private; use explicit local evidence export.
+
 `gates/<gate-id>.json` is the active manual-gate decision consumed during loop
 re-entry. `gates/history/` keeps append-only decision records after that active
-state is cleared. Plugins must not read either location: `InvokePaths.run_root`
+state is cleared. An active plain-feedback decision must carry the `review_id`
+from the current committed wait. Bound history uses `<gate-id>-r<execution>-<outcome>.json`.
+The execution is the original waiting execution. Wall-clock time does not identify a visit.
+Plugins must not read either location: `InvokePaths.run_root`
 is private staging, not the durable run root. For actions declaring a
 `transist_gate_decision_v1` binding, the kernel validates and injects the newest
 matching immutable history record into the action's optional input field before
@@ -278,8 +299,10 @@ completions also retain `result.output.review_decision`. Clearing active state
 never removes the request, decision history or reviewed revisions. Current
 execution and activation counters, original-request identity and exact immutable
 history are checked before a reviewed consumer can copy content. The kernel
-derives decision content from the committed waiting request under the root lease;
-caller-supplied or edited request metadata cannot substitute different revisions.
+derives decision content from the committed waiting request under the root lease.
+The operator supplies its ID, which identifies the owning run, step, and initial
+waiting execution. The runtime rejects a missing or stale ID; supplied metadata
+cannot substitute different revisions.
 Retrying the same decision/actor/source/reason for that still-waiting request
 reconciles a byte-identical history publication and restores active state without
 changing its original timestamp or adding another record. A different decision

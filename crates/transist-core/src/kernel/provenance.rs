@@ -166,7 +166,10 @@ fn build_run_provenance_record(
         })
         .unwrap_or_default();
     let providers = collect_provider_provenance(home_dir, record);
-    let approvals = collect_approval_provenance(run_store, home_dir, record);
+    let approvals = match run_store {
+        Some(store) => collect_approval_provenance(store, record)?,
+        None => Vec::new(),
+    };
     let denied = trust_decision
         .filter(|decision| decision.denied())
         .map(build_denied_provenance);
@@ -192,6 +195,7 @@ fn build_run_provenance_record(
         providers,
         external_transfer_summary: collect_external_transfer_summary(run_store, home_dir, record)?,
         approval_summary: approvals,
+        signoff_mode_skips: collect_signoff_mode_skips(run_store, record)?,
         decision: if denied.is_some() {
             "denied".to_string()
         } else {
@@ -203,6 +207,57 @@ fn build_run_provenance_record(
         created_at_ms,
         finalized_at_ms,
     })
+}
+
+fn collect_signoff_mode_skips(
+    store: Option<&dyn RunStorePort>,
+    record: &PersistedRunRecord,
+) -> Result<BTreeMap<String, String>> {
+    let mut skips = BTreeMap::new();
+    let (Some(store), Some(snapshot)) = (store, &record.recipe_snapshot) else {
+        return Ok(skips);
+    };
+    if !matches!(record.runtime_mode.as_str(), "standalone" | "development")
+        || !record.steps.values().any(|step| {
+            step.last_result
+                .as_ref()
+                .is_some_and(|result| result.output.get(crate::GATE_MODE_SKIP).is_some())
+        })
+    {
+        return Ok(skips);
+    }
+    let yaml = store.load_recipe_snapshot(&record.run_id)?;
+    if super::sha256_hex(yaml.as_bytes()) != snapshot.sha256 {
+        return Ok(skips);
+    }
+    let recipe: Recipe = yaml_serde::from_str(&yaml)?;
+    use transist_protocol::runtime::GateKind;
+    for step in &recipe.steps {
+        if GateKind::from_execution(&step.execution) != Some(GateKind::Signoff) {
+            continue;
+        }
+        let Some(state) = record.steps.get(&step.id) else {
+            continue;
+        };
+        let Some(execution) =
+            store.load_step_execution(&record.run_id, &step.id, state.executions)?
+        else {
+            continue;
+        };
+        if execution.status == "success"
+            && execution.result.as_ref().is_some_and(|result| {
+                result
+                    .output
+                    .get(crate::GATE_MODE_SKIP)
+                    .and_then(serde_json::Value::as_str)
+                    == Some(record.runtime_mode.as_str())
+                    && result.output.get("decision").is_none()
+            })
+        {
+            skips.insert(step.id.clone(), record.runtime_mode.clone());
+        }
+    }
+    Ok(skips)
 }
 
 fn collect_provider_provenance(
@@ -297,14 +352,50 @@ fn provider_kind_for_request(
         .unwrap_or(transist_protocol::ProviderKind::External)
 }
 
-fn collect_approval_provenance(
-    run_store: Option<&dyn RunStorePort>,
-    home_dir: &Path,
+/// Reconstructs local approval evidence from pinned gate steps and their immutable executions.
+/// A signed execution requires its original valid receipt, including during read-only export.
+pub fn collect_approval_provenance(
+    store: &dyn RunStorePort,
     record: &PersistedRunRecord,
-) -> Vec<RunApprovalProvenance> {
+) -> Result<Vec<RunApprovalProvenance>> {
+    use transist_protocol::runtime::GateKind;
     let mut approvals = Vec::new();
-    for step in record.steps.values() {
-        let Some(result) = step.last_result.as_ref() else {
+    if record.steps.values().all(|step| step.executions == 0) {
+        return Ok(approvals);
+    }
+    let snapshot = record
+        .recipe_snapshot
+        .as_ref()
+        .context("missing pinned recipe for approval evidence")?;
+    let yaml = store.load_recipe_snapshot(&record.run_id)?;
+    if super::sha256_hex(yaml.as_bytes()) != snapshot.sha256 {
+        // A patched test recipe has no pinned identity from which to claim approval.
+        if record.test_mode && super::test_mode::is_test_workflow(&record.workflow_version) {
+            return Ok(approvals);
+        }
+        bail!("pinned recipe digest mismatch for approval evidence");
+    }
+    let recipe: Recipe = yaml_serde::from_str(&yaml)?;
+    for pinned in &recipe.steps {
+        let Some(kind) = GateKind::from_execution(&pinned.execution) else {
+            continue;
+        };
+        let Some(step) = record.steps.get(&pinned.id) else {
+            continue;
+        };
+        let Some(projected) = step.last_result.as_ref() else {
+            continue;
+        };
+        let committed = store
+            .load_step_execution(&record.run_id, &pinned.id, projected.execution)?
+            .context("missing committed gate execution for approval evidence")?;
+        if committed.run_id != record.run_id
+            || committed.step_id != pinned.id
+            || committed.execution != projected.execution
+        {
+            bail!("committed gate execution identity mismatch");
+        }
+        let Some(result) = committed.result.as_ref() else {
             continue;
         };
         let Some(gate_id) = result
@@ -341,29 +432,50 @@ fn collect_approval_provenance(
             .and_then(serde_json::Value::as_u64)
             .or(step.finished_at_ms)
             .or(step.started_at_ms);
-        let persisted = run_store.and_then(|store| {
-            load_gate_decision_record(store, home_dir, &record.run_id, gate_id)
-                .ok()
-                .flatten()
-        });
+        if validated_gate_id_for_step(pinned)? != gate_id
+            || result.run_id != record.run_id
+            || result.step_id != pinned.id
+            || result.execution != committed.execution
+        {
+            bail!("gate decision evidence identity mismatch");
+        }
+        let signed = result.output.get(super::gate_requests::APPLIED_REQUEST);
+        let verified = if kind == GateKind::Signoff || signed.is_some() {
+            use crate::gate_authorization::{AcceptedGateDecision, VerifiedGateAuthorization};
+            let id = signed
+                .and_then(serde_json::Value::as_str)
+                .context("signed gate evidence missing request identity")?;
+            let raw = store
+                .load_accepted_gate_decision(&record.run_id, id)?
+                .context("signed gate evidence missing receipt")?;
+            let accepted: AcceptedGateDecision =
+                serde_json::from_slice(&raw).context("invalid signed gate receipt")?;
+            let (request, projection) = accepted
+                .projection()
+                .context("invalid signed gate receipt")?;
+            if request.run_id != record.run_id
+                || request.step_id != step.step_id
+                || request.request_id != id
+                || request.installation_id != store.gate_installation_id()?
+                || projection.gate_id != gate_id
+                || projection.decision != decision
+            {
+                bail!("signed gate evidence receipt context mismatch");
+            }
+            Some(VerifiedGateAuthorization::from_receipt(&accepted, &request))
+        } else {
+            None
+        };
         approvals.push(RunApprovalProvenance {
+            verified,
             gate_id: gate_id.to_string(),
             decision: decision.to_string(),
-            actor: persisted
-                .as_ref()
-                .and_then(|decision| decision.actor.clone())
-                .or(actor),
-            reason: persisted
-                .as_ref()
-                .and_then(|decision| decision.reason.clone())
-                .or(reason),
-            decided_at_ms: persisted
-                .as_ref()
-                .and_then(|decision| decision.decided_at_ms)
-                .or(decided_at_ms),
+            actor,
+            reason,
+            decided_at_ms,
         });
     }
-    approvals
+    Ok(approvals)
 }
 
 fn build_denied_provenance(decision: &crate::types::TrustDecisionRecord) -> RunProvenanceDenied {

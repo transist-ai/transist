@@ -16,6 +16,7 @@
 pub const TRANSIST_STORAGE_LOCAL_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 mod active_record_store;
+pub mod approver_registry;
 mod artifact_store;
 mod atomic_io;
 mod clock;
@@ -224,6 +225,7 @@ mod tests {
         let store = LocalRunStore::new(LocalStorageConfig::new(tmp.path()));
         store.create_run(&sample_record("1")).expect("create");
         let record = transist_protocol::GateDecisionRecord {
+            review_id: None,
             review_request: None,
             schema: "transist.gate_decision.v1".to_string(),
             run_id: "1".to_string(),
@@ -276,6 +278,7 @@ mod tests {
                 .store_gate_decision(
                     tmp.path(),
                     &transist_protocol::GateDecisionRecord {
+                        review_id: None,
                         review_request: None,
                         schema: "transist.gate_decision.v1".to_string(),
                         run_id: "1".to_string(),
@@ -665,6 +668,7 @@ mod tests {
         );
         store.create_run(&record).expect("create run");
         let recipe = Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: "wf".to_string(),

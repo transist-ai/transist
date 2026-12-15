@@ -162,11 +162,43 @@ fn build_compact_run_status_advice_with_progress(
                         transist::resolve_gate_actor_identity_in_home(ctx.home_dir()).ok()
                     })
                     .flatten();
-                suggested_commands.extend(
-                    gate_suggested_actions(&actionable.root_run_id, None, gate_actor.as_deref())
-                        .into_iter()
-                        .map(|action| action.display_command),
-                );
+                if let Some(context) = context {
+                    use transist::GateDisposition::{FeedbackWait, ModeSkip, SignedWait};
+                    let actions = match context.waiting_gate_disposition(&actionable.root_run_id) {
+                        Ok(SignedWait) => {
+                            detail_lines.push("Signed decision required.".into());
+                            super::actions::verified_gate_actions(&actionable.root_run_id)
+                        }
+                        Ok(FeedbackWait) => match super::actions::FeedbackReview::from_gate(gate) {
+                            Some(review) => {
+                                detail_lines.push(review.description());
+                                gate_suggested_actions(
+                                    &actionable.root_run_id,
+                                    None,
+                                    gate_actor.as_deref(),
+                                )
+                                .into_iter()
+                                .map(|mut action| {
+                                    action.display_command = review.render(action.display_command);
+                                    action
+                                })
+                                .collect()
+                            }
+                            None => {
+                                detail_lines
+                                    .push("Gate actions unavailable: no review binding.".into());
+                                Vec::new()
+                            }
+                        },
+                        Ok(ModeSkip(_)) => Vec::new(),
+                        Err(error) => {
+                            detail_lines.push(format!("Gate actions unavailable: {error:#}"));
+                            Vec::new()
+                        }
+                    };
+                    suggested_commands
+                        .extend(actions.into_iter().map(|action| action.display_command));
+                }
                 suggested_commands.extend(inspect_commands(
                     &actionable.run_id,
                     &actionable.run_id,

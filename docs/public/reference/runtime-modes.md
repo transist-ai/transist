@@ -34,6 +34,13 @@ Enable delivery only for the adapter a workflow actually needs.
 
 ## Governed mode
 
+Feedback gates accept direct decisions. A `control.gate.signoff` step in a
+governed home requires signed approval or rejection from an authorized approver.
+Standalone and development homes record a sign-off skip and continue. Forced
+workload trust does not change either rule. A run with sign-off cannot re-enter
+after a change between governed and non-governed mode. See the
+[offline review sequence](../handbook/03-inspection-and-recovery/03-manual-gates.md#offline-review-on-two-machines).
+
 Governed mode is the default because it requires both trust and exact runtime
 authority before dispatch:
 

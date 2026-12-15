@@ -79,7 +79,10 @@ fn compiled_recipe_serializes_to_golden_bytes() {
         ..flow
     };
     let recipe = compile_flow(&recipe_flow).expect("compile recipe");
-    assert_yaml_golden(&recipe, RECIPE_GOLDEN);
+    assert_eq!(
+        yaml_serde::to_string(&recipe).unwrap(),
+        format!("gate_contract_version: 1\n{}", read_fixture(RECIPE_GOLDEN))
+    );
 }
 
 #[test]

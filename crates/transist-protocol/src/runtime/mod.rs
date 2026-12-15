@@ -365,9 +365,69 @@ pub enum RecipeLoopRouteRole {
     Exit,
 }
 
+/// Gate behavior revision pinned at compilation and run birth.
+pub const GATE_CONTRACT_VERSION: u32 = 1;
+
+/// Rejects missing or unsupported gate revisions at execution boundaries.
+pub fn require_gate_contract_version(version: u32) -> Result<(), String> {
+    if version != GATE_CONTRACT_VERSION {
+        return Err(format!(
+            "unsupported gate contract version {version} (expected {GATE_CONTRACT_VERSION}); preserve the original binary and home, or install reviewed definitions and start a fresh run in a compatible new home"
+        ));
+    }
+    Ok(())
+}
+
+/// The authored role of a gate, independent of policy and stored evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateKind {
+    /// Direct implementation feedback.
+    Feedback,
+    /// Signed approval or rejection in a governed home.
+    Signoff,
+}
+
+impl GateKind {
+    /// Returns the authored and compiled wire name of the gate.
+    pub const fn as_primitive(self) -> &'static str {
+        match self {
+            Self::Feedback => "control.gate.manual",
+            Self::Signoff => "control.gate.signoff",
+        }
+    }
+
+    /// Classifies a control primitive by its exact wire name.
+    pub fn from_primitive(primitive: &str) -> Option<Self> {
+        [Self::Feedback, Self::Signoff]
+            .into_iter()
+            .find(|kind| kind.as_primitive() == primitive)
+    }
+
+    /// Classifies only persisted control steps, never invoke or subflow steps.
+    pub fn from_execution(execution: &StepExecutionDescriptor) -> Option<Self> {
+        match execution {
+            StepExecutionDescriptor::Control { primitive } => Self::from_primitive(primitive),
+            _ => None,
+        }
+    }
+}
+
+/// Checks whether an exact control wire name is supported by this runtime.
+pub fn is_supported_control_primitive(primitive: &str) -> bool {
+    matches!(primitive, "control.noop" | "control.finish")
+        || GateKind::from_primitive(primitive).is_some()
+}
+
+/// Diagnostic shared by authoring and preparation when the removed flag is present.
+pub const LEGACY_GATE_FLAG_ERROR: &str = "with.verified_authorization was removed; use control.gate.manual for feedback or control.gate.signoff for signed approval";
+
 /// Fully compiled workflow recipe consumed by the runtime kernel.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Recipe {
+    /// Zero represents a historical recipe without a gate contract revision.
+    #[serde(default, skip_serializing_if = "is_zero_gate_contract_version")]
+    pub gate_contract_version: u32,
     /// Root-lexical managed document declarations, distinct from action data and authority.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub documents: BTreeMap<String, DocumentDeclaration>,
@@ -416,6 +476,57 @@ pub struct Recipe {
     pub capabilities_persisted: bool,
 }
 
+fn is_zero_gate_contract_version(version: &u32) -> bool {
+    *version == 0
+}
+
+impl Recipe {
+    /// Validates control primitives throughout the executable recipe tree.
+    pub fn validate_control_primitives(&self) -> Result<(), String> {
+        for step in self
+            .steps
+            .iter()
+            .chain(self.cleanup.iter().map(|cleanup| &cleanup.step))
+        {
+            match &step.execution {
+                StepExecutionDescriptor::Control { primitive }
+                    if !is_supported_control_primitive(primitive) =>
+                {
+                    return Err(format!(
+                        "recipe {}@{} step '{}': unsupported control primitive '{primitive}'",
+                        self.workflow.id, self.workflow.version, step.id
+                    ));
+                }
+                StepExecutionDescriptor::Subflow { recipe } => {
+                    recipe.validate_control_primitives()?
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks the execution revision of the recipe and all embedded recipes.
+    pub fn require_gate_contract(&self) -> Result<(), String> {
+        require_gate_contract_version(self.gate_contract_version).map_err(|error| {
+            format!(
+                "recipe {}@{}: {error}",
+                self.workflow.id, self.workflow.version
+            )
+        })?;
+        for step in self
+            .steps
+            .iter()
+            .chain(self.cleanup.iter().map(|cleanup| &cleanup.step))
+        {
+            if let StepExecutionDescriptor::Subflow { recipe } = &step.execution {
+                recipe.require_gate_contract()?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Marks whether a visited invoke step came from the cleanup section.
 pub type IsCleanup = bool;
 
@@ -443,10 +554,37 @@ where
     }
 }
 
+impl GateDecisionRecord {
+    /// Returns the original waiting execution within this owning run and step.
+    /// Unbound historical decisions have no activation and remain inspection-only.
+    pub fn review_execution(&self) -> Result<Option<u32>, String> {
+        let n = match (&self.review_id, &self.review_request) {
+            (None, None) => return Ok(None),
+            (Some(id), None) => id
+                .strip_prefix(&format!("{}/{}/", self.run_id, self.step_id))
+                .and_then(|s| s.parse::<u32>().ok().filter(|n| n.to_string() == s)),
+            (None, Some(r))
+                if r.run_id == self.run_id
+                    && r.step_id == self.step_id
+                    && r.gate_id == self.gate_id =>
+            {
+                Some(r.execution)
+            }
+            _ => None,
+        };
+        n.filter(|n| *n > 0)
+            .map(Some)
+            .ok_or_else(|| "invalid gate review identity".into())
+    }
+}
+
 /// Persisted manual-gate decision record.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct GateDecisionRecord {
+    /// Local identity of a plain feedback wait. Omitted from plugin inputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_id: Option<String>,
     /// Record schema version string.
     pub schema: String,
     /// Run id that owns the gate decision.
@@ -579,6 +717,7 @@ mod tests {
 
     fn recipe_with(steps: Vec<RecipeStep>, cleanup: Vec<RecipeCleanupStep>) -> Recipe {
         Recipe {
+            gate_contract_version: GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: "demo".to_string(),
@@ -919,6 +1058,7 @@ mod tests {
     #[test]
     fn gate_decision_record_round_trips_actor_fields() {
         let record = GateDecisionRecord {
+            review_id: None,
             review_request: None,
             schema: "transist.gate_decision.v1".to_string(),
             run_id: "run-1".to_string(),

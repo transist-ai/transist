@@ -21,4 +21,6 @@ pub(crate) use run_state::{
     RecipeCacheOwner, load_recipe_step_order, load_run_state, load_visible_recipe_step_order,
     resolve_actionable_run_state, subflow_step_timing_overrides_for_state,
 };
-pub(crate) use suggested_action_exec::execute_suggested_action;
+pub(crate) use suggested_action_exec::{
+    accept_verified_gate, execute_suggested_action, export_verified_gate,
+};

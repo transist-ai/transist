@@ -92,6 +92,7 @@ fn serde_round_trip_preserves_forward_reserve_nulls() {
             external_transfers: Vec::new(),
         },
         approval_summary: Vec::new(),
+        signoff_mode_skips: Default::default(),
         decision: "allowed".to_string(),
         denied: None,
         organization_id: None,

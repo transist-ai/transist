@@ -508,6 +508,23 @@ steps:
         )]),
     )];
 
+    context
+        .prepare_workflow("demo@v1", Some("demo-run"), Default::default())
+        .unwrap();
+    assert_eq!(
+        context.run_started_run("demo-run").unwrap().status,
+        "blocked"
+    );
+    let inspected = context
+        .inspection()
+        .list_gates("demo-run")
+        .unwrap()
+        .unwrap();
+    actionable.detail.blocked_gates[0].request_summary.insert(
+        "review_id".into(),
+        inspected[0].request_summary["review_id"].clone(),
+    );
+
     let summary =
         build_blocked_summary_content(&context, &actionable.detail, "demo-run", &actionable)
             .expect("summary");
@@ -538,15 +555,15 @@ steps:
     assert_eq!(summary.suggested_actions.len(), 4);
     assert_eq!(
         summary.suggested_actions[0].display_command,
-        "transist runs gate approve demo-run --actor \"Reviewer <reviewer@example.com>\" --reason \"Reviewed output and approved\""
+        "transist runs gate approve demo-run --actor \"Reviewer <reviewer@example.com>\" --review-id demo-run/review/1"
     );
     assert_eq!(
         summary.suggested_actions[1].display_command,
-        "transist runs gate request-changes demo-run --actor \"Reviewer <reviewer@example.com>\" --reason \"...\""
+        "transist runs gate request-changes demo-run --actor \"Reviewer <reviewer@example.com>\" --reason \"...\" --review-id demo-run/review/1"
     );
     assert_eq!(
         summary.suggested_actions[2].display_command,
-        "transist runs gate reject demo-run --actor \"Reviewer <reviewer@example.com>\" --reason \"stop the run\""
+        "transist runs gate reject demo-run --actor \"Reviewer <reviewer@example.com>\" --review-id demo-run/review/1"
     );
     assert_eq!(summary.suggested_actions[3].display_command, "exit the run");
 }
@@ -711,12 +728,16 @@ steps:
     );
     assert!(
         summary
-            .interactive_action_lines
-            .contains(&"  approve: accept this cycle and finish the loop".to_string())
+            .body_lines
+            .iter()
+            .any(|line| line.starts_with("Gate actions unavailable:"))
     );
-    assert!(summary.interactive_action_lines.contains(
-        &"  request-changes: rerun this cycle with an optional reason, then continue at generate_plan".to_string()
-    ));
+    assert!(
+        summary
+            .suggested_actions
+            .iter()
+            .all(|action| !action.display_command.contains("--actor"))
+    );
     assert!(
         summary
             .step_output_lines
@@ -1157,9 +1178,6 @@ fn compact_status_for_blocked_gate_lists_decision_and_inspection_commands() {
     assert_eq!(
         advice.suggested_commands,
         vec![
-            "transist runs gate approve demo-run --actor \"Reviewer <reviewer@example.com>\" --reason \"Reviewed output and approved\"",
-            "transist runs gate request-changes demo-run --actor \"Reviewer <reviewer@example.com>\" --reason \"...\"",
-            "transist runs gate reject demo-run --actor \"Reviewer <reviewer@example.com>\" --reason \"stop the run\"",
             "transist runs show demo-run__review_flow",
             "transist runs tail demo-run__review_flow --limit 80",
         ]
@@ -1619,7 +1637,7 @@ fn resolve_selected_action_applies_prompted_reason() {
 
     assert_eq!(
         resolved.display_command,
-        "transist runs gate request-changes demo-run --actor \"Reviewer <reviewer@example.com>\" --reason \"tighten wording\""
+        "transist runs gate request-changes demo-run --reason \"tighten wording\""
     );
     assert!(prompt.action_confirmations.is_empty());
     assert_eq!(
@@ -1652,16 +1670,18 @@ fn resolve_selected_action_trims_long_display_reason() {
         .expect("resolve")
         .expect("selection");
 
-    assert!(resolved.display_command.starts_with(
-        "transist runs gate request-changes demo-run --actor \"Reviewer <reviewer@example.com>\" --reason \""
-    ));
+    assert!(
+        resolved
+            .display_command
+            .starts_with("transist runs gate request-changes demo-run --reason \"")
+    );
     assert!(resolved.display_command.ends_with("...\""));
     assert!(resolved.display_command.chars().count() < long_reason.chars().count() + 120);
 }
 
 #[test]
 fn resolve_selected_action_rejects_blank_reason() {
-    let action = SuggestedAction::new(SuggestedActionExecution::Reject {
+    let action = SuggestedAction::new(SuggestedActionExecution::RequestChanges {
         run_id: "demo-run".to_string(),
         gate_id: None,
         actor: None,
@@ -1682,8 +1702,8 @@ fn resolve_selected_action_rejects_blank_reason() {
 }
 
 #[test]
-fn resolve_selected_action_handles_canceled_reason_prompt() {
-    let action = SuggestedAction::new(SuggestedActionExecution::Reject {
+fn gate_split_operator_handles_canceled_comment_prompt() {
+    let action = SuggestedAction::new(SuggestedActionExecution::RequestChanges {
         run_id: "demo-run".to_string(),
         gate_id: None,
         actor: None,
@@ -1726,7 +1746,7 @@ fn resolve_selected_action_requires_approval_confirmation() {
 
     assert_eq!(
         resolved.display_command,
-        "transist runs gate approve demo-run --actor \"Reviewer <reviewer@example.com>\" --reason \"Reviewed output and approved\""
+        "transist runs gate approve demo-run --reason \"Reviewed output and approved\""
     );
 }
 
@@ -2125,37 +2145,39 @@ fn live_progress_attaches_step_output_under_its_step_and_preview_under_running_s
 #[test]
 fn current_step_summary_progress_renders_only_current_step_details() {
     let summary = SummaryContent {
-            body_lines: vec!["Blocked on gate: plan-review".to_string()],
-            step_output_lines: vec!["Artifacts:".to_string(), "  '/tmp/plan.md'".to_string()],
-            plain_action_lines: Vec::new(),
-            interactive_action_lines: vec![
-                "Next:".to_string(),
-                "  approve: accept this cycle and exit the loop, then continue at implementation_loop".to_string(),
-                "  request-changes: rerun this cycle with an optional reason, then continue at generate_plan".to_string(),
-                "  reject: stop the run here".to_string(),
-            ],
-            suggested_actions: vec![
-                SuggestedAction::new(SuggestedActionExecution::Approve {
-                    run_id: "demo-run".to_string(),
-                    gate_id: None,
-                    actor: None,
-                    reason: Some("Reviewed output and approved".to_string()),
-                }),
-                SuggestedAction::new(SuggestedActionExecution::RequestChanges {
-                    run_id: "demo-run".to_string(),
-                    gate_id: None,
-                    actor: None,
-                    reason: Some("...".to_string()),
-                }),
-                SuggestedAction::new(SuggestedActionExecution::Reject {
-                    run_id: "demo-run".to_string(),
-                    gate_id: None,
-                    actor: None,
-                    reason: Some("stop the run".to_string()),
-                }),
-            ],
-            selected_action_block_title: "Next:".to_string(),
-        };
+        body_lines: vec!["Blocked on gate: plan-review".to_string()],
+        step_output_lines: vec!["Artifacts:".to_string(), "  '/tmp/plan.md'".to_string()],
+        plain_action_lines: Vec::new(),
+        interactive_action_lines: vec![
+            "Next:".to_string(),
+            "  approve: accept this cycle and exit the loop, then continue at implementation_loop"
+                .to_string(),
+            "  request-changes: rerun this cycle with a comment, then continue at generate_plan"
+                .to_string(),
+            "  reject: stop the run here".to_string(),
+        ],
+        suggested_actions: vec![
+            SuggestedAction::new(SuggestedActionExecution::Approve {
+                run_id: "demo-run".to_string(),
+                gate_id: None,
+                actor: None,
+                reason: Some("Reviewed output and approved".to_string()),
+            }),
+            SuggestedAction::new(SuggestedActionExecution::RequestChanges {
+                run_id: "demo-run".to_string(),
+                gate_id: None,
+                actor: None,
+                reason: Some("...".to_string()),
+            }),
+            SuggestedAction::new(SuggestedActionExecution::Reject {
+                run_id: "demo-run".to_string(),
+                gate_id: None,
+                actor: None,
+                reason: Some("stop the run".to_string()),
+            }),
+        ],
+        selected_action_block_title: "Next:".to_string(),
+    };
     let progress = build_current_step_summary_progress(
         ProgressState {
             root_run_id: "demo-run".to_string(),
@@ -2220,7 +2242,7 @@ fn current_step_summary_progress_renders_only_current_step_details() {
                 "    ".to_string(),
                 "    Next:".to_string(),
                 "      approve: accept this cycle and exit the loop, then continue at implementation_loop".to_string(),
-                "      request-changes: rerun this cycle with an optional reason, then continue at generate_plan".to_string(),
+                "      request-changes: rerun this cycle with a comment, then continue at generate_plan".to_string(),
                 "      reject: stop the run here".to_string(),
             ]
         );
@@ -2343,6 +2365,7 @@ steps:
 
     let mut prompt = ScriptedPrompt::default();
     let action = ResolvedSuggestedAction {
+        review: None,
         display_command: "transist runs show run-show-demo".to_string(),
         execution: SuggestedActionExecution::RunsShow {
             run_id: "run-show-demo".to_string(),
@@ -2405,6 +2428,7 @@ steps:
 
     let mut prompt = ScriptedPrompt::default();
     let action = ResolvedSuggestedAction {
+        review: None,
         display_command: "transist runs preflight run-preflight-demo".to_string(),
         execution: SuggestedActionExecution::RunsPreflight {
             run_id: "run-preflight-demo".to_string(),
@@ -4654,6 +4678,7 @@ fn inspection_gate(
     request_summary: BTreeMap<String, KernelValue>,
 ) -> InspectionGate {
     InspectionGate {
+        kind: None,
         gate_id: gate_id.to_string(),
         status: "blocked".to_string(),
         step_id: gate_id.to_string(),
@@ -4807,6 +4832,8 @@ steps:
             &root_run_id,
             "review-cycle-decision",
             transist::GateDecisionInput {
+                review_id: context.current_feedback_review_id(&root_run_id).unwrap(),
+                review_request_id: None,
                 actor: Some("reviewer@example.com".to_string()),
                 actor_source: Some("flag".to_string()),
                 reason: Some("run one review cycle".to_string()),
@@ -4821,6 +4848,8 @@ steps:
             &root_run_id,
             "review-plan-revision",
             transist::GateDecisionInput {
+                review_id: context.current_feedback_review_id(&root_run_id).unwrap(),
+                review_request_id: None,
                 actor: Some("reviewer@example.com".to_string()),
                 actor_source: Some("flag".to_string()),
                 reason: Some("approved nested review gate".to_string()),

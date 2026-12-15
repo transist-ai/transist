@@ -91,6 +91,25 @@ pub trait InspectionQueryPort: Send + Sync {
     ) -> Result<Option<InspectionWorkflowFileContent>>;
     /// Lists manual gates for one run, returning `None` when the run does not exist.
     fn list_gates(&self, run_id: &str) -> Result<Option<Vec<InspectionGate>>>;
+
+    /// Builds credential-free evidence for a gate in the specified owning run.
+    fn gate_audit(
+        &self,
+        _run_id: &str,
+        _gate: &InspectionGate,
+    ) -> Result<Option<crate::snapshot::GateAudit>> {
+        anyhow::bail!("central gate evidence is unavailable")
+    }
+
+    /// Returns minimal authorization status for the current gate activation when available.
+    fn gate_authorization_status(
+        &self,
+        _run_id: &str,
+        _step: &str,
+        _gate: &str,
+    ) -> Result<Option<crate::snapshot::InspectionGateAuthorizationStatus>> {
+        Ok(None)
+    }
     /// Resolves a committed revision by opaque ID within the run's strict root lineage.
     fn get_document(
         &self,

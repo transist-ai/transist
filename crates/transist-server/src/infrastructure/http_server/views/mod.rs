@@ -257,6 +257,8 @@ pub(crate) struct EventRow {
 
 #[derive(Debug)]
 pub(crate) struct GateRow {
+    pub kind_label: &'static str,
+    pub status_label: String,
     pub owner: LinkRef,
     pub review_url: Option<String>,
     pub decision_history: Vec<crate::domain::api_models::GateDecisionSummary>,

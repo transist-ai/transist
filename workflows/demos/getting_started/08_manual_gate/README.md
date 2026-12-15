@@ -20,6 +20,16 @@ Use [`workflow.yaml`](workflow.yaml).
 
 The run blocks at `review-gate` after `pre_gate` runs. Approving the gate lets `post_gate` run and the workflow finishes successfully.
 
+Inspect `transist runs status "$run_id"` using your run ID. If you choose to approve,
+copy the suggested command. In a script with `jq`, capture the ID for this visit once:
+
+```bash
+review_id=$(transist --format json runs gate review-id "$run_id" | jq -er .review_id)
+transist runs gate approve "$run_id" review-gate --review-id "$review_id"
+```
+
+Keep `review_id` when retrying the submission. A new review requires a new decision.
+
 ## Capability Demonstrated
 
 Manual gate control with a deterministic before/after path in one workflow.

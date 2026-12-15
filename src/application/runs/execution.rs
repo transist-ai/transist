@@ -161,6 +161,7 @@ pub(crate) fn prepare_recipe_with_trust_and_cache(
     workflow_inputs: std::collections::BTreeMap<String, KernelValue>,
     modes: RunModes,
 ) -> Result<PrepareReport> {
+    recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
     let trusted_execution =
         crate::runtime_policy::trusted_execution_enabled(home_dir, modes.trusted_execution)?;
     validate_run_ref(run_ref)?;
@@ -208,6 +209,7 @@ pub(crate) fn run_recipe_with_inputs_and_trust_and_cache(
     workflow_inputs: std::collections::BTreeMap<String, KernelValue>,
     modes: RunModes,
 ) -> Result<RunReport> {
+    recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
     let trusted_execution =
         crate::runtime_policy::trusted_execution_enabled(home_dir, modes.trusted_execution)?;
     validate_run_ref(run_ref)?;
@@ -485,7 +487,7 @@ fn refresh_run_trust_decision_with_cache(
 
 /// Builds the runtime kernel for a re-entry path, preserving local-only mode
 /// from the persisted record when the CLI flag does not explicitly request it.
-pub(super) fn kernel_for_run_with_local_only(
+pub(crate) fn kernel_for_run_with_local_only(
     home_dir: &Path,
     repo_root: &Path,
     router_cache: &RouterCache,
@@ -712,7 +714,7 @@ pub fn export_run_evidence(home_dir: &Path, run_id: &str) -> Result<RunEvidenceE
             provenance_path.display()
         )
     })?;
-    let provenance: RunProvenanceRecord = serde_json::from_str(&raw)
+    let mut provenance: RunProvenanceRecord = serde_json::from_str(&raw)
         .with_context(|| format!("invalid run provenance json: {}", provenance_path.display()))?;
     if provenance.schema != transist_core::RUN_PROVENANCE_SCHEMA_V1 {
         anyhow::bail!(
@@ -722,9 +724,9 @@ pub fn export_run_evidence(home_dir: &Path, run_id: &str) -> Result<RunEvidenceE
             transist_core::RUN_PROVENANCE_SCHEMA_V1
         );
     }
-    let approval_summary = collect_run_tree_approval_summary(home_dir, run_id, &provenance)?;
-    let markdown =
-        render_run_evidence_markdown(&record, &provenance, &provenance_path, &approval_summary);
+    provenance.approval_summary = transist_core::collect_approval_provenance(&run_store, &record)?;
+    let gates = collect_run_tree_gate_evidence(home_dir, run_id, &provenance)?;
+    let markdown = render_run_evidence_markdown(&record, &provenance, &provenance_path, &gates);
     Ok(RunEvidenceExport {
         run_id: record.run_id.clone(),
         workflow_id: record.workflow_id.clone(),
@@ -739,7 +741,7 @@ fn render_run_evidence_markdown(
     record: &transist_core::PersistedRunRecord,
     provenance: &RunProvenanceRecord,
     provenance_path: &Path,
-    approval_summary: &[RunApprovalProvenance],
+    gates: &RunTreeGateEvidence,
 ) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "# Run Evidence Report");
@@ -825,14 +827,19 @@ fn render_run_evidence_markdown(
     let _ = writeln!(out);
     let _ = writeln!(out, "## Approvals");
     let _ = writeln!(out);
-    if approval_summary.is_empty() {
+    if gates.approvals.is_empty() {
         let _ = writeln!(out, "- None recorded");
     } else {
-        for approval in approval_summary {
+        for approval in &gates.approvals {
             let _ = writeln!(
                 out,
-                "- Gate `{}`: decision=`{}`{}{}{}",
+                "- Gate `{}` ({}): decision=`{}`{}{}{}",
                 approval.gate_id,
+                if approval.verified.is_some() {
+                    "verified sign-off"
+                } else {
+                    "self-asserted decision"
+                },
                 approval.decision,
                 approval
                     .actor
@@ -848,6 +855,15 @@ fn render_run_evidence_markdown(
                     .decided_at_ms
                     .map(|ts| format!(", decided_at_ms={ts}"))
                     .unwrap_or_default()
+            );
+        }
+    }
+    if !gates.skips.is_empty() {
+        let _ = writeln!(out, "\n## Sign-off skips\n");
+        for (run_id, step_id, mode) in &gates.skips {
+            let _ = writeln!(
+                out,
+                "- Run `{run_id}`, step `{step_id}`: Skipped — {mode} mode"
             );
         }
     }
@@ -895,20 +911,44 @@ fn render_run_evidence_markdown(
     out
 }
 
-fn collect_run_tree_approval_summary(
+#[derive(Default)]
+struct RunTreeGateEvidence {
+    approvals: Vec<RunApprovalProvenance>,
+    skips: Vec<(String, String, String)>,
+}
+
+impl RunTreeGateEvidence {
+    fn extend(&mut self, provenance: &RunProvenanceRecord) {
+        self.approvals
+            .extend(provenance.approval_summary.iter().cloned());
+        self.skips.extend(
+            provenance
+                .signoff_mode_skips
+                .iter()
+                .filter(|(_, mode)| matches!(mode.as_str(), "standalone" | "development"))
+                .map(|(step, mode)| (provenance.run_id.clone(), step.clone(), mode.clone())),
+        );
+    }
+}
+
+fn collect_run_tree_gate_evidence(
     home_dir: &Path,
     run_id: &str,
     root_provenance: &RunProvenanceRecord,
-) -> Result<Vec<RunApprovalProvenance>> {
-    let mut approvals = root_provenance.approval_summary.clone();
+) -> Result<RunTreeGateEvidence> {
+    let mut evidence = RunTreeGateEvidence::default();
+    evidence.extend(root_provenance);
     let root_run = transist_storage_local::run_paths::resolve_run_root(home_dir, run_id)?;
-    collect_nested_run_approvals(&root_run, &mut approvals)?;
-    Ok(approvals)
+    let store = LocalRunStore::new(LocalStorageConfig::new(home_dir));
+    collect_nested_run_gate_evidence(&root_run, &store, &mut evidence)?;
+    evidence.skips.sort();
+    Ok(evidence)
 }
 
-fn collect_nested_run_approvals(
+fn collect_nested_run_gate_evidence(
     run_root: &Path,
-    approvals: &mut Vec<RunApprovalProvenance>,
+    store: &LocalRunStore,
+    evidence: &mut RunTreeGateEvidence,
 ) -> Result<()> {
     let contained_runs = run_root.join("contained_runs");
     if !contained_runs.is_dir() {
@@ -933,12 +973,17 @@ fn collect_nested_run_approvals(
                     provenance_path.display()
                 )
             })?;
-            let record: RunProvenanceRecord = serde_json::from_str(&raw).with_context(|| {
-                format!("invalid run provenance json: {}", provenance_path.display())
-            })?;
-            approvals.extend(record.approval_summary);
+            let mut record: RunProvenanceRecord =
+                serde_json::from_str(&raw).with_context(|| {
+                    format!("invalid run provenance json: {}", provenance_path.display())
+                })?;
+            let state = store
+                .load_run(&record.run_id)?
+                .context("missing child run for approval evidence")?;
+            record.approval_summary = transist_core::collect_approval_provenance(store, &state)?;
+            evidence.extend(&record);
         }
-        collect_nested_run_approvals(&child_root, approvals)?;
+        collect_nested_run_gate_evidence(&child_root, store, evidence)?;
     }
     Ok(())
 }
@@ -954,6 +999,7 @@ mod tests {
     fn run_recipe_executes_control_step() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let recipe = Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: "wf".to_string(),
@@ -969,7 +1015,7 @@ mod tests {
             steps: vec![RecipeStep {
                 id: "noop".to_string(),
                 execution: StepExecutionDescriptor::Control {
-                    primitive: "noop".to_string(),
+                    primitive: "control.noop".to_string(),
                 },
                 with: std::collections::BTreeMap::new(),
                 prompt_binding: None,

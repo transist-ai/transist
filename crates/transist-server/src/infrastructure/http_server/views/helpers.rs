@@ -709,6 +709,20 @@ pub(crate) async fn run_detail(
             };
             gates.extend(page.data.into_iter().map(|g| {
                 GateRow {
+                    kind_label: match g.kind {
+                        Some(transist::GateKind::Feedback) => "Feedback",
+                        Some(transist::GateKind::Signoff) => "Sign-off",
+                        None => "Historical gate",
+                    },
+                    status_label: match (
+                        g.status.as_str(),
+                        g.decision.as_ref().and_then(|d| d.verified.as_ref()),
+                    ) {
+                        ("skipped_standalone", _) => "Skipped — standalone mode".into(),
+                        ("skipped_development", _) => "Skipped — development mode".into(),
+                        (status, Some(_)) => format!("Verified — {status}"),
+                        (status, None) => status.into(),
+                    },
                     owner: LinkRef {
                         href: format!("/inspect/runs/{}?tab=gates", url_encode(owner_id)),
                         label: workflow_id.to_string(),
@@ -961,6 +975,7 @@ fn resolve_blocked_gate_context(state: &AppState, run: &RunDetail) -> Option<Blo
         return Some(BlockedGateContext {
             owning_run_id: run.run_id.clone(),
             gate: GateSummary {
+                kind: gate.kind,
                 review_documents: gate.review_documents.clone(),
                 run_id: gate.run_id.clone(),
                 gate_id: gate.gate_id.clone(),
@@ -969,6 +984,7 @@ fn resolve_blocked_gate_context(state: &AppState, run: &RunDetail) -> Option<Blo
                 created_at: gate.created_at.clone(),
                 decision: gate.decision.as_ref().map(|decision| {
                     crate::domain::api_models::GateDecisionSummary {
+                        verified: decision.verified.clone(),
                         review_request: decision.review_request.clone(),
                         state: decision.state.clone(),
                         actor: decision.actor.clone(),
@@ -1297,7 +1313,11 @@ fn review_section_url(run_id: &str) -> String {
     format!("/inspect/runs/{}#needs-review", url_encode(run_id))
 }
 
-fn gate_suggested_commands(root_run_id: &str) -> Vec<String> {
+fn gate_suggested_commands(
+    root_run_id: &str,
+    kind: Option<transist::GateKind>,
+    review: Option<(&str, &str)>,
+) -> Vec<String> {
     fn shell_arg(value: &str) -> String {
         if !value.is_empty()
             && value
@@ -1313,12 +1333,45 @@ fn gate_suggested_commands(root_run_id: &str) -> Vec<String> {
     // Match the CLI's suggested commands: it resolves the current blocked gate
     // from the root run, even when that gate belongs to a nested run.
     let run_id = shell_arg(root_run_id);
-    ["approve", "request-changes", "reject"]
-        .into_iter()
-        .map(|action| format!(
-            "transist runs gate {action} --actor 'Reviewer <reviewer@example.com>' --reason 'Replace with your reason' -- {run_id}"
-        ))
-        .collect()
+    match kind {
+        Some(transist::GateKind::Feedback) => {
+            let Some((flag, id)) = review else { return Vec::new(); };
+            let review = format!(" {flag} {}", shell_arg(id));
+            vec![
+            format!("transist runs gate approve{review} -- {run_id}"),
+            format!("transist runs gate request-changes --reason 'Describe the changes'{review} -- {run_id}"),
+            format!("transist runs gate reject{review} -- {run_id}"),
+            ]
+        }
+        Some(transist::GateKind::Signoff) => vec![
+            format!("transist runs gate request --output request.json -- {run_id}"),
+            "transist-admin gate sign --request request.json --expected-sha256 \"$REQUEST_DIGEST\" --private-key-file \"$APPROVER_KEY\" --decision approved --reason 'Review reason' --output signed.json".into(),
+            "transist runs gate submit signed.json".into(),
+        ],
+        None => Vec::new(),
+    }
+}
+
+#[test]
+fn gate_remediation_suggests_only_actions_for_the_authored_gate() {
+    let feedback = gate_suggested_commands(
+        "root",
+        Some(transist::GateKind::Feedback),
+        Some(("--review-id", "root/gate/1")),
+    );
+    assert!(
+        feedback
+            .iter()
+            .all(|command| command.contains("--review-id 'root/gate/1'"))
+    );
+    assert_eq!(feedback.len(), 3);
+    assert!(feedback.iter().all(|command| !command.contains("--actor")));
+    let signed = gate_suggested_commands("root", Some(transist::GateKind::Signoff), None);
+    assert_eq!(signed.len(), 3);
+    assert!(signed[0].starts_with("transist runs gate request "));
+    assert!(signed[1].starts_with("transist-admin gate sign "));
+    assert!(signed[2].starts_with("transist runs gate submit "));
+    assert!(gate_suggested_commands("root", None, None).is_empty());
 }
 
 fn build_operator_summary(
@@ -1332,7 +1385,25 @@ fn build_operator_summary(
     let action_required = run.status == "blocked" && blocked_gate_count > 0;
     let suggested_commands = blocked_gate_context
         .filter(|_| action_required)
-        .map(|_| gate_suggested_commands(&run.root_run_id))
+        .map(|ctx| {
+            let summary = &ctx.gate.request_summary;
+            let document_id = summary
+                .get("review_request")
+                .and_then(|value| {
+                    serde_json::from_value::<transist::GateReviewRequest>(value.clone()).ok()
+                })
+                .map(|request| request.id());
+            let review = document_id
+                .as_deref()
+                .map(|id| ("--review-request-id", id))
+                .or_else(|| {
+                    summary
+                        .get("review_id")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|id| ("--review-id", id))
+                });
+            gate_suggested_commands(&run.root_run_id, ctx.gate.kind, review)
+        })
         .unwrap_or_default();
     let expected_user_action = blocked_gate_context
         .map(|ctx| {

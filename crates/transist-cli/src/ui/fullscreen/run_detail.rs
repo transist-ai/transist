@@ -6,7 +6,6 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::AtomicBool};
 
-use transist::InspectionGateDecision;
 use transist::{BlobFamily, KernelValue, TransistContext, TransistInspectionContext};
 
 use crate::actionable::{latest_step, resolve_actionable_run_with_root};
@@ -1279,6 +1278,40 @@ pub(super) fn execute_run_detail_action(
     interrupt_flag: &Arc<AtomicBool>,
     action: SuggestedAction,
 ) -> Result<RunDetailActionOutcome> {
+    match &action.execution {
+        SuggestedActionExecution::ExportGateRequest { run_id } => {
+            crate::execution::export_verified_gate(context, prompt, run_id)?;
+            return Ok(RunDetailActionOutcome::Stay(None));
+        }
+        SuggestedActionExecution::SubmitGateDecision { run_id } => {
+            let Some((receipt, root)) =
+                crate::execution::accept_verified_gate(context, prompt, run_id)?
+            else {
+                return Ok(RunDetailActionOutcome::Stay(None));
+            };
+            if let Some(root) = root {
+                let result = reentry_runner_action_for_run(context, &root).and_then(|action| {
+                    spawn_runner_and_request_refresh(context, context.repo_root(), action, root)
+                });
+                let launch = match &result {
+                    Ok(_) => "Re-entry: runner started; the run may still be active.".into(),
+                    Err(error) => format!(
+                        "Re-entry failed: {error:#}\nInspect the run before retrying re-entry."
+                    ),
+                };
+                prompt.run_pager_modal(
+                    "Signed decision receipt",
+                    &format!("{receipt}\n\n{launch}"),
+                )?;
+                return Ok(result.unwrap_or(RunDetailActionOutcome::Stay(Some(
+                    "Decision accepted; re-entry failed.".into(),
+                ))));
+            }
+            prompt.run_pager_modal("Signed decision receipt", &receipt)?;
+            return Ok(RunDetailActionOutcome::Stay(None));
+        }
+        _ => {}
+    }
     if let SuggestedActionExecution::ViewFullDiagnostic { run_id } = &action.execution {
         let (root_detail, actionable) =
             crate::actionable::resolve_actionable_run_with_root(&context.inspection(), run_id)?
@@ -1345,16 +1378,23 @@ pub(super) fn execute_run_detail_action(
         )));
     };
     let prepared_gate_input = match &resolved.execution {
-        SuggestedActionExecution::Approve { reason, .. }
-        | SuggestedActionExecution::Reject { reason, .. }
-        | SuggestedActionExecution::RequestChanges { reason, .. } => {
-            let Some(input) = gate_decision_input_for_tui(prompt, context, reason.clone())? else {
+        SuggestedActionExecution::Approve { run_id, reason, .. }
+        | SuggestedActionExecution::Reject { run_id, reason, .. }
+        | SuggestedActionExecution::RequestChanges { run_id, reason, .. } => {
+            if context.waiting_gate_disposition(run_id)? != transist::GateDisposition::FeedbackWait
+            {
                 return Ok(RunDetailActionOutcome::Stay(Some(
-                    "Gate decision canceled. Set a gate actor in user config to avoid this prompt."
-                        .to_string(),
+                    "Verified gate decision required. Use runs gate request, transist-admin gate sign, and runs gate submit.".into(),
                 )));
-            };
-            Some(input)
+            }
+            Some(transist::GateDecisionInput {
+                reason: reason.clone(),
+                ..resolved
+                    .review
+                    .as_ref()
+                    .map(|review| review.input())
+                    .unwrap_or_default()
+            })
         }
         _ => None,
     };
@@ -1570,41 +1610,6 @@ fn spawn_runner_and_request_refresh(
         status_message,
         runner_log_watch,
     })
-}
-
-fn gate_decision_input_for_tui(
-    prompt: &mut FullscreenPrompt,
-    context: &transist::TransistContext,
-    reason: Option<String>,
-) -> Result<Option<transist::GateDecisionInput>> {
-    if transist::resolve_gate_actor_identity_in_home(context.home_dir())?.is_some() {
-        return Ok(Some(transist::GateDecisionInput {
-            reason,
-            ..Default::default()
-        }));
-    }
-
-    let Some(actor) = prompt.run_text_input_modal_with_placeholder(
-        "Gate actor required (can be set in user config)",
-        "Enter submit  Shift+Enter newline (also Alt+Enter)  Esc cancel",
-        "",
-        Some("Reviewer <reviewer@example.com>"),
-        true,
-    )?
-    else {
-        return Ok(None);
-    };
-    let actor = actor.trim();
-    if actor.is_empty() {
-        return Ok(None);
-    }
-
-    Ok(Some(transist::GateDecisionInput {
-        actor: Some(actor.to_string()),
-        actor_source: Some("prompt".to_string()),
-        reason,
-        ..Default::default()
-    }))
 }
 
 /// Outcome returned to `run_run_detail_screen` after handling a picker
@@ -4064,6 +4069,23 @@ fn append_gate_detail_lines(
     run_detail: &transist::InspectionRunDetail,
     step: &transist::InspectionStep,
 ) {
+    if matches!(step.status.as_str(), "succeeded" | "success")
+        && let Some(home) = home_dir
+        && let Ok(Some(gates)) = TransistContext::with_home(home, home)
+            .inspection()
+            .list_gates(&run_detail.summary.run_id)
+        && let Some(gate) = gates.iter().find(|gate| gate.step_id == step.step_id)
+    {
+        let label = match gate.status.as_str() {
+            "skipped_standalone" => Some("Skipped — standalone mode"),
+            "skipped_development" => Some("Skipped — development mode"),
+            _ => None,
+        };
+        if let Some(label) = label {
+            lines.push(format!("Sign-off {}: {label}", gate.gate_id));
+            return;
+        }
+    }
     let matching_gates = run_detail
         .blocked_gates
         .iter()
@@ -4084,7 +4106,16 @@ fn append_gate_detail_lines(
     let gate_actor = home_dir
         .and_then(|home| transist::resolve_gate_actor_identity_in_home(home).ok())
         .flatten();
-    let suggested_gate_commands = gate_suggested_actions(root_run_id, None, gate_actor.as_deref())
+    use transist::GateDisposition::{FeedbackWait, ModeSkip, SignedWait};
+    let requirement = home_dir
+        .map(|home| TransistContext::with_home(home, home).waiting_gate_disposition(root_run_id));
+    let signed = matches!(requirement, Some(Ok(SignedWait)));
+    let actions = match &requirement {
+        Some(Ok(SignedWait)) => crate::display::summary::verified_gate_actions(root_run_id),
+        Some(Ok(FeedbackWait)) => gate_suggested_actions(root_run_id, None, gate_actor.as_deref()),
+        None | Some(Ok(ModeSkip(_)) | Err(_)) => Vec::new(),
+    };
+    let suggested_gate_commands = actions
         .into_iter()
         .map(|action| action.display_command)
         .collect::<Vec<_>>();
@@ -4092,6 +4123,15 @@ fn append_gate_detail_lines(
     for gate in matching_gates {
         lines.push(String::new());
         lines.push(format!("Human gate: {}", gate.gate_id));
+        let review = crate::display::summary::FeedbackReview::from_gate(gate);
+        if let Some(review) = &review {
+            lines.push(format!("  {}", review.description()));
+        }
+        if signed {
+            lines.push("  Signed decision required.".into());
+        } else if let Some(Err(error)) = &requirement {
+            lines.push(format!("  Gate actions unavailable: {error:#}"));
+        }
         // Surface the gate's `request_summary` so reviewers see what the
         // workflow handed to the gate (path-shaped strings like file
         // attachments, plus any structured context fields). The summary is a
@@ -4100,16 +4140,24 @@ fn append_gate_detail_lines(
         // have to leave the TUI to pull it from `runs show --json`.
         append_gate_request_summary_lines(lines, &gate.request_summary, run_root_dir_ref);
         append_gate_decision_history_lines(lines, &gate.decision_history);
-        lines.push("  Next:".to_string());
-        for command in &suggested_gate_commands {
-            lines.push(format!("    {}", command));
+        if !suggested_gate_commands.is_empty()
+            && (signed || review.is_some())
+            && gate.status == "blocked"
+        {
+            lines.push("  Next:".to_string());
+            for command in &suggested_gate_commands {
+                if signed {
+                    lines.push(format!("    {command}"));
+                } else if let Some(review) = &review {
+                    lines.push(format!("    {}", review.render(command.clone())));
+                }
+            }
         }
-        if let Some(decision) = gate.decision.as_ref() {
-            lines.push("  Continued with command:".to_string());
-            lines.push(format!(
-                "    {}",
-                selected_gate_command(root_run_id, decision)
-            ));
+        if let Some(decision) = gate.decision.as_ref()
+            && decision.verified.is_none()
+            && !signed
+        {
+            lines.push(format!("  Recorded decision: {}", decision.state));
         }
     }
 }
@@ -4145,6 +4193,19 @@ fn append_gate_decision_history_lines(
             "    - {} by {} @ {} — {}",
             entry.state, actor, when, reason
         ));
+        if let Some(verified) = &entry.verified {
+            lines.push(format!(
+                "      Verified credential {:?}; request {}, execution {}, grant {}@{}/{}",
+                verified.display,
+                verified.request_id,
+                verified.execution,
+                verified.grant.workflow_id,
+                verified.grant.workflow_version,
+                verified.grant.gate_id
+            ));
+        } else {
+            lines.push("      Self-asserted decision".into());
+        }
     }
 }
 
@@ -4339,33 +4400,6 @@ fn append_gate_request_summary_value_lines(
     }
 }
 
-fn selected_gate_command(root_run_id: &str, decision: &InspectionGateDecision) -> String {
-    match decision.state.as_str() {
-        "approved" => SuggestedActionExecution::Approve {
-            run_id: root_run_id.to_string(),
-            gate_id: None,
-            actor: decision.actor.clone(),
-            reason: decision.reason.clone(),
-        }
-        .render_command(),
-        "rejected" => SuggestedActionExecution::Reject {
-            run_id: root_run_id.to_string(),
-            gate_id: None,
-            actor: decision.actor.clone(),
-            reason: decision.reason.clone(),
-        }
-        .render_command(),
-        "request_changes" => SuggestedActionExecution::RequestChanges {
-            run_id: root_run_id.to_string(),
-            gate_id: None,
-            actor: decision.actor.clone(),
-            reason: decision.reason.clone(),
-        }
-        .render_command(),
-        other => other.to_string(),
-    }
-}
-
 pub(super) fn numbered_run_detail_command_items(actions: &[SuggestedAction]) -> Vec<String> {
     actions
         .iter()
@@ -4376,6 +4410,8 @@ pub(super) fn numbered_run_detail_command_items(actions: &[SuggestedAction]) -> 
 
 fn run_detail_command_label(action: &SuggestedAction) -> String {
     match &action.execution {
+        execution @ (SuggestedActionExecution::ExportGateRequest { .. }
+        | SuggestedActionExecution::SubmitGateDecision { .. }) => execution.action_label().into(),
         SuggestedActionExecution::InspectFailedStepDetails { run_id, .. } => {
             format_runs_show_command(run_id, crate::display::summary::RunsShowStepFilter::Failed)
         }
@@ -5571,12 +5607,14 @@ mod run_detail_pane_fingerprint_tests {
 
     fn sample_gate() -> InspectionGate {
         InspectionGate {
+            kind: None,
             gate_id: "gate-1".to_string(),
             status: "blocked".to_string(),
             step_id: "step-a".to_string(),
             created_at_ms: Some(10),
             decision: None,
             decision_history: vec![InspectionGateDecision {
+                verified: None,
                 review_request: None,
                 state: "request_changes".to_string(),
                 actor: Some("alice".to_string()),
@@ -5922,6 +5960,7 @@ mod run_detail_pane_fingerprint_tests {
 
         let mut d = detail.clone();
         d.blocked_gates.push(InspectionGate {
+            kind: None,
             gate_id: "gate-2".to_string(),
             status: "blocked".to_string(),
             step_id: "step-a".to_string(),
@@ -5936,6 +5975,7 @@ mod run_detail_pane_fingerprint_tests {
         d.blocked_gates[0]
             .decision_history
             .push(InspectionGateDecision {
+                verified: None,
                 review_request: None,
                 state: "approved".to_string(),
                 actor: Some("alice".to_string()),

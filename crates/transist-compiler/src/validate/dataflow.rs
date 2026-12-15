@@ -2,6 +2,7 @@
 //! Strict recipe-local data selectors and conservative schema compatibility.
 
 use super::PromptValidationMode;
+use crate::compile::gates::{authored_gate_kind, effective_gate_id};
 use crate::{Flow, FlowStep, WorkflowDefinitionSnapshot};
 use anyhow::{Result, bail};
 use std::collections::BTreeSet;
@@ -45,7 +46,24 @@ pub(super) fn validate_dataflow(
         transist_protocol::validate_identifier(transist_protocol::IdentifierKind::StepId, name)?;
         validate_value(flow, value, None, mode, snapshot)?;
     }
+    let mut gate_ids = std::collections::BTreeMap::new();
     for step in &flow.steps {
+        if step.with.contains_key("verified_authorization") {
+            bail!(
+                "step '{}': {}",
+                step.id,
+                transist_protocol::runtime::LEGACY_GATE_FLAG_ERROR
+            );
+        }
+        if authored_gate_kind(step).is_some() {
+            let id = effective_gate_id(step)?;
+            if let Some(first) = gate_ids.insert(id.clone(), &step.id) {
+                bail!(
+                    "gate_id '{id}' is shared by gate steps '{first}' and '{}' in the same scope",
+                    step.id
+                );
+            }
+        }
         validate_documents(flow, step, mode)?;
         for (key, value) in &step.with {
             if key.starts_with("__transist_") {
@@ -53,12 +71,6 @@ pub(super) fn validate_dataflow(
             }
             if key == "secret_refs" {
                 reject_dynamic_authority(&serde_json::to_value(value)?, "secret_refs")?;
-            }
-            if key == "gate_id"
-                && step.control.as_deref() == Some("control.gate.manual")
-                && value.as_str().is_some_and(|value| value.contains("{{"))
-            {
-                bail!("manual gate identity must be a literal, not runtime data");
             }
             validate_value(flow, value, Some((step, key.as_str())), mode, snapshot)?;
         }

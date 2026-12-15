@@ -2,6 +2,7 @@
 //! Typed runtime taxonomies and shared constants.
 
 use serde::{Deserialize, Serialize};
+use transist_protocol::runtime::GateKind;
 
 /// Shared run-id nesting separator used by embedded child runs.
 pub const RUN_ID_NESTING_SEPARATOR: &str = "__";
@@ -18,13 +19,17 @@ pub enum ControlStepKind {
     /// A manual decision gate controlled by an operator.
     #[serde(rename = "control.gate.manual")]
     GateManual,
+    /// A signed sign-off gate in a governed home.
+    #[serde(rename = "control.gate.signoff")]
+    GateSignoff,
 }
 
 impl ControlStepKind {
     /// Returns the stable wire string used in recipe steps.
     pub fn as_wire_str(self) -> &'static str {
         match self {
-            Self::GateManual => "control.gate.manual",
+            Self::GateManual => GateKind::Feedback.as_primitive(),
+            Self::GateSignoff => GateKind::Signoff.as_primitive(),
         }
     }
 }

@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Main run execution progression and persisted-run entry points.
 
+use super::gate_requests::{GATE_MODE_SKIP, GateDisposition};
 use super::*;
-use crate::ControlStepKind;
 use crate::ports::{
     InvocationStagingPort, LeaseConflict, PluginLifecycleReservationCanceled,
     PluginLifecycleReservationTimeout, RemoteSecretPolicy, WorkflowAssetBlob,
 };
 use crate::templating::resolve_set_kernel_value;
 use crate::types::RunProvenancePolicyDecision;
+use transist_protocol::runtime::GateKind;
 
 const PLUGIN_LIFECYCLE_RESERVATION_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 const PLUGIN_LIFECYCLE_RESERVATION_RETRY: std::time::Duration =
@@ -846,6 +847,10 @@ impl RuntimeKernel {
             )
         })?;
 
+        recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
+        recipe
+            .validate_control_primitives()
+            .map_err(anyhow::Error::msg)?;
         let lease = self.acquire_mutation_lease(home_dir, run_id)?;
         let operation = (|| {
             // Re-read after lease acquisition. The pre-lease state may have
@@ -954,6 +959,7 @@ impl RuntimeKernel {
     ) -> Result<KernelOperationOutcome<()>> {
         let initial = load_run_record(self.services.run_store.as_ref(), run_id)?
             .ok_or_else(|| anyhow::anyhow!("run '{}' not found", run_id))?;
+        initial.require_gate_contract()?;
         if !initial.trusted_execution_mode && !trusted_execution {
             return Ok(KernelOperationOutcome {
                 value: (),
@@ -1036,6 +1042,7 @@ impl RuntimeKernel {
     pub fn cancel_step(&self, run_id: &str, step_id: &str) -> Result<ExecutionCancelResult> {
         let record = load_run_record(self.services.run_store.as_ref(), run_id)?
             .ok_or_else(|| anyhow::anyhow!("run '{}' not found", run_id))?;
+        record.require_gate_contract()?;
         let step = record
             .steps
             .get(step_id)
@@ -1060,6 +1067,7 @@ impl RuntimeKernel {
             .services
             .run_store
             .resolve_root_run_id(home_dir, run_id)?;
+        self.require_existing_gate_contracts(run_id, &root_run_id)?;
         self.services.control.request_cancel(&root_run_id)
     }
 
@@ -1135,6 +1143,7 @@ impl RuntimeKernel {
         local_only_mode: bool,
         preset_workflow_assets: Option<(Vec<u8>, Vec<WorkflowAssetBlob>)>,
     ) -> Result<KernelRunSummary> {
+        recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
         let mut resolved_recipe = recipe.clone();
         resolve_recipe_authority_fields(&mut resolved_recipe, &workflow_inputs)?;
         let execution_workspace =
@@ -1313,6 +1322,7 @@ impl RuntimeKernel {
         local_only_mode: bool,
         preset_workflow_assets: Option<(Vec<u8>, Vec<WorkflowAssetBlob>)>,
     ) -> Result<KernelOperationOutcome<(String, PreflightReport)>> {
+        recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
         let mut resolved_recipe = recipe.clone();
         resolve_recipe_authority_fields(&mut resolved_recipe, &workflow_inputs)?;
         let execution_workspace =
@@ -1485,6 +1495,7 @@ impl RuntimeKernel {
         local_only_mode: bool,
         preset_workflow_assets: Option<(Vec<u8>, Vec<WorkflowAssetBlob>)>,
     ) -> Result<KernelOperationOutcome<String>> {
+        recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
         let mut resolved_recipe = recipe.clone();
         resolve_recipe_authority_fields(&mut resolved_recipe, &workflow_inputs)?;
         resolve_recipe_filesystem_policies(
@@ -2004,6 +2015,10 @@ impl RuntimeKernel {
         preset_asset_locks: Option<(u32, Vec<crate::types::AssetLock>)>,
         preset_workflow_assets: Option<(Vec<u8>, Vec<WorkflowAssetBlob>)>,
     ) -> Result<PersistedRunRecord> {
+        recipe.require_gate_contract().map_err(anyhow::Error::msg)?;
+        recipe
+            .validate_control_primitives()
+            .map_err(anyhow::Error::msg)?;
         let measurement_scope = crate::PreflightMeasurementScope::RunBirth;
         let _total_measurement =
             crate::phase_span(measurement_scope, crate::PreflightMeasurementPhase::Total);
@@ -2058,6 +2073,7 @@ impl RuntimeKernel {
                     .ok_or_else(|| {
                         anyhow::anyhow!("root run '{}' not found", lineage.root_run_id)
                     })?;
+            root_record.require_gate_contract()?;
             self.policy_workflow_ref(&root_record)?
         };
         let run_decision = self
@@ -2134,6 +2150,16 @@ impl RuntimeKernel {
         if lineage.root_run_id.is_empty() {
             lineage.root_run_id = run_id.clone();
         }
+        let pinned_mode = if let Some(parent) = &lineage.parent_run_id {
+            let parent = self
+                .services
+                .run_store
+                .load_run(parent)?
+                .context("parent run missing")?;
+            parent.runtime_mode
+        } else {
+            self.posture.operating_mode.as_str().to_string()
+        };
         let mut record = PersistedRunRecord::from_snapshot(
             snapshot,
             Some(recipe_snapshot),
@@ -2146,11 +2172,13 @@ impl RuntimeKernel {
         record.trusted_execution_mode = trusted_execution_mode;
         record.trust_decision = trust_decision;
         record.local_only_mode = local_only_mode;
-        record.runtime_mode = self.posture.operating_mode.as_str().to_string();
+        record.runtime_mode = pinned_mode;
+        self.check_recipe_gate_posture(&record, &recipe)?;
         record.policy_profile = self.posture.policy_profile.clone();
         record.capability_enforcement = self.posture.capability_enforcement.clone();
         record.test_mode = crate::kernel::test_mode::is_test_workflow(&recipe.workflow.version);
         record.capability_authority_version = 1;
+        record.gate_contract_version = recipe.gate_contract_version;
         record.workspace = recipe.workspace.clone();
         if record
             .trust_decision
@@ -2333,12 +2361,13 @@ impl RuntimeKernel {
         &self,
         paths: RuntimePaths<'_>,
         recipe: &Recipe,
-        record: PersistedRunRecord,
+        mut record: PersistedRunRecord,
         lease: LeaseHandle,
         options: ExecuteLoadedRunOptions,
     ) -> Result<KernelRunSummary> {
         let control_watcher = self.start_control_watcher(paths.home_dir, &lease);
         let result = (|| {
+            self.finish_feedback_cleanup(paths.home_dir, recipe, &mut record)?;
             let recovered = self.prepare_loaded_run_recovery(
                 paths.home_dir,
                 recipe,
@@ -2406,6 +2435,9 @@ impl RuntimeKernel {
             &persisted_record,
             &snapshot,
         )?;
+        if !persisted_record.applied_gate_requests.is_empty() {
+            crate::check_fault(crate::FAULT_GATE_LOOP_RESET)?;
+        }
         if let Some(payload) = options.run_started_payload.clone() {
             self.publish_event("run_started", &snapshot.run_id, None, payload)?;
         }
@@ -2699,17 +2731,37 @@ impl RuntimeKernel {
                 step_state,
             )?,
             StepExecutionDescriptor::Control { primitive }
-                if primitive == ControlStepKind::GateManual.as_wire_str() =>
+                if GateKind::from_primitive(primitive).is_some() =>
             {
-                let gate_id = validated_gate_id_for_step(step)?;
-                let operation = if load_gate_decision_record(
-                    self.services.run_store.as_ref(),
-                    paths.home_dir,
-                    &snapshot.run_id,
-                    &gate_id,
-                )?
-                .is_some()
+                if let GateDisposition::ModeSkip(mode) =
+                    self.gate_disposition(persisted_record, step)?
                 {
+                    // A mode skip is a committed successful transition, not a
+                    // scheduler skip. It carries no approval and takes on_success.
+                    let mut result = self.execute_control_step(
+                        paths.home_dir,
+                        &snapshot.run_id,
+                        step,
+                        step_state.executions,
+                        step_state.activation_executions(),
+                        None,
+                        None,
+                        true,
+                    );
+                    result.output[GATE_MODE_SKIP] = mode.as_str().into();
+                    return Ok(LoadedStepExecution {
+                        result,
+                        dispatch_outcome: DispatchOutcome::NotDispatched,
+                        validation: None,
+                    });
+                }
+                let gate_decision = self.gate_decision_for_execution(
+                    paths.home_dir,
+                    persisted_record,
+                    step,
+                    step_state,
+                )?;
+                let operation = if gate_decision.is_some() {
                     "decide"
                 } else {
                     "request"
@@ -2733,6 +2785,12 @@ impl RuntimeKernel {
                     step_state.executions,
                     step_state.activation_executions(),
                     step_state.last_result.as_ref(),
+                    if decision.allowed {
+                        gate_decision
+                    } else {
+                        None
+                    },
+                    false,
                 );
                 if !decision.allowed {
                     result.status = "failed".to_string();
@@ -2745,6 +2803,13 @@ impl RuntimeKernel {
                             .message
                             .unwrap_or_else(|| "approval capability was not granted".to_string()),
                     ));
+                } else if result.status == "blocked" {
+                    self.attach_gate_authorization_request(
+                        persisted_record,
+                        step,
+                        step_state,
+                        &mut result,
+                    )?;
                 }
                 LoadedStepExecution {
                     result,
@@ -2760,6 +2825,8 @@ impl RuntimeKernel {
                     step_state.executions,
                     step_state.activation_executions(),
                     step_state.last_result.as_ref(),
+                    None,
+                    false,
                 ),
                 dispatch_outcome: DispatchOutcome::NotDispatched,
                 validation: None,
@@ -4112,23 +4179,21 @@ impl RuntimeKernel {
                     }),
             });
         if let StepExecutionDescriptor::Control { primitive } = &step.execution
-            && primitive == crate::ControlStepKind::GateManual.as_wire_str()
+            && GateKind::from_primitive(primitive).is_some()
             && !plan.blocked
-        {
-            let decision = plan
+            && let Some(decision @ ("approved" | "rejected" | "request_changes")) = plan
                 .result
                 .output
                 .get("decision")
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or("approved")
-                .to_string();
+        {
             self.services
                 .telemetry
                 .record(&TelemetryEvent::GateWaitFinished {
                     run_id: snapshot.run_id.clone(),
                     step_id,
                     execution: plan.execution_record.execution,
-                    decision,
+                    decision: decision.to_owned(),
                 });
         }
         Ok(if plan.blocked {
@@ -4248,6 +4313,30 @@ impl RuntimeKernel {
             recover_snapshot(&mut snapshot, self.services.clock.now_unix_ms());
         }
         self.ensure_entry_runnable(&graph, &mut snapshot);
+        for (step, id) in &persisted_record.applied_gate_requests {
+            let (_, projection) = super::gates::accepted_gate_projection(
+                self.services.run_store.as_ref(),
+                &record.run_id,
+                step,
+                id,
+            )?;
+            if projection.decision != "request_changes" {
+                bail!("invalid_gate_loop_reset_evidence");
+            }
+        }
+        for step in recipe
+            .steps
+            .iter()
+            .filter(|step| GateKind::from_execution(&step.execution).is_some())
+        {
+            if let Some(result) = snapshot
+                .steps
+                .get(&step.id)
+                .and_then(|state| state.last_result.as_ref())
+            {
+                self.validate_applied_gate_result(result)?;
+            }
+        }
         Ok(RecoveredLoadedRun {
             state: LoadedRunState {
                 last_stable_step_id: last_stable_step_id_from_snapshot(recipe, &snapshot),
@@ -4579,9 +4668,23 @@ impl RuntimeKernel {
             .services
             .run_store
             .resolve_root_run_id(home_dir, run_id)?;
+        self.require_existing_gate_contracts(run_id, &root_run_id)?;
         self.services
             .lease
             .acquire_root_run_tree_lease(&root_run_id)
+    }
+
+    fn require_existing_gate_contracts(&self, run_id: &str, root_run_id: &str) -> Result<()> {
+        let store = self.services.run_store.as_ref();
+        if let Some(record) = store.load_run(root_run_id)? {
+            record.require_gate_contract()?;
+        }
+        if run_id != root_run_id
+            && let Some(record) = store.load_run(run_id)?
+        {
+            record.require_gate_contract()?;
+        }
+        Ok(())
     }
 
     pub(crate) fn release_mutation_lease(&self, lease: &LeaseHandle) -> Result<()> {
@@ -5614,6 +5717,7 @@ mod tests {
 
     fn asset_recipe(id: &str, source_dir: &str, prompt: Option<&str>) -> Recipe {
         Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: id.to_string(),
@@ -5629,7 +5733,7 @@ mod tests {
             steps: vec![RecipeStep {
                 id: "step".to_string(),
                 execution: StepExecutionDescriptor::Control {
-                    primitive: "noop".to_string(),
+                    primitive: "control.noop".to_string(),
                 },
                 with: BTreeMap::new(),
                 prompt_binding: prompt.map(|path| RecipePromptBinding {

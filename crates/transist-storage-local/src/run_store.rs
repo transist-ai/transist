@@ -285,7 +285,13 @@ fn gate_history_file_gate_id(file_name: &str) -> Option<&str> {
         return None;
     }
     let (gate_id, timestamp) = prefix.rsplit_once('-')?;
-    if gate_id.is_empty() || timestamp.parse::<u64>().is_err() {
+    if gate_id.is_empty()
+        || timestamp
+            .strip_prefix('r')
+            .unwrap_or(timestamp)
+            .parse::<u64>()
+            .is_err()
+    {
         return None;
     }
     Some(gate_id)
@@ -315,7 +321,132 @@ fn malformed_history_file_belongs_to_gate(
     Ok(!suffix.contains('-'))
 }
 
+fn accepted_gate_decision_path(
+    home: &std::path::Path,
+    run_id: &str,
+    request_id: &str,
+) -> Result<PathBuf> {
+    transist_protocol::validate_identifier(transist_protocol::IdentifierKind::RunRef, request_id)?;
+    Ok(run_paths::gates_dir(home, run_id)?
+        .join("accepted")
+        .join(format!("{request_id}.json")))
+}
+
+impl LocalRunStore {
+    /// Lists complete immutable receipt records for a run by filename order.
+    pub fn list_accepted_gate_decisions(&self, run_id: &str) -> Result<Vec<(String, Vec<u8>)>> {
+        let directory = run_paths::gates_dir(&self.config.root, run_id)?.join("accepted");
+        match std::fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => anyhow::bail!("invalid gate acceptance directory"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        }
+        let mut rows = Vec::new();
+        for entry in std::fs::read_dir(&directory)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(id) = name
+                .to_str()
+                .filter(|name| !name.starts_with('.'))
+                .and_then(|name| name.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            let bytes = self
+                .load_accepted_gate_decision(run_id, id)?
+                .context("accepted gate receipt disappeared")?;
+            rows.push((id.to_owned(), bytes));
+        }
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(rows)
+    }
+}
+
+fn upgraded_gate_request_path(home: &std::path::Path, run_id: &str, step: &str) -> Result<PathBuf> {
+    transist_protocol::validate_identifier(transist_protocol::IdentifierKind::StepId, step)?;
+    Ok(run_paths::gates_dir(home, run_id)?
+        .join("upgraded")
+        .join(format!("{step}.json")))
+}
+
 impl RunStorePort for LocalRunStore {
+    fn load_upgraded_gate_request(&self, run_id: &str, step: &str) -> Result<Option<Vec<u8>>> {
+        let path = upgraded_gate_request_path(&self.config.root, run_id, step)?;
+        match read_regular_file_no_follow(&path) {
+            Ok(raw) => Ok(Some(raw)),
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn store_upgraded_gate_request(&self, run_id: &str, step: &str, raw: &[u8]) -> Result<()> {
+        crate::atomic_io::write_new_file(
+            &upgraded_gate_request_path(&self.config.root, run_id, step)?,
+            raw,
+        )
+    }
+
+    fn load_accepted_gate_decision(
+        &self,
+        run_id: &str,
+        request_id: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        let path = accepted_gate_decision_path(&self.config.root, run_id, request_id)?;
+        match read_regular_file_no_follow(&path) {
+            Ok(raw) => Ok(Some(raw)),
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn commit_authorized_gate_decision(
+        &self,
+        request: &transist_protocol::gate_authorization::GateAuthorizationRequest,
+        payload: &transist_protocol::gate_authorization::GateDecisionPayload,
+        verify: &mut dyn FnMut(
+            transist_core::gate_authorization::AuthorizedApprover,
+        ) -> Result<Vec<u8>>,
+    ) -> Result<()> {
+        let registry = crate::approver_registry::LockedApproverRegistry::open(&self.config.root)
+            .map_err(|_| anyhow::anyhow!("invalid_approver_registry"))?;
+        let (approver, grant) = registry
+            .matching_grant(request, payload)
+            .context("gate_approver_not_authorized")?;
+        let raw = verify(transist_core::gate_authorization::AuthorizedApprover {
+            id: approver.id.clone(),
+            display: approver.display.clone(),
+            key: approver
+                .key
+                .clone()
+                .context("gate_approver_not_authorized")?,
+            grant: grant.clone(),
+        })?;
+        let path =
+            accepted_gate_decision_path(&self.config.root, &request.run_id, &request.request_id)?;
+        crate::create_dir_all_durable(path.parent().expect("accepted record directory"))?;
+        crate::atomic_io::write_new_file(&path, &raw)?;
+        check_fault(crate::fault_injection::FAULT_GATE_AFTER_ACCEPTANCE)?;
+        drop(registry);
+        Ok(())
+    }
+
+    fn gate_installation_id(&self) -> Result<String> {
+        Ok(crate::Installation::load(&self.config.root)?.id)
+    }
+
     fn document_store(&self) -> Option<&dyn transist_core::ports::DocumentStorePort> {
         Some(self)
     }
@@ -1275,7 +1406,7 @@ impl RunStorePort for LocalRunStore {
             transist_protocol::validate_identifier(kind, value)?;
         }
         let active_path = self.gate_decision_path(home_dir, &record.run_id, &record.gate_id)?;
-        let history_path = run_paths::gate_decision_history_path(
+        let mut history_path = run_paths::gate_decision_history_path(
             &self.config.root,
             &record.run_id,
             &record.gate_id,
@@ -1284,6 +1415,12 @@ impl RunStorePort for LocalRunStore {
                 .decided_at_ms
                 .ok_or_else(|| anyhow::anyhow!("gate decision is missing its timestamp"))?,
         )?;
+        if let Some(execution) = record.review_execution().map_err(anyhow::Error::msg)? {
+            history_path.set_file_name(format!(
+                "{}-r{execution}-{}.json",
+                record.gate_id, record.decision
+            ));
+        }
         for path in [&active_path, &history_path] {
             let parent = path
                 .parent()
@@ -1295,7 +1432,7 @@ impl RunStorePort for LocalRunStore {
                 )
             })?;
         }
-        let history_write = if record.review_request.is_some() {
+        let history_write = if record.review_request.is_some() || record.review_id.is_some() {
             write_new_file_if_identical(&history_path, &serde_json::to_vec_pretty(record)?)
         } else {
             write_json_create_new(&history_path, record)

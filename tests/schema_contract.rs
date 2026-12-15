@@ -122,6 +122,146 @@ fn admin_fixture_root() -> PathBuf {
 }
 
 #[test]
+fn gate_remediation_rejects_misspelled_signoff_in_workflow_and_module() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    transist::init_home_dir_with_mode(&home, transist::RuntimeOperatingMode::Standalone).unwrap();
+    let context = transist::TransistContext::with_home(temp.path(), &home);
+    let flow = temp.path().join("workflow.yaml");
+    let steps = "steps:\n- id: review\n  control: control.gate.signof\n- id: successor\n  control: control.finish\n";
+    fs::write(
+        &flow,
+        format!("schema: transist.flow.v1\nid: demo\nversion: 0.1.0\n{steps}"),
+    )
+    .unwrap();
+    let error = context.compile_flow_file(&flow).unwrap_err();
+    assert!(format!("{error:#}").contains("unsupported control primitive 'control.gate.signof'"));
+
+    fs::write(
+        temp.path().join("child.yaml"),
+        format!("schema: transist.module.v1\nid: child\nversion: 0.1.0\n{steps}"),
+    )
+    .unwrap();
+    fs::write(&flow, "schema: transist.flow.v1\nid: demo\nversion: 0.1.0\nmodules: {child: {path: child.yaml}}\nsteps: [{id: child, module: child}]\n").unwrap();
+    let error = context.compile_flow_file(&flow).unwrap_err();
+    assert!(format!("{error:#}").contains("unsupported control primitive 'control.gate.signof'"));
+}
+
+#[test]
+fn gate_split_compile_projects_exact_root_and_child_gate_contracts() {
+    use transist_protocol::{
+        CapabilityName, CapabilityRequest, StepExecutionDescriptor, runtime::GateKind,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workflow_path = temp.path().join("workflow.yaml");
+    let module_path = temp.path().join("child.yaml");
+    let root = "schema: transist.flow.v1\nid: demo\nversion: 0.1.0\nmodules: {child: {path: child.yaml}}\ndocuments: {notes: {kind: file, max_bytes: 4096}}\nsteps:\n- id: feedback\n  control: control.gate.manual\n  with: {gate_id: routine, review_documents: [notes]}\n- id: child\n  module: child\n";
+    let child = "schema: transist.module.v1\nid: child\nversion: 0.1.0\nsteps:\n- id: release\n  control: control.gate.signoff\n  with: {gate_id: ship, review_documents: [notes]}\n";
+    fs::write(&workflow_path, root).unwrap();
+    fs::write(&module_path, child).unwrap();
+    let workflow_schema = compile_repo_schema(&schema_dir().join("workflow.schema.json"));
+    for source in [root, child] {
+        assert_valid(
+            &workflow_schema,
+            &yaml_serde::from_str(source).unwrap(),
+            "authored gate",
+        );
+    }
+    transist::init_home_dir_with_mode(&home, transist::RuntimeOperatingMode::Standalone).unwrap();
+    let ctx = transist::TransistContext::with_home(temp.path(), &home);
+    let compiled = ctx.compile_flow_file(&workflow_path).unwrap();
+    let recipe_schema = compile_repo_schema(&schema_dir().join("runtime/recipe.v1.schema.json"));
+    let mut recipe_json: Value =
+        yaml_serde::from_str(&fs::read_to_string(compiled).unwrap()).unwrap();
+    assert_valid(&recipe_schema, &recipe_json, "compiled recipe");
+    recipe_json["steps"][1]["execution"]["recipe"]["gate_contract_version"] = 9.into();
+    assert!(!recipe_schema.is_valid(&recipe_json));
+
+    let view =
+        transist::explain_workflow_file(None, &workflow_path, &Default::default(), None).unwrap();
+    let mut explained = view.steps.values().filter_map(|step| step.gate.as_ref());
+    for (kind, gate_id) in [(GateKind::Feedback, "routine"), (GateKind::Signoff, "ship")] {
+        let gate = explained.clone().find(|gate| gate.kind == kind).unwrap();
+        assert_eq!(gate.gate_id, gate_id);
+        assert_eq!(gate.review_documents, ["notes"]);
+    }
+    assert_eq!(explained.by_ref().count(), 2);
+    let view_schema =
+        compile_repo_schema(&schema_dir().join("runtime/workflow-explanation.v1.schema.json"));
+    assert_valid(
+        &view_schema,
+        &serde_json::to_value(view).unwrap(),
+        "both explained gate kinds",
+    );
+
+    ctx.prepare_workflow("demo@0.1.0", Some("run"), Default::default())
+        .unwrap();
+    let prepared = ctx.persisted_recipe("run").unwrap();
+    let StepExecutionDescriptor::Subflow {
+        recipe: child_recipe,
+    } = &prepared.steps[1].execution
+    else {
+        panic!("expected a child recipe");
+    };
+    for (recipe, kind, resource) in [
+        (&prepared, GateKind::Feedback, "demo/routine"),
+        (
+            child_recipe.as_ref(),
+            GateKind::Signoff,
+            "demo-module-child/ship",
+        ),
+    ] {
+        let step = &recipe.steps[0];
+        assert_eq!(GateKind::from_execution(&step.execution), Some(kind));
+        assert_eq!(
+            transist_protocol::gate_review_documents(step).unwrap(),
+            ["notes"]
+        );
+        assert_eq!(
+            recipe.capabilities[&step.id],
+            ["request", "decide"].map(|operation| CapabilityRequest::new(
+                CapabilityName::Approval,
+                resource,
+                [operation]
+            )
+            .unwrap())
+        );
+    }
+
+    for flag in ["true", "false"] {
+        let source = child.replace(
+            "gate_id: ship",
+            &format!("gate_id: ship, verified_authorization: {flag}"),
+        );
+        assert!(!workflow_schema.is_valid(&yaml_serde::from_str(&source).unwrap()));
+        fs::write(&module_path, source).unwrap();
+        let error = ctx.compile_flow_file(&workflow_path).unwrap_err();
+        let diagnostic = format!("{error:#}");
+        assert!(
+            diagnostic.contains("with.verified_authorization was removed")
+                && diagnostic.contains("control.gate.manual")
+                && diagnostic.contains("control.gate.signoff"),
+            "{diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn gate_split_compile_rejects_bad_ids_and_ambiguous_mixed_gates() {
+    let invalid = "schema: transist.flow.v1\nid: demo\nversion: 0.1.0\nsteps:\n- id: feedback\n  control: control.gate.manual\n  with: {gate_id: shared}\n- id: release\n  control: control.gate.signoff\n  with: {gate_id: SHIP}\n";
+    for (gate_id, diagnostic) in [
+        ("'../ship'", "invalid gate id"),
+        ("shared", "shared by gate steps"),
+        ("'{{inputs.id}}'", "must be a literal"),
+    ] {
+        let flow = yaml_serde::from_str(&invalid.replace("SHIP", gate_id)).unwrap();
+        let error = transist_compiler::compile_flow(&flow).unwrap_err();
+        assert!(format!("{error:#}").contains(diagnostic), "{error:#}");
+    }
+}
+
+#[test]
 fn workflow_explanation_schema_matches_compiled_and_compared_public_views() {
     use std::collections::BTreeMap;
     let path =
@@ -1669,6 +1809,64 @@ fn managed_document_binding_schema_enforces_recursive_process_only_action_data()
 }
 
 #[test]
+fn gate_authorization_export_snapshot_schema_accepts_only_closed_statuses() {
+    let schema = compile_repo_schema(&schema_dir().join("inspection/snapshot.v1.schema.json"));
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/inspection-snapshot/gate-authorization-v1");
+    for (index, name) in ["pending", "accepted", "unverified", "legacy"]
+        .into_iter()
+        .enumerate()
+    {
+        let fixture = load_json(&root.join(format!("{name}.json")));
+        assert!(
+            schema.is_valid(&fixture),
+            "invalid {name}: {:?}",
+            schema
+                .iter_errors(&fixture)
+                .map(|err| err.to_string())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(fixture["tree_version"], index + 1);
+    }
+    let fixture = load_json(&root.join("accepted.json"));
+    for status in ["skipped_standalone", "skipped_development"] {
+        let mut snapshot = fixture.clone();
+        snapshot["runs"][0]["gates"][0]["status"] = status.into();
+        assert!(!schema.is_valid(&snapshot));
+        snapshot["runs"][0]["gates"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("authorization");
+        snapshot["runs"][0]["gates"][0]["decision"] = serde_json::json!({"state":"approved"});
+        assert!(!schema.is_valid(&snapshot));
+        snapshot["runs"][0]["gates"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("decision");
+        assert!(
+            !schema.is_valid(&snapshot),
+            "skips cannot have a decision history"
+        );
+        snapshot["runs"][0]["gates"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("decision_history");
+        assert!(schema.is_valid(&snapshot));
+    }
+    for value in [
+        serde_json::json!({"status":"pending_verified","decision":"approved"}),
+        serde_json::json!({"status":"accepted_verified"}),
+        serde_json::json!({"status":"accepted_unverified","decision":"approve"}),
+        serde_json::json!({"status":"accepted_verified","decision":"approved","key_id":"secret"}),
+        serde_json::Value::Null,
+    ] {
+        let mut bad = fixture.clone();
+        bad["runs"][0]["gates"][0]["authorization"] = value;
+        assert!(!schema.is_valid(&bad));
+    }
+}
+
+#[test]
 fn document_review_request_and_decision_schema_require_exact_revision_metadata() {
     let schema = compile_repo_schema(&schema_dir().join("runtime/gate-review.v1.schema.json"));
     let revision = transist_protocol::DocumentRevision {
@@ -1689,6 +1887,7 @@ fn document_review_request_and_decision_schema_require_exact_revision_metadata()
         file_count: 1,
     };
     let decision = transist_protocol::GateDecisionRecord {
+        review_id: None,
         schema: "transist.gate_decision.v1".into(),
         run_id: "child".into(),
         gate_id: "review".into(),
@@ -1718,6 +1917,10 @@ fn document_review_request_and_decision_schema_require_exact_revision_metadata()
     let runtime = load_json(&schema_dir().join("runtime/gate-review.v1.schema.json"));
     let documents = load_json(&schema_dir().join("runtime/managed-documents.v1.schema.json"));
     let mut expected = runtime["$defs"].clone();
+    expected["decision"]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("review_id");
     for name in ["revision", "blob", "digest"] {
         expected[name] = documents["$defs"][name].clone();
     }
@@ -1741,6 +1944,10 @@ fn document_review_request_and_decision_schema_require_exact_revision_metadata()
     validate(&serde_json::json!({"command":"true"})).unwrap();
     let mut ordinary = value.clone();
     ordinary.as_object_mut().unwrap().remove("review_request");
+    let mut local = ordinary.clone();
+    local["review_id"] = "child/gate/2".into();
+    assert_valid(&schema, &local, "persisted plain feedback");
+    assert!(validate(&serde_json::json!({"command":"true", "gate_decision":local})).is_err());
     validate(&serde_json::json!({"command":"true", "gate_decision":ordinary})).unwrap();
     validate(&serde_json::json!({"command":"true", "gate_decision":value})).unwrap();
     let mut missing_timestamp = ordinary.clone();

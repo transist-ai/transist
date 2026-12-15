@@ -13,6 +13,11 @@ This page tracks known constraints that matter to technical users, support teams
 
 ## Governance and Export Scope
 
+- **Verified approvals are local:** An Ed25519 signature proves key control,
+  not human presence or trusted signing time. The runtime trusts protected home
+  state and local OS administration. Whole-home cloning or rollback is outside
+  this guarantee. Independent homes need distinct installation IDs.
+
 - **Readiness is prospective, not durable run evidence**: `workflows check`
   binds supplied inputs without persisting them and always reports
   `run_created: false`. After `prepare` or `run` creates a run, use `runs show`,

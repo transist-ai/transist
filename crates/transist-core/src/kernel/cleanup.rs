@@ -25,7 +25,7 @@ impl RuntimeKernel {
             .run_store
             .resolve_root_run_id(home_dir, run_id)?;
         let lease_guard =
-            MutationLeaseGuard::new(self, self.acquire_mutation_lease(home_dir, &root_run_id)?);
+            MutationLeaseGuard::new(self, self.acquire_mutation_lease(home_dir, run_id)?);
         let preparation =
             (|| -> Result<(PersistedRunRecord, Recipe, CleanupTrigger, std::path::PathBuf)> {
             // This marker belongs to the operation that preceded explicit
@@ -481,6 +481,7 @@ impl RuntimeKernel {
         )?;
 
         let preflight_recipe = Recipe {
+            gate_contract_version: recipe.gate_contract_version,
             schema: recipe.schema.clone(),
             workflow: recipe.workflow.clone(),
             source_dir: recipe.source_dir.clone(),

@@ -22,6 +22,8 @@ pub const FAULT_STEP_STATE_PROJECTION: usize = 305;
 pub const FAULT_STEP_FAILURE_APPEND: usize = 306;
 /// Fault after publishing the completion event.
 pub const FAULT_STEP_COMPLETION_EVENT: usize = 307;
+/// Fault after publishing a signed loop reset with its applied request ID.
+pub const FAULT_GATE_LOOP_RESET: usize = 308;
 
 /// Arms one execution-phase fault point.
 pub fn set(point: usize) {

@@ -21,13 +21,27 @@ pub(crate) fn format_runs_show_command(run_id: &str, filter: RunsShowStepFilter)
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SuggestedAction {
+    pub(crate) review: Option<FeedbackReview>,
     pub(crate) display_command: String,
     pub(crate) execution: SuggestedActionExecution,
 }
 
 impl SuggestedAction {
+    fn comment_key(&self, fallback: &str) -> String {
+        let mut key = self
+            .execution
+            .draft_key()
+            .unwrap_or_else(|| fallback.to_owned());
+        if let Some(review) = &self.review {
+            let (flag, id) = review.flag_and_id();
+            key.push_str(&format!(":{flag}:{id}"));
+        }
+        key
+    }
+
     pub(crate) fn new(execution: SuggestedActionExecution) -> Self {
         Self {
+            review: None,
             display_command: execution.render_command(),
             execution,
         }
@@ -35,8 +49,67 @@ impl SuggestedAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FeedbackReview {
+    Plain(String),
+    Document(String),
+}
+
+impl FeedbackReview {
+    pub(crate) fn from_gate(gate: &transist::InspectionGate) -> Option<Self> {
+        let summary = &gate.request_summary;
+        if let Some(request) = summary.get("review_request") {
+            let request: transist::GateReviewRequest =
+                serde_json::from_value(serde_json::to_value(request).ok()?).ok()?;
+            return Some(Self::Document(request.id()));
+        }
+        match summary.get("review_id")? {
+            transist::KernelValue::String(id) => Some(Self::Plain(id.clone())),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn flag_and_id(&self) -> (&'static str, &str) {
+        match self {
+            Self::Plain(id) => ("--review-id", id),
+            Self::Document(id) => ("--review-request-id", id),
+        }
+    }
+
+    pub(crate) fn render(&self, command: String) -> String {
+        let (flag, id) = self.flag_and_id();
+        format!("{command} {flag} {}", shell_words::quote(id))
+    }
+
+    pub(crate) fn description(&self) -> String {
+        match self {
+            Self::Plain(id) => format!("Review ID: {id}"),
+            Self::Document(id) => format!("Review request ID: {id}"),
+        }
+    }
+
+    pub(crate) fn input(&self) -> transist::GateDecisionInput {
+        match self {
+            Self::Plain(id) => transist::GateDecisionInput {
+                review_id: Some(id.clone()),
+                ..Default::default()
+            },
+            Self::Document(id) => transist::GateDecisionInput {
+                review_request_id: Some(id.clone()),
+                ..Default::default()
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SuggestedActionExecution {
     Exit,
+    ExportGateRequest {
+        run_id: String,
+    },
+    SubmitGateDecision {
+        run_id: String,
+    },
     Run {
         run_id: String,
     },
@@ -125,6 +198,8 @@ impl SuggestedActionExecution {
     pub(crate) fn action_label(&self) -> &'static str {
         match self {
             Self::Exit => "exit",
+            Self::ExportGateRequest { .. } => "Export review request…",
+            Self::SubmitGateDecision { .. } => "Submit signed decision…",
             Self::Run { .. } => "run",
             Self::Approve { .. } => "approve",
             Self::Reject { .. } => "reject",
@@ -166,6 +241,10 @@ impl SuggestedActionExecution {
     pub(crate) fn render_command(&self) -> String {
         match self {
             Self::Exit => "exit the run".to_string(),
+            Self::ExportGateRequest { run_id } => {
+                format!("transist runs gate request {run_id} --output <request-file>")
+            }
+            Self::SubmitGateDecision { .. } => "transist runs gate submit <signed-file>".into(),
             Self::Run { run_id } => format!("transist runs start {}", run_id),
             Self::Approve {
                 run_id,
@@ -230,9 +309,7 @@ impl SuggestedActionExecution {
 
     pub(crate) fn reason_prompt(&self) -> Option<&'static str> {
         match self {
-            Self::Approve { .. } => Some("Approval reason (required)"),
-            Self::Reject { .. } => Some("Reject reason (required)"),
-            Self::RequestChanges { .. } => Some("Request-changes reason (required)"),
+            Self::RequestChanges { .. } => Some("Request changes comment (required)"),
             _ => None,
         }
     }
@@ -342,6 +419,7 @@ pub(crate) enum SuggestedActionOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedSuggestedAction {
+    pub(crate) review: Option<FeedbackReview>,
     pub(crate) display_command: String,
     pub(crate) execution: SuggestedActionExecution,
 }
@@ -389,7 +467,7 @@ pub(crate) fn gate_suggested_actions(
             run_id: root_run_id.to_string(),
             gate_id: None,
             actor: actor.map(str::to_string),
-            reason: Some("Reviewed output and approved".to_string()),
+            reason: None,
         }),
         SuggestedAction::new(SuggestedActionExecution::RequestChanges {
             run_id: root_run_id.to_string(),
@@ -401,7 +479,7 @@ pub(crate) fn gate_suggested_actions(
             run_id: root_run_id.to_string(),
             gate_id: None,
             actor: actor.map(str::to_string),
-            reason: Some("stop the run".to_string()),
+            reason: None,
         }),
     ];
     if let Some(gate_run_id) = gate_run_id {
@@ -412,6 +490,20 @@ pub(crate) fn gate_suggested_actions(
         }
     }
     actions
+}
+
+pub(crate) fn verified_gate_actions(run_id: &str) -> Vec<SuggestedAction> {
+    [
+        SuggestedActionExecution::ExportGateRequest {
+            run_id: run_id.into(),
+        },
+        SuggestedActionExecution::SubmitGateDecision {
+            run_id: run_id.into(),
+        },
+    ]
+    .into_iter()
+    .map(SuggestedAction::new)
+    .collect()
 }
 
 pub(crate) fn gate_picker_suggested_actions(
@@ -435,10 +527,7 @@ pub(crate) fn resolve_selected_action(
         // one rejected gate into another. Falls back to the prompt label
         // when the action has no run/gate context (no current variants
         // hit this branch — defensive only).
-        let key = action
-            .execution
-            .draft_key()
-            .unwrap_or_else(|| reason_prompt.to_string());
+        let key = action.comment_key(reason_prompt);
         match prompt.prompt_optional_reason_keyed(reason_prompt, &key)? {
             PromptInputOutcome::Submitted(reason) => {
                 let reason = reason.trim();
@@ -462,7 +551,11 @@ pub(crate) fn resolve_selected_action(
     }
 
     Ok(Some(ResolvedSuggestedAction {
-        display_command: execution.render_command(),
+        review: action.review.clone(),
+        display_command: match &action.review {
+            Some(review) => review.render(execution.render_command()),
+            None => execution.render_command(),
+        },
         execution,
     }))
 }
@@ -470,6 +563,24 @@ pub(crate) fn resolve_selected_action(
 #[cfg(test)]
 mod tests {
     use super::SuggestedActionExecution;
+
+    #[test]
+    fn canceled_feedback_draft_is_scoped_to_the_displayed_visit() {
+        use super::FeedbackReview::{Document, Plain};
+        let mut action = super::gate_suggested_actions("root", None, None).remove(1);
+        action.review = Some(Plain("child/review/1".into()));
+        let drafts =
+            std::collections::HashMap::from([(action.comment_key("comment"), "first draft")]);
+        assert_eq!(drafts[&action.comment_key("comment")], "first draft");
+        for review in [
+            Plain("child/review/2".into()),
+            Plain("sibling/review/1".into()),
+            Document("child/review/1".into()),
+        ] {
+            action.review = Some(review);
+            assert!(!drafts.contains_key(&action.comment_key("comment")));
+        }
+    }
 
     #[test]
     fn cancel_run_renders_cli_command() {

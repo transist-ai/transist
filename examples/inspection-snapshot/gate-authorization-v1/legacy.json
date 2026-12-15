@@ -1,0 +1,173 @@
+{
+  "kind": "transist.inspection.snapshot",
+  "produced_at_unix_ms": 1800000000004,
+  "root_run_id": "run",
+  "runs": [
+    {
+      "events": [
+        {
+          "event_seq": 1,
+          "event_type": "run_preflight_started",
+          "summary": {},
+          "timestamp_unix_ms": 1796914377952
+        },
+        {
+          "event_seq": 2,
+          "event_type": "run_preflight_completed",
+          "summary": {
+            "blocker_count": 0,
+            "status": "passed",
+            "warning_count": 0
+          },
+          "timestamp_unix_ms": 1796914377981
+        },
+        {
+          "event_seq": 3,
+          "event_type": "step_started",
+          "step_id": "review",
+          "summary": {
+            "execution": 1
+          },
+          "timestamp_unix_ms": 1796914378122
+        },
+        {
+          "event_seq": 4,
+          "event_type": "step_blocked",
+          "step_id": "review",
+          "summary": {
+            "execution": 1,
+            "exit_code": 0,
+            "status": "blocked"
+          },
+          "timestamp_unix_ms": 1796914378233
+        },
+        {
+          "event_seq": 5,
+          "event_type": "run_blocked",
+          "summary": {
+            "status": "blocked"
+          },
+          "timestamp_unix_ms": 1796914378303
+        }
+      ],
+      "failures": [],
+      "gates": [
+        {
+          "created_at_ms": 1796914378057,
+          "decision": {
+            "actor": "fixture-reviewer",
+            "decided_at_ms": 1796914378323,
+            "reason": "GATE_AUTH_PRIVATE_CANARY",
+            "state": "approved"
+          },
+          "decision_history": [
+            {
+              "actor": "fixture-reviewer",
+              "decided_at_ms": 1796914378323,
+              "reason": "GATE_AUTH_PRIVATE_CANARY",
+              "state": "approved"
+            }
+          ],
+          "gate_id": "operator-review",
+          "request_keys": [
+            "gate_id",
+            "review_document_count",
+            "review_documents",
+            "review_request"
+          ],
+          "status": "blocked",
+          "step_id": "review"
+        }
+      ],
+      "last_event_seq": 5,
+      "run_detail_summary": {
+        "blocked_gate_ids": [
+          "operator-review"
+        ],
+        "input_keys": [],
+        "input_presence": {},
+        "input_sources": {},
+        "input_types": {},
+        "step_count": 2,
+        "summary": {
+          "artifact_count": 0,
+          "created_at_ms": 1796914377747,
+          "current_step_id": "review",
+          "evidence_count": 0,
+          "finished_at_ms": 1796914378139,
+          "has_artifacts": false,
+          "has_blocked_gates": true,
+          "has_events": true,
+          "parent_run_id": null,
+          "root_run_id": "run",
+          "run_id": "run",
+          "started_at_ms": 1796914378057,
+          "status": "blocked",
+          "updated_at_ms": 1796914378271,
+          "workflow_id": "reviews",
+          "workflow_version": "0.1.0"
+        }
+      },
+      "run_fingerprint": "bc37f3d67eb760fd11f76ba2d0b345b59b5fd056592767da2fa6d21a37d4fff8",
+      "run_id": "run",
+      "run_summary": {
+        "artifact_count": 0,
+        "created_at_ms": 1796914377747,
+        "current_step_id": "review",
+        "evidence_count": 0,
+        "finished_at_ms": 1796914378139,
+        "has_artifacts": false,
+        "has_blocked_gates": true,
+        "has_events": true,
+        "parent_run_id": null,
+        "root_run_id": "run",
+        "run_id": "run",
+        "started_at_ms": 1796914378057,
+        "status": "blocked",
+        "updated_at_ms": 1796914378271,
+        "workflow_id": "reviews",
+        "workflow_version": "0.1.0"
+      },
+      "step_metrics": [
+        {
+          "blocked_wait_duration_ms": 184,
+          "execution_count": 1,
+          "latest_execution": {
+            "action": "control.gate.manual",
+            "artifact_count": 0,
+            "duration_ms": 0,
+            "evidence_count": 0,
+            "execution": 1,
+            "finished_at_ms": 1796914378139,
+            "run_id": "run",
+            "started_at_ms": 1796914378057,
+            "status": "blocked",
+            "step_id": "review",
+            "step_kind": "control"
+          },
+          "status_counts": {
+            "blocked": 1
+          },
+          "step_id": "review"
+        },
+        {
+          "execution_count": 0,
+          "step_id": "consume"
+        }
+      ]
+    }
+  ],
+  "schema_version": 1,
+  "source_id": "synthetic-gate-source",
+  "sync_policy": {
+    "include_event_payloads": false,
+    "include_gate_request_summary": false,
+    "include_run_detail_full": false,
+    "include_stderr_tail": false,
+    "include_workflow_input_values": false,
+    "mode": "metadata_only"
+  },
+  "tree_fingerprint": "ce35c3f7f33d9201f7113de37ef871d053291cf9a9d3ad09ce77197f95da61f1",
+  "tree_version": 4,
+  "workspace_id": "synthetic-workspace"
+}

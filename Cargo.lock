@@ -3647,6 +3647,7 @@ dependencies = [
  "tempfile",
  "time",
  "transist",
+ "transist-admin",
  "transist-core",
  "transist-protocol",
  "transist-storage-local",

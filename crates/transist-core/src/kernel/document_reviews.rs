@@ -63,7 +63,7 @@ impl RuntimeKernel {
         }))
     }
 
-    fn validate_review_request(
+    pub(super) fn validate_review_request(
         &self,
         step: &transist_protocol::RecipeStep,
         request: &GateReviewRequest,
@@ -117,10 +117,11 @@ impl RuntimeKernel {
         home: &Path,
         root: &str,
         decision: &mut GateDecisionRecord,
+        review_request_id: Option<&str>,
     ) -> Result<()> {
         let store = self.services.run_store.as_ref();
         let Some(run) = store.load_run(&decision.run_id)? else {
-            if decision.review_request.is_some() {
+            if decision.review_request.is_some() || review_request_id.is_some() {
                 bail!("review decision run is missing");
             }
             return Ok(());
@@ -135,7 +136,7 @@ impl RuntimeKernel {
             .map_err(anyhow::Error::msg)?
             .is_empty()
         {
-            if decision.review_request.is_some() {
+            if decision.review_request.is_some() || review_request_id.is_some() {
                 bail!("unexpected gate review request");
             }
             return Ok(());
@@ -175,6 +176,14 @@ impl RuntimeKernel {
             bail!("review request belongs to another run or gate activation");
         }
         self.validate_review_request(step, &request)?;
+        if decision.review_id.is_some() {
+            bail!("--review-id applies to plain feedback only");
+        }
+        let expected = review_request_id
+            .context("document feedback requires --review-request-id from the displayed request")?;
+        if request.id() != expected {
+            bail!("stale document review request; inspect the current request before deciding");
+        }
         if decision
             .review_request
             .as_ref()
@@ -250,6 +259,15 @@ impl RuntimeKernel {
                 .last_result
                 .as_ref()
                 .context("document review approval missing")?;
+            if result
+                .output
+                .get(super::gate_requests::GATE_MODE_SKIP)
+                .is_some()
+            {
+                bail!(
+                    "document review requires signed approval; sign-off was skipped in this home mode"
+                );
+            }
             if state.status != KernelStepStatus::Succeeded
                 || result.status != "success"
                 || result.run_id != run.run_id
@@ -291,7 +309,25 @@ impl RuntimeKernel {
             {
                 bail!("document review was not approved");
             }
-            self.validate_review_decision_history(home, &decision, &review)?;
+            if let Some(id) = result
+                .output
+                .get(super::gate_requests::APPLIED_REQUEST)
+                .and_then(serde_json::Value::as_str)
+            {
+                let accepted = self
+                    .load_accepted_gate_evidence(&run.run_id, id)?
+                    .context("missing_gate_acceptance")?;
+                if accepted.projection()?.1 != decision {
+                    bail!("gate_acceptance_projection_mismatch");
+                }
+            } else {
+                if transist_protocol::runtime::GateKind::from_execution(&step.execution)
+                    == Some(transist_protocol::runtime::GateKind::Signoff)
+                {
+                    bail!("sign-off review requires a verified receipt");
+                }
+                self.validate_review_decision_history(home, &decision, &review)?;
+            }
             let selected = heads
                 .get(&location.binding.document)
                 .context("reviewed document is unpublished")?;
@@ -365,41 +401,33 @@ impl RuntimeKernel {
         Ok(())
     }
 
-    pub(super) fn load_reviewed_gate_decision(
+    pub(super) fn validate_gate_execution_review(
         &self,
         home: &Path,
-        run_id: &str,
-        step: &transist_protocol::RecipeStep,
-        execution: u32,
-        previous: Option<&ExecutionResult>,
+        review: Option<GateReviewRequest>,
+        decision: Option<&(Option<String>, GateDecisionRecord)>,
         output: &mut serde_json::Value,
-    ) -> Result<Option<GateDecisionRecord>> {
-        let review = self.gate_review_request(run_id, step, execution, previous)?;
+    ) -> Result<()> {
         if let Some(review) = &review {
             output["review_request"] = serde_json::to_value(review)?;
         }
-        let decision = load_gate_decision_record(
-            self.services.run_store.as_ref(),
-            home,
-            run_id,
-            &validated_gate_id_for_step(step)?,
-        )?;
-        if let Some(decision) = &decision {
-            if decision.step_id != step.id {
-                bail!("gate decision step identity mismatch");
-            }
+        if let Some((request_id, decision)) = decision {
             if let Some(review) = &review {
-                self.validate_review_decision_history(home, decision, review)?;
+                if request_id.is_none() {
+                    self.validate_review_decision_history(home, decision, review)?;
+                } else if decision.review_request.as_ref() != Some(review) {
+                    bail!("signed decision review mismatch");
+                }
                 output["review_decision"] = serde_json::to_value(decision)?;
             } else if decision.review_request.is_some() {
                 bail!("unexpected document review decision");
             }
         }
-        Ok(decision)
+        Ok(())
     }
 }
 
-fn review_from_result(result: &ExecutionResult) -> Result<Option<GateReviewRequest>> {
+pub(super) fn review_from_result(result: &ExecutionResult) -> Result<Option<GateReviewRequest>> {
     result
         .output
         .get("review_request")

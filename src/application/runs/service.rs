@@ -126,11 +126,6 @@ impl RunService {
         super::run_capabilities_in_home(&self.home_dir, run_id)
     }
 
-    /// Records an approval decision for the current manual gate and resumes the run.
-    pub fn approve_gate(&self, run_id: &str, gate_id: &str) -> Result<RunReport> {
-        self.approve_gate_with_input(run_id, gate_id, GateDecisionInput::default())
-    }
-
     /// Records an approval decision with explicit gate-decision metadata.
     pub fn approve_gate_with_input(
         &self,
@@ -149,11 +144,6 @@ impl RunService {
         )
     }
 
-    /// Records an approval decision for the currently blocked manual gate inferred from the run.
-    pub fn approve_current_gate(&self, run_id: &str) -> Result<RunReport> {
-        self.approve_current_gate_with_input(run_id, GateDecisionInput::default())
-    }
-
     /// Records an approval decision for the current blocked gate with explicit metadata.
     pub fn approve_current_gate_with_input(
         &self,
@@ -168,23 +158,6 @@ impl RunService {
             None,
             GateDecision::Approved,
             input,
-        )
-    }
-
-    /// Records a rejection decision for the current manual gate and resumes the run.
-    pub fn reject_gate(
-        &self,
-        run_id: &str,
-        gate_id: &str,
-        reason: Option<&str>,
-    ) -> Result<RunReport> {
-        self.reject_gate_with_input(
-            run_id,
-            gate_id,
-            GateDecisionInput {
-                reason: reason.map(str::to_string),
-                ..GateDecisionInput::default()
-            },
         )
     }
 
@@ -206,17 +179,6 @@ impl RunService {
         )
     }
 
-    /// Records a rejection decision for the currently blocked manual gate inferred from the run.
-    pub fn reject_current_gate(&self, run_id: &str, reason: Option<&str>) -> Result<RunReport> {
-        self.reject_current_gate_with_input(
-            run_id,
-            GateDecisionInput {
-                reason: reason.map(str::to_string),
-                ..GateDecisionInput::default()
-            },
-        )
-    }
-
     /// Records a rejection decision for the current blocked gate with explicit metadata.
     pub fn reject_current_gate_with_input(
         &self,
@@ -231,23 +193,6 @@ impl RunService {
             None,
             GateDecision::Rejected,
             input,
-        )
-    }
-
-    /// Records a request-changes decision for the current manual gate and resumes the run.
-    pub fn request_changes_gate(
-        &self,
-        run_id: &str,
-        gate_id: &str,
-        reason: Option<&str>,
-    ) -> Result<RunReport> {
-        self.request_changes_gate_with_input(
-            run_id,
-            gate_id,
-            GateDecisionInput {
-                reason: reason.map(str::to_string),
-                ..GateDecisionInput::default()
-            },
         )
     }
 
@@ -266,21 +211,6 @@ impl RunService {
             Some(gate_id),
             GateDecision::RequestChanges,
             input,
-        )
-    }
-
-    /// Records a request-changes decision for the currently blocked manual gate inferred from the run.
-    pub fn request_changes_current_gate(
-        &self,
-        run_id: &str,
-        reason: Option<&str>,
-    ) -> Result<RunReport> {
-        self.request_changes_current_gate_with_input(
-            run_id,
-            GateDecisionInput {
-                reason: reason.map(str::to_string),
-                ..GateDecisionInput::default()
-            },
         )
     }
 
@@ -308,25 +238,6 @@ impl RunService {
     /// re-entry. Used by the detached runner control flow where the foreground
     /// process records the decision and a separate runner process re-enters
     /// the run to consume it.
-    pub fn record_gate_decision(
-        &self,
-        run_id: &str,
-        gate_id: Option<&str>,
-        decision: GateDecision,
-        reason: Option<&str>,
-    ) -> Result<GateDecisionReport> {
-        self.record_gate_decision_with_input(
-            run_id,
-            gate_id,
-            decision,
-            GateDecisionInput {
-                reason: reason.map(str::to_string),
-                ..GateDecisionInput::default()
-            },
-        )
-    }
-
-    /// Persists a manual gate decision without resuming the run, with explicit metadata.
     pub fn record_gate_decision_with_input(
         &self,
         run_id: &str,

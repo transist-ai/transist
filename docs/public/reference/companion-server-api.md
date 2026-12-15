@@ -65,6 +65,24 @@ OpenAPI in the same change.
     classify or redact URL components as host paths.
 - **Central Sync Boundary:** The `transist.inspection.snapshot.v1` envelope is exported by the local library surface and `transist runs snapshot export`. `transist-server` does not ingest or emit that envelope.
 
+Gate history includes an optional `verified` record for decisions backed by a
+valid local receipt. It identifies the request, initial wait, signer credential
+and exact grant. The existing decision time is the runtime's acceptance time.
+Decisions without this record are self-asserted. The companion does not export
+signed files or provide any write route. Use the local CLI to export a receipt.
+
+New gate rows identify the authored `kind` as `feedback` or `signoff`.
+`skipped_standalone` and `skipped_development` mean that a sign-off continued
+without an approval. A skip has no decision or authorization object. Historical
+rows may omit `kind`.
+
+The operator panel suggests direct decisions for a feedback wait. For sign-off,
+it shows request export, offline signing, and signed submission. Set
+`REQUEST_DIGEST` from the export and use `APPROVER_KEY` only on the signing
+machine. Historical waits without a known kind have no suggested actions.
+Feedback commands bind to the review shown in the panel. When a new feedback
+visit starts, previous decisions remain in history, not in the current decision.
+
 ### Timer Fields and Semantics
 
 Run and step metrics expose three timer meanings:

@@ -992,23 +992,43 @@ components:
       additionalProperties: false
       required: [state]
       properties:
+        verified: { $ref: "#/components/schemas/VerifiedGateAuthorization" }
         review_request: { $ref: "#/components/schemas/GateReviewRequest" }
         state: { type: string }
         actor: { type: string, nullable: true }
         reason: { type: string, nullable: true }
         decided_at: { type: string, format: date-time, nullable: true }
+    VerifiedGateAuthorization:
+      type: object
+      additionalProperties: false
+      required: [request_id, execution, key_id, display, grant]
+      properties:
+        request_id: { type: string }
+        execution: { type: integer, minimum: 1 }
+        key_id: { type: string, pattern: '^[a-f0-9]{64}$' }
+        display: { type: string }
+        grant:
+          type: object
+          additionalProperties: false
+          required: [workflow_id, workflow_version, gate_id, decision]
+          properties:
+            workflow_id: { type: string }
+            workflow_version: { type: string }
+            gate_id: { type: string }
+            decision: { type: string, enum: [approved, rejected, request_changes] }
     Gate:
       type: object
       additionalProperties: false
       required: [run_id, gate_id, status, step_id, request_summary, review_documents]
       properties:
+        kind: { type: string, enum: [feedback, signoff] }
         review_documents:
           type: array
           description: Exact request revisions, never refreshed from latest heads. Compact tree rows omit members; follow metadata for member links.
           items: { $ref: "#/components/schemas/ManagedDocument" }
         run_id: { type: string }
         gate_id: { type: string }
-        status: { type: string }
+        status: { type: string, description: "A sign-off mode skip is skipped_standalone or skipped_development and has no current decision." }
         step_id: { type: string }
         created_at: { type: string, format: date-time, nullable: true }
         decision: { $ref: "#/components/schemas/GateDecision" }

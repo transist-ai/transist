@@ -1,0 +1,110 @@
+{
+  "kind": "transist.inspection.snapshot",
+  "produced_at_unix_ms": 1800000000001,
+  "root_run_id": "run",
+  "runs": [
+    {
+      "failures": [],
+      "gates": [
+        {
+          "authorization": {
+            "status": "pending_verified"
+          },
+          "created_at_ms": 1796833295161,
+          "gate_id": "operator-review",
+          "status": "blocked",
+          "step_id": "review"
+        }
+      ],
+      "last_event_seq": 5,
+      "run_detail_summary": {
+        "blocked_gate_ids": [
+          "operator-review"
+        ],
+        "input_keys": [],
+        "input_presence": {},
+        "input_sources": {},
+        "input_types": {},
+        "step_count": 2,
+        "summary": {
+          "artifact_count": 0,
+          "created_at_ms": 1796833294798,
+          "current_step_id": "review",
+          "evidence_count": 0,
+          "finished_at_ms": 1796833295214,
+          "has_artifacts": false,
+          "has_blocked_gates": true,
+          "has_events": true,
+          "parent_run_id": null,
+          "root_run_id": "run",
+          "run_id": "run",
+          "started_at_ms": 1796833295161,
+          "status": "blocked",
+          "updated_at_ms": 1796833295379,
+          "workflow_id": "reviews",
+          "workflow_version": "0.1.0"
+        }
+      },
+      "run_fingerprint": "f1dd2083f578f87ffc975e76e38fd69496cd5df171178bf552bb3c693d5604e6",
+      "run_id": "run",
+      "run_summary": {
+        "artifact_count": 0,
+        "created_at_ms": 1796833294798,
+        "current_step_id": "review",
+        "evidence_count": 0,
+        "finished_at_ms": 1796833295214,
+        "has_artifacts": false,
+        "has_blocked_gates": true,
+        "has_events": true,
+        "parent_run_id": null,
+        "root_run_id": "run",
+        "run_id": "run",
+        "started_at_ms": 1796833295161,
+        "status": "blocked",
+        "updated_at_ms": 1796833295379,
+        "workflow_id": "reviews",
+        "workflow_version": "0.1.0"
+      },
+      "step_metrics": [
+        {
+          "blocked_wait_duration_ms": 182,
+          "execution_count": 1,
+          "latest_execution": {
+            "action": "control.gate.manual",
+            "artifact_count": 0,
+            "duration_ms": 0,
+            "evidence_count": 0,
+            "execution": 1,
+            "finished_at_ms": 1796833295214,
+            "run_id": "run",
+            "started_at_ms": 1796833295161,
+            "status": "blocked",
+            "step_id": "review",
+            "step_kind": "control"
+          },
+          "status_counts": {
+            "blocked": 1
+          },
+          "step_id": "review"
+        },
+        {
+          "execution_count": 0,
+          "step_id": "consume"
+        }
+      ]
+    }
+  ],
+  "schema_version": 1,
+  "source_id": "synthetic-gate-source",
+  "sync_policy": {
+    "include_event_payloads": false,
+    "include_gate_request_summary": false,
+    "include_run_detail_full": false,
+    "include_stderr_tail": false,
+    "include_workflow_input_values": false,
+    "mode": "extended"
+  },
+  "tree_fingerprint": "392512650f1d4055f4c70c2e56b1a70bc17983e96721fc379ed2b852a987fc39",
+  "tree_version": 1,
+  "workspace_id": "synthetic-workspace"
+}

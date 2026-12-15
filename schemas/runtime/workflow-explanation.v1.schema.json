@@ -124,8 +124,8 @@
         }},
         "gate": {
           "type": ["object", "null"], "additionalProperties": false,
-          "required": ["gate_id", "review_documents", "decision_state", "revision_state"],
-          "properties": {"gate_id": {"type": "string"}, "review_documents": {"$ref": "#/$defs/strings"}, "decision_state": {"const": "not_created"}, "revision_state": {"const": "not_created"}}
+          "required": ["kind", "gate_id", "review_documents", "decision_state", "revision_state"],
+          "properties": {"kind": {"enum": ["feedback", "signoff"]}, "gate_id": {"type": "string"}, "review_documents": {"$ref": "#/$defs/strings"}, "decision_state": {"const": "not_created"}, "revision_state": {"const": "not_created"}}
         },
         "gate_decision": {
           "type": ["object", "null"], "additionalProperties": false, "required": ["step", "decision_state", "contract_binding"],

@@ -902,7 +902,7 @@ mod tests {
         RecipeStep {
             id: id.to_string(),
             execution: StepExecutionDescriptor::Control {
-                primitive: "noop".to_string(),
+                primitive: "control.noop".to_string(),
             },
             with: BTreeMap::from([(
                 "helper".to_string(),
@@ -928,6 +928,7 @@ mod tests {
 
     fn recipe(id: &str, source_dir: &Path, steps: Vec<RecipeStep>) -> Recipe {
         Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: WorkflowRef {
                 id: id.to_string(),
@@ -1006,7 +1007,7 @@ id: trusted_same_dir_child
 version: v1
 steps:
   - id: child_asset
-    control: noop
+    control: control.noop
     prompt_file: prompts/child.md
     with:
       helper: source://scripts/child.sh
@@ -1024,7 +1025,7 @@ modules:
     path: child.yaml
 steps:
   - id: root_asset
-    control: noop
+    control: control.noop
     prompt_file: prompts/root.md
   - id: child
     module: child
@@ -1167,7 +1168,7 @@ modules:
     path: child/workflow.yaml
 steps:
   - id: root_asset
-    control: noop
+    control: control.noop
     prompt_file: prompts/root.md
   - id: child
     module: child
@@ -1297,7 +1298,7 @@ id: trusted_child
 version: v1
 steps:
   - id: child_asset
-    control: noop
+    control: control.noop
     prompt_file: prompts/child.md
     with:
       helper: source://scripts/child.sh
@@ -1315,7 +1316,7 @@ modules:
     path: child/workflow.yaml
 steps:
   - id: root_asset
-    control: noop
+    control: control.noop
     prompt_file: prompts/root.md
     with:
       helper: source://scripts/root.sh

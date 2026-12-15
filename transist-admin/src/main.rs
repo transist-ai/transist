@@ -5,7 +5,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
-use transist_admin::{dev, digest, inspect, key, package, sign, verify};
+use transist_admin::{dev, digest, gate, inspect, key, package, sign, verify};
 use transist_core::signature_sidecar_path;
 
 #[derive(Debug, Parser)]
@@ -18,6 +18,11 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Sign a waiting gate decision on an offline administrative machine.
+    Gate {
+        #[command(subcommand)]
+        command: GateCommand,
+    },
     /// Create signing keys and export public trust roots.
     Key {
         #[command(subcommand)]
@@ -42,6 +47,32 @@ enum Command {
     Dev {
         #[command(subcommand)]
         command: DevCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum GateCommand {
+    /// Verify a local receipt offline and optionally compare an independently obtained key.
+    Verify {
+        #[arg(long)]
+        evidence: PathBuf,
+        #[arg(long)]
+        public_key: Option<PathBuf>,
+    },
+    /// Check an independently obtained request digest, review, confirm, and sign.
+    Sign {
+        #[arg(long)]
+        request: PathBuf,
+        #[arg(long)]
+        expected_sha256: String,
+        #[arg(long)]
+        private_key_file: PathBuf,
+        #[arg(long, value_parser = ["approved", "rejected", "request_changes"])]
+        decision: String,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        output: PathBuf,
     },
 }
 
@@ -141,6 +172,37 @@ enum DevCommand {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
+        Command::Gate {
+            command:
+                GateCommand::Verify {
+                    evidence,
+                    public_key,
+                },
+        } => print_json(&gate::verify_gate_evidence(
+            &evidence,
+            public_key.as_deref(),
+        )?),
+        Command::Gate {
+            command:
+                GateCommand::Sign {
+                    request,
+                    expected_sha256,
+                    private_key_file,
+                    decision,
+                    reason,
+                    output,
+                },
+        } => {
+            let decision = serde_json::from_value(serde_json::Value::String(decision))?;
+            gate::sign_gate_decision(
+                &request,
+                &expected_sha256,
+                &private_key_file,
+                decision,
+                &reason,
+                &output,
+            )
+        }
         Command::Key { command } => match command {
             KeyCommand::Generate {
                 name,

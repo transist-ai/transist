@@ -105,8 +105,9 @@ Need a human in the loop? Use `control.gate.manual` to pause the workflow and wa
     gate_id: release-review-gate
 ```
 
-A user would then run `transist runs gate approve <run-id> release-review-gate
---actor <reviewer> --reason <reason>` to unblock the workflow.
+Inspect `transist runs status <run-id>`. To approve this visit, use its suggested
+`transist runs gate approve <run-id> --review-id <review-id>` command.
+`release-review-gate` names the gate across visits; it cannot identify this review.
 
 For exact document review, add `review_documents: [collected]` to the gate's
 `with`, then use a protected read:
@@ -115,6 +116,9 @@ names the gate **step ID in the same lexical recipe**, not `gate_id`. Review the
 exact revision ID, digest, size and content links. A new revision, even with
 identical bytes, needs approval again. Two approvals require two distinct gates;
 document review does not approve arbitrary workspace mutations.
+
+For a document decision, copy the `--review-request-id` from `runs status` or
+read it with the exact request using `runs gate review-request <run-id>`.
 
 ## 4. Reusing Logic with Modules
 

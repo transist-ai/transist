@@ -37,6 +37,110 @@ fn render_with_for_display(
     }
 }
 
+pub(crate) fn gate_audit(
+    store: &LocalInspectionStore,
+    run: &PersistedRunRecord,
+    gate: &InspectionGate,
+    kind: transist_protocol::runtime::GateKind,
+) -> Result<crate::snapshot::GateAudit> {
+    use crate::snapshot::{GateAudit, GateVisit};
+    use transist_core::gate_authorization::{
+        AcceptedGateDecision, VerifiedGateAuthorization, parse_gate_authorization_request,
+    };
+    use transist_protocol::runtime::GateKind;
+    let local = LocalRunStore::new(LocalStorageConfig::new(store.home_dir()));
+    let mut visits = BTreeMap::new();
+    for execution in store.list_step_executions(&run.run_id, &gate.step_id)? {
+        if execution.status != "blocked" {
+            continue;
+        }
+        let result = execution.result.context("missing committed review")?;
+        let mut visit = GateVisit {
+            execution: execution.execution,
+            ..Default::default()
+        };
+        if kind == GateKind::Signoff {
+            let raw = result.output["gate_authorization_request_bytes"]
+                .as_str()
+                .context("missing authorization request")?;
+            let request = parse_gate_authorization_request(raw.as_bytes())?;
+            if request.run_id != run.run_id
+                || request.step_id != gate.step_id
+                || request.gate_id != gate.gate_id
+                || request.workflow_id != run.workflow_id
+                || request.workflow_version != run.workflow_version
+                || request.installation_id != local.gate_installation_id()?
+            {
+                anyhow::bail!("authorization request differs from owning gate");
+            }
+            if request.execution != execution.execution {
+                continue;
+            }
+            if let Some(bytes) =
+                local.load_accepted_gate_decision(&run.run_id, &request.request_id)?
+            {
+                let receipt: AcceptedGateDecision = serde_json::from_slice(&bytes)?;
+                let (_, decision) = receipt.projection()?;
+                if receipt.request != raw {
+                    anyhow::bail!("receipt differs from committed request");
+                }
+                visit.verified = Some(VerifiedGateAuthorization::from_receipt(&receipt, &request));
+                visit.signed_decision = Some(receipt.signed_decision);
+                visit.decision = Some(decision);
+            }
+            visit.request = Some(raw.to_owned());
+            visit.request_id = Some(request.request_id);
+            visit.review_request = request.review_request;
+        } else if let Some(raw) = result.output.get("review_request") {
+            let request: transist_protocol::GateReviewRequest =
+                serde_json::from_value(raw.clone())?;
+            if request.execution != execution.execution {
+                continue;
+            }
+            visit.review_request = Some(request);
+        } else {
+            let id = result.output["review_id"]
+                .as_str()
+                .context("missing review ID")?;
+            if id != format!("{}/{}/{}", run.run_id, gate.step_id, execution.execution) {
+                continue;
+            }
+            visit.review_id = Some(id.to_owned());
+        }
+        visits.insert(visit.execution, visit);
+    }
+    if kind == GateKind::Feedback {
+        for bytes in
+            local.load_gate_decision_history(store.home_dir(), &run.run_id, &gate.gate_id)?
+        {
+            let decision: GateDecisionRecord = serde_json::from_slice(&bytes)?;
+            let ordinal = decision
+                .review_execution()
+                .map_err(anyhow::Error::msg)?
+                .context("missing feedback activation")?;
+            let visit = visits
+                .get_mut(&ordinal)
+                .context("feedback decision has no committed wait")?;
+            if decision.run_id != run.run_id
+                || decision.step_id != gate.step_id
+                || decision.gate_id != gate.gate_id
+                || decision.review_request != visit.review_request
+                || decision.review_id != visit.review_id
+                || visit.decision.is_some()
+            {
+                anyhow::bail!("feedback history does not match the committed review");
+            }
+            visit.decision = Some(decision);
+        }
+    }
+    Ok(GateAudit {
+        workflow_id: run.workflow_id.clone(),
+        workflow_version: run.workflow_version.clone(),
+        kind,
+        visits: visits.into_values().collect(),
+    })
+}
+
 pub(crate) fn build_gates(
     store: &LocalInspectionStore,
     record: &PersistedRunRecord,
@@ -46,7 +150,17 @@ pub(crate) fn build_gates(
         Some(recipe) => recipe,
         None => return Ok(Vec::new()),
     };
-    let all_decisions = store.list_gate_decisions(run_id)?;
+    let mut all_decisions = store.list_gate_decisions(run_id)?;
+    let current_contract =
+        record.gate_contract_version == transist_protocol::runtime::GATE_CONTRACT_VERSION;
+    if current_contract {
+        for d in &all_decisions {
+            d.review_execution()
+                .map_err(anyhow::Error::msg)?
+                .context("missing feedback activation")?;
+        }
+        all_decisions.sort_by_key(|d| d.review_execution().ok().flatten());
+    }
     // Consumed history must still agree with each immutable completion, including
     // when a history file has been removed entirely from the enumeration above.
     for step in &recipe.steps {
@@ -63,7 +177,28 @@ pub(crate) fn build_gates(
                 .and_then(|r| r.output.get("review_decision"))
             {
                 let decision: GateDecisionRecord = serde_json::from_value(value.clone())?;
-                validate_review_decision(store, &recipe, run_id, &decision)?;
+                if let Some(id) = execution
+                    .result
+                    .as_ref()
+                    .and_then(|r| r.output.get("applied_gate_request_id"))
+                    .and_then(serde_json::Value::as_str)
+                {
+                    let local = LocalRunStore::new(LocalStorageConfig::new(store.home_dir()));
+                    let raw = local
+                        .load_accepted_gate_decision(run_id, id)?
+                        .context("signed review evidence missing")?;
+                    let accepted: transist_core::gate_authorization::AcceptedGateDecision =
+                        serde_json::from_slice(&raw)?;
+                    let (request, projection) = accepted.projection()?;
+                    if request.request_id != id
+                        || request.installation_id != local.gate_installation_id()?
+                        || projection != decision
+                    {
+                        anyhow::bail!("signed review differs from its immutable acceptance");
+                    }
+                } else {
+                    validate_review_decision(store, &recipe, run_id, &decision)?;
+                }
             }
         }
     }
@@ -74,6 +209,7 @@ pub(crate) fn build_gates(
             .entry(record.gate_id.clone())
             .or_default()
             .push(InspectionGateDecision {
+                verified: None,
                 review_request: record.review_request.clone(),
                 state: normalize_gate_decision(&record.decision).to_string(),
                 actor: record.actor.clone(),
@@ -81,29 +217,121 @@ pub(crate) fn build_gates(
                 decided_at_ms: record.decided_at_ms,
             });
     }
-    for entries in history_by_gate.values_mut() {
-        entries.sort_by_key(|entry| entry.decided_at_ms.unwrap_or(0));
+    let mut decisions = BTreeMap::<String, Vec<GateDecisionRecord>>::new();
+    for decision in all_decisions {
+        decisions
+            .entry(decision.gate_id.clone())
+            .or_default()
+            .push(decision);
     }
-    let mut latest_by_gate: BTreeMap<String, GateDecisionRecord> = BTreeMap::new();
-    for record in all_decisions {
-        let ts = record.decided_at_ms.unwrap_or(0);
-        match latest_by_gate.get(&record.gate_id) {
-            Some(existing) if existing.decided_at_ms.unwrap_or(0) >= ts => {}
-            _ => {
-                latest_by_gate.insert(record.gate_id.clone(), record);
-            }
+    let local = LocalRunStore::new(LocalStorageConfig::new(store.home_dir()));
+    let mut verified_by_request = BTreeMap::new();
+    for (id, raw) in local.list_accepted_gate_decisions(run_id)? {
+        use transist_core::gate_authorization::{AcceptedGateDecision, VerifiedGateAuthorization};
+        let accepted: AcceptedGateDecision = serde_json::from_slice(&raw)?;
+        let (request, projection) = accepted.projection()?;
+        if request.request_id != id
+            || request.run_id != run_id
+            || request.installation_id != local.gate_installation_id()?
+            || !recipe.steps.iter().any(|step| {
+                is_manual_gate_step(step)
+                    && step.id == request.step_id
+                    && gate_id_for_step(step) == request.gate_id
+            })
+        {
+            anyhow::bail!("invalid gate acceptance identity");
+        }
+        let view = InspectionGateDecision {
+            verified: Some(VerifiedGateAuthorization::from_receipt(&accepted, &request)),
+            review_request: projection.review_request,
+            state: normalize_gate_decision(&projection.decision).into(),
+            actor: projection.actor,
+            reason: projection.reason,
+            decided_at_ms: projection.decided_at_ms,
+        };
+        history_by_gate
+            .entry(request.gate_id.clone())
+            .or_default()
+            .push(view.clone());
+        verified_by_request.insert(id, (request, view));
+    }
+    for entries in history_by_gate.values_mut() {
+        if current_contract {
+            entries.sort_by_key(|entry| entry.verified.as_ref().map(|v| v.execution));
+        } else {
+            entries.sort_by_key(|entry| entry.decided_at_ms.unwrap_or(0));
         }
     }
-    let decisions = latest_by_gate;
 
     let mut gates = Vec::new();
     for step in &recipe.steps {
-        if !is_manual_gate_step(step) {
+        let Some(kind) = transist_protocol::runtime::GateKind::from_execution(&step.execution)
+        else {
             continue;
-        }
+        };
         let gate_id = gate_id_for_step(step);
         let step_state = record.steps.get(&step.id);
-        let decision = decisions.get(&gate_id);
+        let skip = if kind == transist_protocol::runtime::GateKind::Signoff {
+            step_state
+                .and_then(|state| state.last_result.as_ref())
+                .and_then(|result| {
+                    match result
+                        .output
+                        .get(transist_core::GATE_MODE_SKIP)
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        Some("standalone") => Some("skipped_standalone"),
+                        Some("development") => Some("skipped_development"),
+                        _ => None,
+                    }
+                })
+        } else {
+            None
+        };
+        let mut current_request = None;
+        let mut applied_request = None;
+        if let Some(state) = step_state
+            && let Some(result) = &state.last_result
+        {
+            if result.status == "blocked" {
+                current_request = match result
+                    .output
+                    .get("gate_authorization_request_bytes")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    Some(raw) => Some(raw.as_bytes().to_vec()),
+                    None => local.load_upgraded_gate_request(run_id, &step.id)?,
+                }
+                .map(|raw| {
+                    transist_core::gate_authorization::parse_gate_authorization_request(&raw)
+                })
+                .transpose()?;
+            }
+            applied_request = result
+                .output
+                .get("applied_gate_request_id")
+                .and_then(serde_json::Value::as_str);
+        }
+        let selected_request = current_request
+            .as_ref()
+            .map(|request| request.request_id.as_str())
+            .or(applied_request);
+        let verified_decision = selected_request
+            .and_then(|id| verified_by_request.get(id))
+            .filter(|(request, _)| {
+                request.step_id == step.id
+                    && request.gate_id == gate_id
+                    && current_request
+                        .as_ref()
+                        .is_none_or(|current| current == request)
+            })
+            .map(|(_, decision)| decision.clone());
+        let candidates = decisions.get(&gate_id).into_iter().flatten();
+        let decision = if current_contract {
+            None
+        } else {
+            candidates.clone().max_by_key(|d| d.decided_at_ms)
+        };
         let document_gate = !transist_protocol::gate_review_documents(step)
             .map_err(anyhow::Error::msg)?
             .is_empty();
@@ -132,7 +360,7 @@ pub(crate) fn build_gates(
             .filter(|(key, _)| {
                 !matches!(
                     key.as_str(),
-                    "review_request" | "review_document_count" | "review_decision"
+                    "review_request" | "review_document_count" | "review_decision" | "review_id"
                 )
             })
             .map(|(key, value)| {
@@ -142,6 +370,16 @@ pub(crate) fn build_gates(
                 )
             })
             .collect();
+        if kind == transist_protocol::runtime::GateKind::Feedback
+            && !document_gate
+            && let Some(id) = step_state
+                .filter(|state| state.status == KernelStepStatus::Blocked)
+                .and_then(|state| state.last_result.as_ref())
+                .and_then(|result| result.output.get("review_id"))
+                .and_then(serde_json::Value::as_str)
+        {
+            request_summary.insert("review_id".into(), KernelValue::String(id.to_owned()));
+        }
         let mut current_review = None;
         if let Some(state) = step_state.filter(|_| document_gate) {
             let executions = store.list_step_executions(run_id, &step.id)?;
@@ -190,13 +428,84 @@ pub(crate) fn build_gates(
                 current_review = Some(request);
             }
         }
+        // A completion follows its committed wait. The operator's timestamp can
+        // move backwards, so it cannot identify which visit was completed.
+        let decision = if current_contract && kind == transist_protocol::runtime::GateKind::Feedback
+        {
+            let mut plain_id = None;
+            if !document_gate
+                && let Some(state) = step_state
+                && let Some(result) = &state.last_result
+            {
+                if result.status == "blocked" {
+                    plain_id = result
+                        .output
+                        .get("review_id")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned);
+                } else if result.output.get("decision").is_some() {
+                    let executions = store.list_step_executions(run_id, &step.id)?;
+                    let committed = executions
+                        .iter()
+                        .find(|e| e.execution == result.execution)
+                        .and_then(|e| e.result.as_ref())
+                        .context("missing feedback completion")?;
+                    if committed.output != result.output {
+                        anyhow::bail!("feedback projection differs from committed completion");
+                    }
+                    plain_id = executions
+                        .into_iter()
+                        .filter(|e| {
+                            e.status == "blocked"
+                                && e.execution > state.activation_executions_baseline
+                                && e.execution < result.execution
+                        })
+                        .max_by_key(|e| e.execution)
+                        .and_then(|e| e.result)
+                        .and_then(|r| r.output.get("review_id")?.as_str().map(str::to_owned));
+                }
+            }
+            let mut matching = candidates.filter(|d| {
+                d.step_id == step.id
+                    && d.run_id == run_id
+                    && if document_gate {
+                        current_review.is_some() && d.review_request == current_review
+                    } else {
+                        plain_id.is_some() && d.review_id == plain_id
+                    }
+            });
+            let selected = matching.next();
+            if matching.next().is_some() {
+                anyhow::bail!("ambiguous feedback for current review");
+            }
+            if !document_gate
+                && let Some(result) = step_state.and_then(|state| state.last_result.as_ref())
+                && result.output.get("decision").is_some()
+            {
+                let d = selected.context("missing completed feedback history")?;
+                let output = &result.output;
+                if output["decision"] != d.decision
+                    || output["actor"] != serde_json::json!(d.actor)
+                    || output["actor_source"] != serde_json::json!(d.actor_source)
+                    || output["reason"] != serde_json::json!(d.reason)
+                    || output["decided_at_ms"] != serde_json::json!(d.decided_at_ms)
+                {
+                    anyhow::bail!("feedback history differs from committed completion");
+                }
+            }
+            selected
+        } else {
+            decision
+        };
         let decision = decision.filter(|decision| {
             !document_gate
                 || current_review
                     .as_ref()
                     .is_some_and(|request| decision.review_request.as_ref() == Some(request))
         });
-        let status = if document_gate && current_review.is_none() {
+        let status = if let Some(skip) = skip {
+            skip.into()
+        } else if document_gate && current_review.is_none() {
             match step_state.map(|s| s.status) {
                 Some(KernelStepStatus::Failed) => "failed".into(),
                 Some(KernelStepStatus::Canceled) => "canceled".into(),
@@ -206,17 +515,29 @@ pub(crate) fn build_gates(
             status
         };
         gates.push(InspectionGate {
+            kind: (recipe.gate_contract_version
+                == transist_protocol::runtime::GATE_CONTRACT_VERSION)
+                .then_some(kind),
             gate_id: gate_id.clone(),
             status,
             step_id: step.id.clone(),
             created_at_ms: step_state.and_then(|state| state.started_at_ms),
-            decision: decision.map(|decision| InspectionGateDecision {
-                review_request: decision.review_request.clone(),
-                state: normalize_gate_decision(&decision.decision).to_string(),
-                actor: decision.actor.clone(),
-                reason: decision.reason.clone(),
-                decided_at_ms: decision.decided_at_ms,
-            }),
+            decision: if skip.is_some() {
+                None
+            } else {
+                verified_decision.or_else(|| {
+                    decision
+                        .filter(|_| selected_request.is_none())
+                        .map(|decision| InspectionGateDecision {
+                            verified: None,
+                            review_request: decision.review_request.clone(),
+                            state: normalize_gate_decision(&decision.decision).to_string(),
+                            actor: decision.actor.clone(),
+                            reason: decision.reason.clone(),
+                            decided_at_ms: decision.decided_at_ms,
+                        })
+                })
+            },
             decision_history: history_by_gate.get(&gate_id).cloned().unwrap_or_default(),
             request_summary,
         });
@@ -294,7 +615,9 @@ fn validate_review_decision(
         let Some(result) = &execution.result else {
             continue;
         };
-        if result.output.get("review_request") != Some(&request_value) {
+        if result.output.get("review_request") != Some(&request_value)
+            || result.output.get("applied_gate_request_id").is_some()
+        {
             continue;
         }
         if result.output.get("decision").is_some() || result.output.get("review_decision").is_some()
@@ -326,7 +649,7 @@ pub(crate) fn is_manual_gate_step(step: &RecipeStep) -> bool {
     matches!(
         &step.execution,
         transist_protocol::StepExecutionDescriptor::Control { primitive }
-            if primitive == "control.gate.manual"
+            if transist_protocol::runtime::GateKind::from_primitive(primitive).is_some()
     )
 }
 

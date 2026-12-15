@@ -68,24 +68,147 @@ steps:
 }
 
 fn write_trusted_gate_workflow(root: &Path) -> Result<PathBuf> {
+    write_trusted_gate_workflow_with_control(root, "control.gate.manual")
+}
+
+fn write_trusted_gate_workflow_with_control(root: &Path, control: &str) -> Result<PathBuf> {
     let workflow = root.join("trusted-gate-workflow.yaml");
     fs::write(
         &workflow,
-        r#"schema: transist.flow.v1
+        format!(
+            r#"schema: transist.flow.v1
 id: trusted.source
 version: v1
 steps:
   - id: review
-    control: control.gate.manual
+    control: {control}
     with:
       gate_id: review
-"#,
+"#
+        ),
     )?;
     sign_workflow(&workflow, "trusted.source", "v1")?;
     Ok(workflow)
 }
 
+#[test]
+fn gate_split_signoff_forced_trust_does_not_override_skip_or_allow_mode_change() -> Result<()> {
+    let temp = tempdir()?;
+    let home = transist::repo_local_home_dir(temp.path());
+    transist::init_home_dir_with_mode(&home, transist::RuntimeOperatingMode::Standalone)?;
+    import_test_trust_root(&home, temp.path())?;
+    let ctx = TransistContext::with_home(temp.path(), &home);
+    let path = write_trusted_gate_workflow_with_control(temp.path(), "control.gate.signoff")?;
+    ctx.compile_flow_file_with_trust(&path, true)?;
+    for run in ["skip", "changed-mode"] {
+        ctx.prepare_workflow_with_trust(
+            "trusted.source@v1",
+            Some(run),
+            Default::default(),
+            true,
+            false,
+        )?;
+    }
+    assert_eq!(ctx.run_started_run("skip")?.status, "success");
+    let run = serde_json::to_value(ctx.runs_show("skip")?)?;
+    assert_eq!(
+        run["steps"]["review"]["last_result"]["output"]["gate_mode_skip"],
+        "standalone"
+    );
+    let config = fs::read_to_string(home.join("config.yaml"))?;
+    fs::write(
+        home.join("config.yaml"),
+        config
+            .replace("mode: standalone", "mode: governed")
+            .replace("profile: permissive", "profile: allowlist"),
+    )?;
+    let state_path = ctx.run_root("changed-mode")?.join("state.json");
+    let before = fs::read(&state_path)?;
+    let error = ctx.run_started_run("changed-mode").unwrap_err();
+    assert!(
+        format!("{error:#}").contains("sign-off home mode changed"),
+        "{error:#}"
+    );
+    assert_eq!(fs::read(state_path)?, before);
+    Ok(())
+}
+
+#[test]
+fn gate_split_feedback_accepts_direct_decision_with_forced_trust() -> Result<()> {
+    let temp = tempdir()?;
+    let repo = temp.path();
+    let home = transist::repo_local_home_dir(repo);
+    transist::init_home_dir_with_mode(&home, transist::RuntimeOperatingMode::Standalone)?;
+    import_test_trust_root(&home, repo)?;
+    let ctx = TransistContext::with_home(repo, &home);
+    ctx.compile_flow_file_with_trust(&write_trusted_gate_workflow(repo)?, true)?;
+    ctx.prepare_workflow_with_trust(
+        "trusted.source@v1",
+        Some("trusted-run"),
+        Default::default(),
+        true,
+        false,
+    )?;
+    let restarted = TransistContext::with_home(repo, &home);
+    assert_eq!(restarted.run_started_run("trusted-run")?.status, "blocked");
+    assert!(!restarted.gate_authorization_required("trusted-run")?);
+    assert!(
+        restarted
+            .gate_authorization_request("trusted-run", None)
+            .is_err()
+    );
+    let report = restarted.approve_current_gate_with_input(
+        "trusted-run",
+        GateDecisionInput {
+            review_id: restarted.current_feedback_review_id("trusted-run")?,
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(report.status, "success");
+    assert!(!home.join("policy/approvers.json").exists());
+    Ok(())
+}
+
+#[test]
+fn gate_split_feedback_routes_governed_child_with_root_grant() -> Result<()> {
+    let temp = tempdir()?;
+    let (home, ctx) = prepare_governed_nested_gate(temp.path())?;
+    let run = "feedback-parent";
+    assert_eq!(
+        ctx.launch_workflow_with_trust(
+            "governed_root@v1",
+            Some(run),
+            Default::default(),
+            true,
+            false
+        )?
+        .status,
+        "blocked"
+    );
+    assert!(!ctx.gate_authorization_required(run)?);
+    let accepted = ctx.record_gate_decision_with_input(
+        run,
+        None,
+        transist::GateDecision::Approved,
+        GateDecisionInput {
+            review_id: ctx.current_feedback_review_id(run)?,
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(accepted.root_run_id, run);
+    assert_eq!(ctx.run_started_run(run)?.status, "success");
+    assert!(!home.join("policy/approvers.json").exists());
+    Ok(())
+}
+
 fn prepare_governed_nested_gate(root: &Path) -> Result<(PathBuf, TransistContext)> {
+    prepare_governed_nested_gate_with_control(root, "control.gate.manual")
+}
+
+fn prepare_governed_nested_gate_with_control(
+    root: &Path,
+    control: &str,
+) -> Result<(PathBuf, TransistContext)> {
     let home_dir = transist::repo_local_home_dir(root);
     transist::init_home_dir_with_mode(&home_dir, transist::RuntimeOperatingMode::Governed)?;
     import_test_trust_root(&home_dir, root)?;
@@ -132,15 +255,17 @@ policy:
     let child = child_dir.join("workflow.yaml");
     fs::write(
         &child,
-        r#"schema: transist.module.v1
+        format!(
+            r#"schema: transist.module.v1
 id: governed_child
 version: v1
 steps:
   - id: review
-    control: control.gate.manual
+    control: {control}
     with:
       gate_id: review
-"#,
+"#
+        ),
     )?;
     let workflow = root.join("workflow.yaml");
     fs::write(
@@ -213,6 +338,8 @@ steps:
 
 fn gate_decision_input(reason: &str) -> GateDecisionInput {
     GateDecisionInput {
+        review_id: None,
+        review_request_id: None,
         actor: Some("reviewer@example.com".to_string()),
         actor_source: Some("test".to_string()),
         reason: Some(reason.to_string()),
@@ -687,9 +814,116 @@ steps:
 }
 
 #[test]
-fn governed_nested_gate_requests_and_decisions_use_root_workflow_grant() -> Result<()> {
+fn gate_split_signoff_governed_nested_decisions_and_recovery() -> Result<()> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use ed25519_dalek::{Signer, SigningKey};
+    use transist_core::gate_authorization::{
+        gate_authorization_request_digest as digest, gate_decision_signing_message,
+        parse_gate_authorization_request,
+    };
+    use transist_protocol::gate_authorization::{
+        GateDecisionPayload, GateOutcome, SIGNED_GATE_DECISION_SCHEMA_V1 as SCHEMA,
+        SignedGateDecision,
+    };
+    use transist_storage_local::approver_registry::{
+        ApproverGrant, ApproverUpdate, LockedApproverRegistry,
+    };
     let temp = tempdir()?;
-    let (_home_dir, context) = prepare_governed_nested_gate(temp.path())?;
+    let (home_dir, context) =
+        prepare_governed_nested_gate_with_control(temp.path(), "control.gate.signoff")?;
+    let key = SigningKey::from_bytes(&[129; 32]);
+    let public = key.verifying_key().to_bytes();
+    let key_id = digest(&public);
+    LockedApproverRegistry::open(&home_dir)?.update(
+        "reviewer",
+        ApproverUpdate::Register {
+            display: "Test reviewer".into(),
+            key: transist_core::TrustRootRecord {
+                schema: transist_core::TRUST_ROOT_SCHEMA_V1.into(),
+                name: "reviewer".into(),
+                key_id: key_id.clone(),
+                public_key: STANDARD.encode(public),
+            },
+        },
+    )?;
+    let decide = |run_id: &str, outcome: GateOutcome| -> Result<_> {
+        let raw = context.gate_authorization_request(run_id, Some("review"))?;
+        let request = parse_gate_authorization_request(&raw)?;
+        assert_eq!(
+            request.permitted_decisions,
+            [GateOutcome::Approved, GateOutcome::Rejected]
+        );
+        let grant = ApproverGrant {
+            workflow_id: request.workflow_id.clone(),
+            workflow_version: request.workflow_version.clone(),
+            gate_id: request.gate_id.clone(),
+            decision: outcome,
+        };
+        let payload = serde_json::to_vec(&GateDecisionPayload {
+            schema: SCHEMA.into(),
+            request_id: request.request_id,
+            request_sha256: digest(&raw),
+            installation_id: request.installation_id,
+            run_id: request.run_id,
+            gate_id: request.gate_id,
+            key_id: key_id.clone(),
+            decision: outcome,
+            reason: "Synthetic governed review".into(),
+            signed_at_ms: 123,
+        })?;
+        let signature = key.sign(&gate_decision_signing_message(&payload));
+        let wire = serde_json::to_vec(&SignedGateDecision {
+            schema: SCHEMA.into(),
+            payload: STANDARD.encode(payload),
+            signature: STANDARD.encode(signature.to_bytes()),
+        })?;
+        if outcome == GateOutcome::RequestChanges {
+            let error = context.record_signed_gate_decision(&wire).unwrap_err();
+            assert!(format!("{error:#}").contains("only approved or rejected"));
+            return context.run_started_run(run_id);
+        }
+        if outcome == GateOutcome::Rejected {
+            let error = context.record_signed_gate_decision(&wire).unwrap_err();
+            assert!(format!("{error:#}").contains("gate_approver_not_authorized"));
+            LockedApproverRegistry::open(&home_dir)?
+                .update("reviewer", ApproverUpdate::Grant(grant))?;
+        } else {
+            let workflow = if run_id == "deep-nested-approve" {
+                "governed_deep_root@v1"
+            } else {
+                "governed_root@v1"
+            };
+            transist::approver_registry::update_grants(
+                &home_dir,
+                "reviewer",
+                workflow,
+                None,
+                &[GateOutcome::Approved],
+                false,
+            )?;
+            assert!(
+                LockedApproverRegistry::open(&home_dir)?
+                    .show("reviewer")
+                    .unwrap()
+                    .grants
+                    .contains(&grant)
+            );
+        }
+        if run_id == "nested-approve" {
+            use transist_storage_local::fault_injection as faults;
+            faults::set(faults::FAULT_GATE_AFTER_ACCEPTANCE);
+            let lost = context.submit_signed_gate_decision(&wire);
+            faults::clear();
+            assert!(lost.is_err());
+        }
+        let accepted = context.record_signed_gate_decision(&wire)?.value;
+        assert_eq!(context.record_signed_gate_decision(&wire)?.value, accepted);
+        if run_id == "deep-nested-approve" {
+            LockedApproverRegistry::open(&home_dir)?.update("reviewer", ApproverUpdate::Remove)?;
+            assert_eq!(context.record_signed_gate_decision(&wire)?.value, accepted);
+        }
+        context.run_started_run(run_id)
+    };
 
     for run_id in ["nested-approve", "nested-reject", "nested-request-changes"] {
         let blocked = context.launch_workflow_with_trust(
@@ -700,33 +934,32 @@ fn governed_nested_gate_requests_and_decisions_use_root_workflow_grant() -> Resu
             false,
         )?;
         assert_eq!(blocked.status, "blocked");
+        assert!(
+            context
+                .approve_current_gate_with_input(run_id, Default::default())
+                .is_err()
+        );
     }
 
-    let approved = context.approve_gate_with_input(
-        "nested-approve",
-        "review",
-        gate_decision_input("approved"),
-    )?;
+    let approved = decide("nested-approve", GateOutcome::Approved)?;
     assert_eq!(approved.status, "success");
 
-    let rejected = context.reject_gate_with_input(
-        "nested-reject",
-        "review",
-        gate_decision_input("rejected"),
-    )?;
+    let rejected = decide("nested-reject", GateOutcome::Rejected)?;
     assert_eq!(rejected.status, "failed");
 
-    let changed = context.request_changes_gate_with_input(
-        "nested-request-changes",
-        "review",
-        gate_decision_input("changes requested"),
+    let changed = decide("nested-request-changes", GateOutcome::RequestChanges)?;
+    assert_eq!(changed.status, "blocked");
+
+    let config = fs::read_to_string(home_dir.join("config.yaml"))?;
+    fs::write(
+        home_dir.join("config.yaml"),
+        config.replace("mode: governed", "mode: standalone"),
     )?;
-    assert_eq!(changed.run_id, "nested-request-changes");
-    let child = serde_json::Value::from(context.runs_show("nested-request-changes__child")?);
-    assert_eq!(
-        child["steps"]["review"]["last_result"]["output"]["decision"],
-        "request_changes"
-    );
+    let error = context
+        .run_started_run("nested-request-changes")
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("sign-off home mode changed"));
+    fs::write(home_dir.join("config.yaml"), config)?;
 
     let deep = context.launch_workflow_with_trust(
         "governed_deep_root@v1",
@@ -736,11 +969,7 @@ fn governed_nested_gate_requests_and_decisions_use_root_workflow_grant() -> Resu
         false,
     )?;
     assert_eq!(deep.status, "blocked");
-    let deep_approved = context.approve_gate_with_input(
-        "deep-nested-approve",
-        "review",
-        gate_decision_input("approved through validated deep lineage"),
-    )?;
+    let deep_approved = decide("deep-nested-approve", GateOutcome::Approved)?;
     assert_eq!(deep_approved.status, "success");
     Ok(())
 }

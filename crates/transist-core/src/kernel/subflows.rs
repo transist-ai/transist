@@ -59,6 +59,7 @@ impl RuntimeKernel {
         let status = if let Some(record) =
             load_run_record(self.services.run_store.as_ref(), &child_run_id)?
         {
+            record.require_gate_contract()?;
             let rebound = match bind_recipe_inputs(recipe, provided_child_inputs.clone()) {
                 Ok(inputs) => inputs,
                 Err(error) => {
@@ -814,7 +815,13 @@ fn run_tree_has_pending_gate_decision(
     let Ok(Some(record)) = load_run_record(store, run_id) else {
         return false;
     };
+    if !record.pending_feedback_cleanup.is_empty() {
+        return true;
+    }
     record.steps.values().any(|step| {
+        if super::gate_requests::has_signed_gate_receipt(store, step) {
+            return true;
+        }
         step.last_result
             .as_ref()
             .and_then(|result| result.output.get("child_run_id"))
@@ -840,6 +847,7 @@ mod tests {
 
     fn minimal_recipe(id: &str, version: &str) -> Recipe {
         Recipe {
+            gate_contract_version: transist_protocol::runtime::GATE_CONTRACT_VERSION,
             schema: "transist.recipe.v1".to_string(),
             workflow: transist_protocol::WorkflowRef {
                 id: id.to_string(),

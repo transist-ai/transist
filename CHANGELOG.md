@@ -3,6 +3,21 @@
 ## [Unreleased]
 
 - **Breaking:** Removed the `development` runtime mode. Replace `--mode development` with `--mode standalone` in scripts. For an existing home, change only `runtime.mode` in `config.yaml` from `development` to `standalone`, then run `transist --home <path> policy validate`. `home init` does not overwrite existing configuration. Historical run records retain their original mode.
+- `control.gate.manual` records direct feedback. Actor identity is optional;
+  only Request changes requires a comment.
+- Feedback decisions require `--review-id` for plain feedback or
+  `--review-request-id` for document feedback. Reuse the same ID on retry.
+- `control.gate.signoff` requires signed approval or rejection in governed mode.
+  Standalone mode records a skip and continues.
+- Offline signing uses exact grants and supports receipt export. Identical signed
+  submissions reuse the original receipt, including after key removal.
+- `approvers grant` and `revoke` support independent `--all-signoffs` and
+  `--all-decisions` selectors. Grants apply only to the selected workflow version.
+- Central inspection receives gate history, comments, reviewer identities and signed evidence with key fingerprints. Review order no longer depends on timestamps.
+- Definitions must replace `with.verified_authorization`. Old runs remain
+  inspectable but cannot execute under the new gate contract.
+
+See the [gate handbook](docs/public/handbook/03-inspection-and-recovery/03-manual-gates.md) for adoption and recovery.
 
 ## [0.1.6] — Run Inspection and Document Review
 

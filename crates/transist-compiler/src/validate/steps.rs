@@ -11,7 +11,7 @@ use super::{
 };
 use crate::WorkflowDefinitionSnapshot;
 use crate::compile::GATE_DECISION_META_KEY;
-use crate::compile::gates::effective_gate_id;
+use crate::compile::gates::authored_gate_kind;
 use crate::compile::skills::build_skill_bundle;
 use crate::flow::{Flow, FlowStep};
 use anyhow::{Context, Result, bail};
@@ -84,6 +84,14 @@ pub(crate) fn validate_step(
         validate_no_set_field(step, step_idx, "control")?;
         validate_no_plugin_version_field(step, step_idx, "control")?;
         let control = step.control.as_deref().unwrap_or_default().trim();
+        if !control.is_empty()
+            && !transist_protocol::runtime::is_supported_control_primitive(control)
+        {
+            bail!(
+                "step '{}': unsupported control primitive '{control}'",
+                step.id
+            );
+        }
         if control.is_empty() {
             bail!("flow.steps[{step_idx}].control is required");
         }
@@ -240,25 +248,11 @@ fn validate_gate_decision_step(
         );
     };
     let gate_step = &flow.steps[gate_idx];
-    if gate_step.control.as_deref().map(str::trim) != Some("control.gate.manual") {
+    if authored_gate_kind(gate_step).is_none() {
         bail!(
-            "flow.steps[{step_idx}] '{}' gate_decision.step '{}' must reference a control.gate.manual step",
+            "flow.steps[{step_idx}] '{}' gate_decision.step '{}' must reference a control.gate.manual or control.gate.signoff step",
             step.id,
             binding.step
-        );
-    }
-    let gate_id = effective_gate_id(gate_step)?;
-    if let Some(conflicting_step) = flow.steps.iter().find(|candidate| {
-        candidate.id != gate_step.id
-            && candidate.control.as_deref().map(str::trim) == Some("control.gate.manual")
-            && effective_gate_id(candidate).ok().as_deref() == Some(gate_id.as_str())
-    }) {
-        bail!(
-            "flow.steps[{step_idx}] '{}' gate_decision.step '{}' resolves to gate_id '{}' which is also used by manual gate step '{}'",
-            step.id,
-            binding.step,
-            gate_id,
-            conflicting_step.id
         );
     }
     let PromptValidationMode::Home(home_dir) = mode else {

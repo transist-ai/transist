@@ -45,6 +45,7 @@ transist = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+transist-admin = { workspace = true }
 assert_cmd = { workspace = true }
 tempfile = { workspace = true }
 transist-core = { workspace = true }

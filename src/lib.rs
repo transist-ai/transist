@@ -16,7 +16,15 @@ mod runtime_process;
 mod trust;
 mod trusted_execution;
 mod workflow_explanation;
+pub use transist_core::GateDisposition;
+pub use transist_core::gate_authorization::MAX_SIGNED_DECISION_BYTES;
+pub use transist_core::gate_authorization::VerifiedGateAuthorization;
+pub use transist_core::gate_authorization::gate_authorization_request_digest;
+pub use transist_core::gate_authorization::parse_gate_authorization_request;
 pub use transist_protocol::explanation::WorkflowExplanation;
+pub use transist_protocol::gate_authorization::GateOutcome;
+pub use transist_protocol::runtime::GateKind;
+pub mod approver_registry;
 pub use workflow_explanation::{
     explain_workflow_file, render_workflow_explanation, resolve_workflow_explanation_home,
 };

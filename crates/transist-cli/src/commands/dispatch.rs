@@ -11,8 +11,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::IsTerminal;
 use std::io::Write;
+use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -21,9 +21,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 use crate::cli::{
-    Cli, CliOutputFormat, CliUiMode, Commands, EvidenceSubcommand, GateSubcommand, HomeSubcommand,
-    InspectionSyncMode, PluginSubcommand, PolicySubcommand, RunsLeaseSubcommand, RunsSubcommand,
-    SnapshotSubcommand, TrustSubcommand, WorkflowSubcommand,
+    ApproverSubcommand, Cli, CliOutputFormat, CliUiMode, Commands, EvidenceSubcommand,
+    GateSubcommand, HomeSubcommand, InspectionSyncMode, PluginSubcommand, PolicySubcommand,
+    RunsLeaseSubcommand, RunsSubcommand, SnapshotSubcommand, TrustSubcommand, WorkflowSubcommand,
 };
 use crate::commands::workflow_promotion::{serialized_validation, stage_bound_validation};
 use crate::commands::workflow_reports::{render_authorization_summary, render_check_summary};
@@ -37,6 +37,65 @@ use crate::pager::{self, RenderedTerminalBlock};
 use crate::prompt::{PromptUi, run_with_loading_feedback};
 use crate::runner::spawn_and_attach;
 use crate::runner::{RunnerAction, run_runner_loop};
+
+fn dispatch_approvers(
+    home: &Path,
+    prompt: &mut dyn PromptUi,
+    command: ApproverSubcommand,
+) -> Result<()> {
+    use transist::approver_registry::{self, ApproverUpdate};
+    let (id, update) = match command {
+        ApproverSubcommand::List => {
+            return emit_json_output(
+                prompt,
+                "transist approvers list",
+                &approver_registry::list(home)?,
+            );
+        }
+        ApproverSubcommand::Show { id } => {
+            return emit_json_output(
+                prompt,
+                "transist approvers show",
+                &approver_registry::show(home, &id)?,
+            );
+        }
+        ApproverSubcommand::Register {
+            id,
+            display,
+            public_key,
+        } => (
+            id,
+            ApproverUpdate::Register {
+                display,
+                key: public_key,
+            },
+        ),
+        command @ (ApproverSubcommand::Grant { .. } | ApproverSubcommand::Revoke { .. }) => {
+            let revoke = matches!(command, ApproverSubcommand::Revoke { .. });
+            let (ApproverSubcommand::Grant { id, grant }
+            | ApproverSubcommand::Revoke { id, grant }) = command
+            else {
+                unreachable!()
+            };
+            let changed = approver_registry::update_grants(
+                home,
+                &id,
+                &grant.workflow,
+                grant.gate.as_deref(),
+                grant.decisions(),
+                revoke,
+            )?;
+            return emit_json_output(prompt, "transist approvers", &changed);
+        }
+        ApproverSubcommand::Disable { id } => (id, ApproverUpdate::Disable),
+        ApproverSubcommand::Remove { id } => (id, ApproverUpdate::Remove),
+        ApproverSubcommand::ReplaceKey { id, public_key } => {
+            (id, ApproverUpdate::ReplaceKey(public_key))
+        }
+    };
+    let entry = approver_registry::update(home, &id, update)?;
+    emit_json_output(prompt, "transist approvers", &entry)
+}
 
 #[allow(clippy::too_many_arguments)]
 fn export_run_snapshot(
@@ -284,6 +343,9 @@ pub(crate) fn dispatch(
                 bail!("'transist policy show' requires --effective")
             }
         },
+        Some(Commands::Approvers { command }) => {
+            dispatch_approvers(&resolved.effective_home, prompt, command)?;
+        }
         Some(Commands::Trust { command }) => match command {
             TrustSubcommand::Import { trust_root_file } => {
                 let imported = context.import_trust_root(&trust_root_file)?;
@@ -880,8 +942,99 @@ pub(crate) fn dispatch(
                     return Ok(0);
                 }
                 RunsSubcommand::Gate { command } => {
-                    let (run_id, gate_id, actor, reason, decision) = match command {
+                    let feedback = match command {
+                        GateSubcommand::ReviewId { run_id } => {
+                            let id = context
+                                .current_feedback_review_id(&run_id)?
+                                .context("not waiting for plain feedback")?;
+                            emit_json_output(
+                                prompt,
+                                "transist runs gate review-id",
+                                &serde_json::json!({"review_id":id}),
+                            )?;
+                            return Ok(0);
+                        }
+                        GateSubcommand::ReviewRequest { run_id } => {
+                            let request = context
+                                .current_document_review_request(&run_id)?
+                                .context("not waiting for document feedback")?;
+                            emit_json_output(
+                                prompt,
+                                "transist runs gate review-request",
+                                &serde_json::json!({"review_request_id": request.id(), "review_request": request}),
+                            )?;
+                            return Ok(0);
+                        }
+                        GateSubcommand::Evidence {
+                            run_id,
+                            request_id,
+                            output,
+                        } => {
+                            let bytes =
+                                context.gate_authorization_evidence(&run_id, &request_id)?;
+                            fs::OpenOptions::new()
+                                .write(true)
+                                .create_new(true)
+                                .open(&output)?
+                                .write_all(&bytes)?;
+                            return Ok(0);
+                        }
+                        GateSubcommand::Submit { signed_file } => {
+                            let mut bytes = Vec::new();
+                            fs::File::open(signed_file)?
+                                .take((transist::MAX_SIGNED_DECISION_BYTES + 1) as u64)
+                                .read_to_end(&mut bytes)?;
+                            let outcome = context.submit_signed_gate_decision(&bytes)?;
+                            let (accepted, root) = outcome.value;
+                            let (request, record) = accepted.projection()?;
+                            emit_json_output(
+                                prompt,
+                                "transist runs gate submit",
+                                &serde_json::json!({
+                                    "request_id": request.request_id, "run_id": request.run_id,
+                                    "gate_id": request.gate_id, "decision": record.decision,
+                                    "accepted_at_ms": accepted.accepted_at_ms, "new_acceptance": root.is_some(),
+                                }),
+                            )?;
+                            if let Some(warning) = outcome.lease_release_warning {
+                                eprintln!(
+                                    "warning: gate decision committed with a lease release warning: {}",
+                                    warning.message
+                                );
+                            }
+                            if let Some(root) = root {
+                                let reentry = (|| {
+                                    let action = reentry_runner_action_for_run(&context, &root)?;
+                                    execute_runner_action(&context, prompt, &action, ui_mode)
+                                })();
+                                reentry.with_context(|| {
+                                    format!("decision accepted; re-entry failed for run '{root}'")
+                                })?;
+                            }
+                            return Ok(0);
+                        }
+                        GateSubcommand::Request {
+                            run_id,
+                            gate_id,
+                            output,
+                        } => {
+                            let bytes =
+                                context.gate_authorization_request(&run_id, gate_id.as_deref())?;
+                            fs::OpenOptions::new()
+                                .write(true)
+                                .create_new(true)
+                                .open(&output)?
+                                .write_all(&bytes)?;
+                            emit_json_output(
+                                prompt,
+                                "transist runs gate request",
+                                &serde_json::json!({"sha256": transist::gate_authorization_request_digest(&bytes)}),
+                            )?;
+                            return Ok(0);
+                        }
                         GateSubcommand::Approve {
+                            review_id,
+                            review_request_id,
                             run_id,
                             gate_id,
                             actor,
@@ -891,9 +1044,13 @@ pub(crate) fn dispatch(
                             gate_id,
                             actor,
                             reason,
+                            review_id,
+                            review_request_id,
                             transist::GateDecision::Approved,
                         ),
                         GateSubcommand::Reject {
+                            review_id,
+                            review_request_id,
                             run_id,
                             gate_id,
                             actor,
@@ -903,9 +1060,13 @@ pub(crate) fn dispatch(
                             gate_id,
                             actor,
                             reason,
+                            review_id,
+                            review_request_id,
                             transist::GateDecision::Rejected,
                         ),
                         GateSubcommand::RequestChanges {
+                            review_id,
+                            review_request_id,
                             run_id,
                             gate_id,
                             actor,
@@ -915,14 +1076,33 @@ pub(crate) fn dispatch(
                             gate_id,
                             actor,
                             reason,
+                            review_id,
+                            review_request_id,
                             transist::GateDecision::RequestChanges,
                         ),
                     };
+                    let (run_id, gate_id, actor, reason, review_id, review_request_id, decision) =
+                        feedback;
+                    if context.waiting_gate_disposition(&run_id)?
+                        != transist::GateDisposition::FeedbackWait
+                    {
+                        bail!(
+                            "verified gate decision required: use 'transist runs gate request', 'transist-admin gate sign', then 'transist runs gate submit'"
+                        );
+                    }
                     let gate_result = context.record_gate_decision_with_input(
                         &run_id,
                         gate_id.as_deref(),
                         decision,
-                        resolve_gate_decision_input(&context, actor.as_deref(), reason.as_deref())?,
+                        transist::GateDecisionInput {
+                            review_id,
+                            review_request_id,
+                            ..resolve_gate_decision_input(
+                                &context,
+                                actor.as_deref(),
+                                reason.as_deref(),
+                            )?
+                        },
                     )?;
                     if let Some(warning) = &gate_result.lease_release_warning {
                         eprintln!(
@@ -2069,19 +2249,19 @@ fn resolve_gate_decision_input(
     reason_flag: Option<&str>,
 ) -> Result<transist::GateDecisionInput> {
     let actor_env = std::env::var("TRANSIST_ACTOR").ok();
-    let reason_env = std::env::var("TRANSIST_REASON").ok();
     let config_actor = load_gate_actor_from_home_config(context.home_dir())?;
     let user_settings_actor = transist::load_user_gate_actor()?;
     let (actor, actor_source, reason) = resolve_gate_decision_input_sources(
         actor_flag,
         reason_flag,
         actor_env.as_deref(),
-        reason_env.as_deref(),
         config_actor.as_deref(),
         user_settings_actor.as_deref(),
     );
 
     Ok(transist::GateDecisionInput {
+        review_id: None,
+        review_request_id: None,
         actor,
         actor_source,
         reason,
@@ -2093,47 +2273,29 @@ fn resolve_gate_decision_input_sources(
     actor_flag: Option<&str>,
     reason_flag: Option<&str>,
     actor_env: Option<&str>,
-    reason_env: Option<&str>,
     config_actor: Option<&str>,
     user_settings_actor: Option<&str>,
 ) -> (Option<String>, Option<String>, Option<String>) {
     let actor_flag = normalize_optional_string(actor_flag);
     let reason_flag = normalize_optional_string(reason_flag);
     let actor_env = normalize_optional_string(actor_env);
-    let reason_env = normalize_optional_string(reason_env);
     let config_actor = normalize_optional_string(config_actor);
     let user_settings_actor = normalize_optional_string(user_settings_actor);
 
     if let Some(actor) = actor_flag {
-        return (
-            Some(actor),
-            Some("flag".to_string()),
-            reason_flag.or(reason_env),
-        );
+        return (Some(actor), Some("flag".to_string()), reason_flag);
     }
     if let Some(actor) = actor_env {
-        return (
-            Some(actor),
-            Some("env".to_string()),
-            reason_flag.or(reason_env),
-        );
+        return (Some(actor), Some("env".to_string()), reason_flag);
     }
     if let Some(actor) = config_actor {
-        return (
-            Some(actor),
-            Some("config".to_string()),
-            reason_flag.or(reason_env),
-        );
+        return (Some(actor), Some("config".to_string()), reason_flag);
     }
     if let Some(actor) = user_settings_actor {
-        return (
-            Some(actor),
-            Some("user-settings".to_string()),
-            reason_flag.or(reason_env),
-        );
+        return (Some(actor), Some("user-settings".to_string()), reason_flag);
     }
 
-    (None, None, reason_flag.or(reason_env))
+    (None, None, reason_flag)
 }
 
 fn normalize_optional_string(value: Option<&str>) -> Option<String> {
@@ -3579,7 +3741,6 @@ mod tests {
             Some("flag@example.com"),
             Some("because"),
             Some("env@example.com"),
-            Some("env-reason"),
             Some("config@example.com"),
             Some("user@example.com"),
         );
@@ -3591,19 +3752,17 @@ mod tests {
             None,
             None,
             Some("env@example.com"),
-            Some("env-reason"),
             Some("config@example.com"),
             Some("user@example.com"),
         );
         assert_eq!(resolved.0.as_deref(), Some("env@example.com"));
         assert_eq!(resolved.1.as_deref(), Some("env"));
-        assert_eq!(resolved.2.as_deref(), Some("env-reason"));
+        assert_eq!(resolved.2, None);
 
         let resolved = resolve_gate_decision_input_sources(
             None,
             Some("cli-reason"),
             None,
-            Some("env-reason"),
             Some("config@example.com"),
             Some("user@example.com"),
         );
@@ -3615,7 +3774,6 @@ mod tests {
             None,
             Some("cli-reason"),
             None,
-            Some("env-reason"),
             None,
             Some("user@example.com"),
         );

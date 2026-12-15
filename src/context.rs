@@ -34,6 +34,163 @@ pub struct TransistContext {
 }
 
 impl TransistContext {
+    /// Reads verified evidence for the owning run for explicit local export only.
+    pub fn gate_authorization_evidence(&self, run_id: &str, request_id: &str) -> Result<Vec<u8>> {
+        use transist_core::RunStorePort;
+        let home = self.home_dir();
+        let store = transist_storage_local::LocalRunStore::new(
+            transist_storage_local::LocalStorageConfig::new(home),
+        );
+        let raw = store
+            .load_accepted_gate_decision(run_id, request_id)?
+            .ok_or_else(|| anyhow::anyhow!("gate acceptance evidence unavailable"))?;
+        let receipt: transist_core::gate_authorization::AcceptedGateDecision =
+            serde_json::from_slice(&raw)
+                .map_err(|_| anyhow::anyhow!("invalid gate acceptance evidence"))?;
+        let (request, _) = receipt.verify()?;
+        if request.request_id != request_id
+            || request.run_id != run_id
+            || request.installation_id != store.gate_installation_id()?
+        {
+            anyhow::bail!("gate evidence does not belong to this run or installation");
+        }
+        Ok(raw)
+    }
+
+    /// Reads the effective verification requirement of the current blocked gate.
+    pub fn gate_authorization_required(&self, run_id: &str) -> Result<bool> {
+        Ok(self.waiting_gate_disposition(run_id)? == transist_core::GateDisposition::SignedWait)
+    }
+
+    /// Returns the ID to retain with a plain feedback submission; document and signed waits return None.
+    pub fn current_feedback_review_id(&self, run_id: &str) -> Result<Option<String>> {
+        Ok(crate::application::runs::resolve_blocked_gate(self.home_dir(), run_id)?.review_id)
+    }
+
+    /// Reads the document request for the current feedback review, including a waiting child.
+    pub fn current_document_review_request(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<transist_protocol::GateReviewRequest>> {
+        let target = crate::application::runs::resolve_blocked_gate(self.home_dir(), run_id)?;
+        let Some(request) = target.review_request else {
+            return Ok(None);
+        };
+        // Inspection validates the original immutable execution and pinned revisions.
+        let gates = self
+            .inspection()
+            .list_gates(&target.run_id)?
+            .unwrap_or_default();
+        let expected = KernelValue::from_json(serde_json::to_value(&request)?);
+        if !gates.iter().any(|gate| {
+            gate.kind == Some(transist_protocol::runtime::GateKind::Feedback)
+                && gate.step_id == target.step_id
+                && gate.gate_id == target.gate_id
+                && gate.status == "blocked"
+                && gate.request_summary.get("review_request") == Some(&expected)
+        }) {
+            anyhow::bail!("document review differs from the committed waiting request");
+        }
+        Ok(Some(request))
+    }
+
+    /// Reads the runtime disposition of the current gate, including a contained wait.
+    pub fn waiting_gate_disposition(&self, run_id: &str) -> Result<transist_core::GateDisposition> {
+        let target = crate::application::runs::resolve_blocked_gate(self.home_dir(), run_id)?;
+        crate::composition::default_runtime_kernel(
+            &self.router_cache,
+            self.repo_root(),
+            self.home_dir(),
+        )?
+        .gate_disposition_for_run(&target.run_id, &target.step_id)
+    }
+
+    /// Accepts a signed decision and returns a root to re-enter on first acceptance only.
+    pub fn submit_signed_gate_decision(
+        &self,
+        raw: &[u8],
+    ) -> Result<
+        transist_core::KernelOperationOutcome<(
+            transist_core::gate_authorization::AcceptedGateDecision,
+            Option<String>,
+        )>,
+    > {
+        self.kernel_for_signed_gate(raw)?
+            .submit_signed_gate_decision(self.home_dir(), raw)
+    }
+
+    /// Checks that a candidate decision names the currently displayed wait; does not accept it.
+    pub fn preview_signed_gate_target(
+        &self,
+        run_id: &str,
+        raw: &[u8],
+    ) -> Result<transist_protocol::gate_authorization::GateDecisionPayload> {
+        use transist_core::gate_authorization::{
+            parse_signed_gate_decision, verify_gate_decision_context,
+        };
+        let target = crate::application::runs::resolve_blocked_gate(self.home_dir(), run_id)?;
+        let signed = parse_signed_gate_decision(raw)?;
+        let request = crate::composition::default_runtime_kernel(
+            &self.router_cache,
+            self.repo_root(),
+            self.home_dir(),
+        )?
+        .gate_authorization_request(&target.run_id, &target.step_id, &target.gate_id)?;
+        verify_gate_decision_context(&signed, &request).map_err(|_| {
+            anyhow::anyhow!("Signed file does not match the gate currently waiting on this screen.")
+        })?;
+        Ok(signed.payload().clone())
+    }
+
+    /// Records a verified decision without starting or resuming execution.
+    #[doc(hidden)]
+    pub fn record_signed_gate_decision(
+        &self,
+        raw: &[u8],
+    ) -> Result<
+        transist_core::KernelOperationOutcome<
+            transist_core::gate_authorization::AcceptedGateDecision,
+        >,
+    > {
+        self.kernel_for_signed_gate(raw)?
+            .record_signed_gate_decision(self.home_dir(), raw)
+    }
+
+    fn kernel_for_signed_gate(&self, raw: &[u8]) -> Result<transist_core::RuntimeKernel> {
+        let decision = transist_core::gate_authorization::parse_signed_gate_decision(raw)?;
+        crate::application::runs::execution::kernel_for_run_with_local_only(
+            self.home_dir(),
+            self.repo_root(),
+            &self.router_cache,
+            &decision.payload().run_id,
+            false,
+        )
+    }
+
+    /// Reads the exact local bytes for the current gate request, resolving contained runs.
+    #[doc(hidden)]
+    pub fn gate_authorization_request(
+        &self,
+        run_id: &str,
+        gate_id: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        let target = crate::application::runs::resolve_blocked_gate(self.home_dir(), run_id)?;
+        if gate_id.is_some_and(|id| id != target.gate_id) {
+            anyhow::bail!("requested gate is not currently waiting");
+        }
+        let kernel = crate::composition::default_runtime_kernel(
+            &self.router_cache,
+            self.repo_root(),
+            self.home_dir(),
+        )?;
+        kernel.export_gate_authorization_request(
+            self.home_dir(),
+            &target.run_id,
+            &target.step_id,
+            &target.gate_id,
+        )
+    }
+
     /// Creates a context with a per-repository home outside the workspace.
     pub fn repo_local(repo_root: impl Into<PathBuf>) -> Self {
         let repo_root = repo_root.into();
@@ -115,6 +272,31 @@ impl TransistContext {
         let inspection = self.inspection();
         let metrics = self.metrics();
         crate::InspectionSnapshotBuilder::new(inspection.query_port(), metrics.query_port())
+            .build(request)
+    }
+
+    /// Builds central inspection evidence from local history without exporting reviewer keys.
+    pub fn central_gate_snapshot(
+        &self,
+        request: &crate::InspectionSnapshotRequest,
+    ) -> Result<Option<crate::InspectionSnapshotEnvelope>> {
+        let inspection = self.inspection();
+        let metrics = self.metrics();
+        crate::InspectionSnapshotBuilder::new(inspection.query_port(), metrics.query_port())
+            .with_managed_gate_status()
+            .with_central_gate_audit()
+            .build(request)
+    }
+
+    /// Builds the managed outbound projection with gate authorization status and no gate evidence.
+    pub fn managed_gate_status_snapshot(
+        &self,
+        request: &crate::InspectionSnapshotRequest,
+    ) -> Result<Option<crate::InspectionSnapshotEnvelope>> {
+        let inspection = self.inspection();
+        let metrics = self.metrics();
+        crate::InspectionSnapshotBuilder::new(inspection.query_port(), metrics.query_port())
+            .with_managed_gate_status()
             .build(request)
     }
 
@@ -647,10 +829,6 @@ impl TransistContext {
     pub fn run_capabilities(&self, run_id: &str) -> Result<crate::RunCapabilityReport> {
         self.runs.run_capabilities(run_id)
     }
-    /// Records an approval decision for the current manual gate and resumes the run.
-    pub fn approve_gate(&self, run_id: &str, gate_id: &str) -> Result<RunReport> {
-        self.runs.approve_gate(run_id, gate_id)
-    }
 
     /// Records an approval decision with explicit gate-decision metadata and resumes the run.
     pub fn approve_gate_with_input(
@@ -661,10 +839,6 @@ impl TransistContext {
     ) -> Result<RunReport> {
         self.runs.approve_gate_with_input(run_id, gate_id, input)
     }
-    /// Records an approval decision for the currently blocked manual gate inferred from the run.
-    pub fn approve_current_gate(&self, run_id: &str) -> Result<RunReport> {
-        self.runs.approve_current_gate(run_id)
-    }
 
     /// Records an approval decision for the current gate with explicit metadata and resumes the run.
     pub fn approve_current_gate_with_input(
@@ -673,15 +847,6 @@ impl TransistContext {
         input: GateDecisionInput,
     ) -> Result<RunReport> {
         self.runs.approve_current_gate_with_input(run_id, input)
-    }
-    /// Records a rejection decision for the current manual gate and resumes the run.
-    pub fn reject_gate(
-        &self,
-        run_id: &str,
-        gate_id: &str,
-        reason: Option<&str>,
-    ) -> Result<RunReport> {
-        self.runs.reject_gate(run_id, gate_id, reason)
     }
 
     /// Records a rejection decision with explicit metadata and resumes the run.
@@ -693,10 +858,6 @@ impl TransistContext {
     ) -> Result<RunReport> {
         self.runs.reject_gate_with_input(run_id, gate_id, input)
     }
-    /// Records a rejection decision for the currently blocked manual gate inferred from the run.
-    pub fn reject_current_gate(&self, run_id: &str, reason: Option<&str>) -> Result<RunReport> {
-        self.runs.reject_current_gate(run_id, reason)
-    }
 
     /// Records a rejection decision for the current gate with explicit metadata and resumes the run.
     pub fn reject_current_gate_with_input(
@@ -705,15 +866,6 @@ impl TransistContext {
         input: GateDecisionInput,
     ) -> Result<RunReport> {
         self.runs.reject_current_gate_with_input(run_id, input)
-    }
-    /// Records a request-changes decision for the current manual gate and resumes the run.
-    pub fn request_changes_gate(
-        &self,
-        run_id: &str,
-        gate_id: &str,
-        reason: Option<&str>,
-    ) -> Result<RunReport> {
-        self.runs.request_changes_gate(run_id, gate_id, reason)
     }
 
     /// Records a request-changes decision with explicit metadata and resumes the run.
@@ -726,14 +878,6 @@ impl TransistContext {
         self.runs
             .request_changes_gate_with_input(run_id, gate_id, input)
     }
-    /// Records a request-changes decision for the currently blocked manual gate inferred from the run.
-    pub fn request_changes_current_gate(
-        &self,
-        run_id: &str,
-        reason: Option<&str>,
-    ) -> Result<RunReport> {
-        self.runs.request_changes_current_gate(run_id, reason)
-    }
 
     /// Records a request-changes decision for the current gate with explicit metadata and resumes the run.
     pub fn request_changes_current_gate_with_input(
@@ -743,17 +887,6 @@ impl TransistContext {
     ) -> Result<RunReport> {
         self.runs
             .request_changes_current_gate_with_input(run_id, input)
-    }
-    /// Persists a manual gate decision **without** resuming the run.
-    pub fn record_gate_decision(
-        &self,
-        run_id: &str,
-        gate_id: Option<&str>,
-        decision: crate::application::runs::GateDecision,
-        reason: Option<&str>,
-    ) -> Result<crate::application::runs::GateDecisionReport> {
-        self.runs
-            .record_gate_decision(run_id, gate_id, decision, reason)
     }
 
     /// Persists a manual gate decision without resuming the run, with explicit metadata.

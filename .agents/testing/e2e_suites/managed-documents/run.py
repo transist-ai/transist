@@ -390,6 +390,15 @@ def run_shell_review_case(runtime: str, base: Path) -> None:
             f"review run did not reach {expected}: {state_file.read_text()}"
         )
 
+    def request_id(expected: dict) -> str:
+        """Use only the request matching the revisions inspected by this fixture."""
+        shown = json.loads(command(
+            prefix + ["runs", "gate", "review-request", "review", "--format", "json"],
+            workspace,
+        ))
+        assert shown["review_request"] == expected
+        return shown["review_request_id"]
+
     first = settled("blocked", 1)
     assert first["steps"]["implement"]["executions"] == 0
     request = first["steps"]["review"]["last_result"]["output"]["review_request"]
@@ -399,6 +408,7 @@ def run_shell_review_case(runtime: str, base: Path) -> None:
         + [
             "runs", "gate", "request-changes", "review", "plan-review", "--actor",
             "Fixture Reviewer", "--reason", "R2 synthetic feedback",
+            "--review-request-id", request_id(request),
         ],
         workspace,
     )
@@ -417,6 +427,7 @@ def run_shell_review_case(runtime: str, base: Path) -> None:
         + [
             "runs", "gate", "approve", "review", "plan-review", "--actor",
             "Fixture Reviewer", "--reason", "R2 approved",
+            "--review-request-id", request_id(r2),
         ],
         workspace,
     )
