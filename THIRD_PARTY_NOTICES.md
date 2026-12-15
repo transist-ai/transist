@@ -5211,7 +5211,7 @@ Used by:
 - `serde 1.0.229`
 - `serde_core 1.0.229`
 - `serde_derive 1.0.229`
-- `serde_json 1.0.154`
+- `serde_json 1.0.157`
 - `serde_urlencoded 0.7.1`
 - `shlex 2.0.1`
 - `syn 2.0.119`
