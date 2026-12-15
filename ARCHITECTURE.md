@@ -45,7 +45,7 @@ binaries.
   creates private trust material.
 - Governed homes automatically require trusted workflow/plugin verification for
   install, prepare, workflow run, resume, replay, cleanup, and preflight.
-  On standalone or development homes, trusted execution is opt-in via
+  On standalone homes, trusted execution is opt-in via
   `--trusted-execution` on workflows install, plugins install, prepare, workflow run,
   run, and `runs preflight`.
 - Local-only execution is opt-in via `--local-only`, denying steps whose

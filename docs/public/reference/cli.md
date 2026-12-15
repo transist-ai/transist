@@ -273,7 +273,7 @@ In a governed home, `install` requires `--package` and verifies the package's
 workflow, assets, digest, detached signature, and imported trust root. It does
 not bind inputs, check readiness, create policy, or create a run.
 
-In standalone and development homes, `--path` installs an unsigned authored
+In standalone homes, `--path` installs an unsigned authored
 source for local authoring only. Trusted installation always uses `--package`.
 
 ```bash
@@ -427,7 +427,7 @@ transist runs snapshot export run-123 --source-id src_example --workspace-id exa
 
 ### `workflows run <id@version> [--run-ref <run-id>] [--input <key=value>]... [--inputs-file <path>] [--trusted-execution] [--local-only] [--readiness-file <readiness.json>] [--max-age <seconds>]`
 
-The most common way to run a workflow from a compiled workflow reference. `run <id@version>` expects the compiled recipe to already exist in the local registry. In standalone or development homes, install authored source with `transist workflows install --path <path>`; governed homes install a signed package with `transist workflows install --package <directory>`. `run` then rechecks readiness, prepares, and executes the run in one go. When the workflow version is `v0`, the CLI prints a warning banner to stderr before execution continues.
+The most common way to run a workflow from a compiled workflow reference. `run <id@version>` expects the compiled recipe to already exist in the local registry. In standalone homes, install authored source with `transist workflows install --path <path>`; governed homes install a signed package with `transist workflows install --package <directory>`. `run` then rechecks readiness, prepares, and executes the run in one go. When the workflow version is `v0`, the CLI prints a warning banner to stderr before execution continues.
 
 ```bash
 # Install the workflow into the local registry first
@@ -449,7 +449,7 @@ Workflows without `workspace` retain the legacy CLI-directory fallback.
 
 In the fullscreen TUI, running follows workflow selection with a fresh
 execution-mode step, then run-reference and input steps. Governed homes select
-trusted execution automatically; standalone and development homes preselect
+trusted execution automatically; standalone homes preselect
 standard execution. The TUI shows progress while validating and
 preparing the run. Passing validation continues to live preparation without an extra review modal;
 blocked validation opens the searchable concise summary with the same grouped
@@ -525,7 +525,7 @@ commands; governed homes require trusted installation.
 It also shows installed workflow IDs and versions as a read-only inventory.
 Use the CLI for workflow lifecycle work. In governed homes, create the package
 with `transist-admin workflow package` and publish it with `transist workflows
-install`; use `transist workflows install` for standalone or development
+install`; use `transist workflows install` for standalone
 homes. The dashboard supports workflow runs, run browsing and recovery,
 local Preferences, refresh, and quit. Its Problems view derives read-only
 runtime findings from local state and opens a diagnostic for the selected item.
@@ -905,13 +905,13 @@ Initializes a new Transist home directory. With no `--home` flag and no
 `TRANSIST_HOME`, the home is the per-user default
 (`${XDG_STATE_HOME:-$HOME/.local/state}/transist`), recorded as the
 persisted user home. New homes default to governed execution and the
-`allowlist` policy profile. Use `--mode standalone` or `--mode development`
+`allowlist` policy profile. Use `--mode standalone`
 only for an explicitly selected non-governed home. Idempotent: safe to run on
 an already-initialized home; an existing `config.yaml` is never rewritten.
 See [Runtime Modes](runtime-modes.md) before selecting a non-governed home.
 
 ```bash
-transist home init [--mode governed|standalone|development]
+transist home init [--mode governed|standalone]
 ```
 
 Governed homes require exact capability grants and automatically require trusted

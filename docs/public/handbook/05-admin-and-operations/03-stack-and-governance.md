@@ -35,9 +35,8 @@ defaults to `governed` for regular controlled operation.
 | --- | --- | --- |
 | `governed` | Regular controlled delivery | Requires allowlist policy, trusted plugin/workflow verification, and exact grants before dispatch. |
 | `standalone` | Temporary local evaluation | Permissive baseline for isolated, explicitly non-governed work. |
-| `development` | Local development and tests | Permissive baseline with visibly recorded development posture. |
 
-Standalone and development homes remain local-first, single-machine, and free of
+Standalone homes remain local-first, single-machine, and free of
 mandatory central orchestration. They must not be used to bypass a governed
 signature, trust, or policy failure. `--local-only` is a per-run locality ceiling,
 not a mode or trust grant.

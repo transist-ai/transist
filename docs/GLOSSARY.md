@@ -249,7 +249,7 @@ trusted workflow/plugin verification before lifecycle or recovery execution.
 ## Capability Enforcement
 
 The persisted operator-visible posture showing whether exact capability grants
-were `enforced` or explicitly `bypassed` by a standalone/development home.
+were `enforced` or explicitly `bypassed` by a standalone home.
 
 ## Capability Request
 
@@ -285,7 +285,7 @@ does not prove live readiness. See
 
 The code-lifecycle operation that verifies and persists an immutable workflow
 package in governed/trusted homes or an unsigned source workflow in standalone
-or development homes. Installation does not bind inputs, evaluate readiness,
+homes. Installation does not bind inputs, evaluate readiness,
 grant authority, or create a run.
 
 ## Authority Projection

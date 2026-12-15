@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Breaking:** Removed the `development` runtime mode. Replace `--mode development` with `--mode standalone` in scripts. For an existing home, change only `runtime.mode` in `config.yaml` from `development` to `standalone`, then run `transist --home <path> policy validate`. `home init` does not overwrite existing configuration. Historical run records retain their original mode.
+
 ## [0.1.6] — Run Inspection and Document Review
 
 - Open stderr directly from a failed step when it was captured, and page

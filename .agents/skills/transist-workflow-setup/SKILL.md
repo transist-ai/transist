@@ -179,7 +179,7 @@ private key.
    ```
 
     Trusted installation in every mode uses `--package`. A direct source path is
-    unsigned standalone/development authoring only; it is not a shortcut for a
+    unsigned standalone authoring only; it is not a shortcut for a
     governed delivery.
 8. A failed readiness or pre-dispatch check returns `run_created: false` and
    creates no run, locator, event, or artifact. After preparation creates a

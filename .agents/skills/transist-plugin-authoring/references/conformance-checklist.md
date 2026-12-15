@@ -27,7 +27,7 @@ validation block success. Preparation still checks live readiness before birth.
 4. Confirm workflow-level validation:
     - install the plugin before validating the workflow
     - `transist workflows check --path <flow.yaml>` for authored checks
-    - install the governed workflow package before prospective checks; source `--path` installation is unsigned standalone/development authoring only
+    - install the governed workflow package before prospective checks; source `--path` installation is unsigned standalone authoring only
     - `transist workflows check <id@version> --inputs-file <inputs.json> --output readiness.json` before run birth; the report must contain `run_created: false`
     - `transist workflows authorize <id>@<version>` with the same repeatable `--input key=value` arguments or `--inputs-file <inputs.json>` only for exact missing authority, then rerun the check
     - `transist workflows run <id@version> [--run-ref <run-ref>] --readiness-file readiness.json` for the normal happy path

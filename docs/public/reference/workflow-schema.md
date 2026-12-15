@@ -213,7 +213,7 @@ authority beyond the canonical runtime-owned workspace.
 - Runtime trust roots: `transist trust import <trust-root-file>` stores trusted public keys under `<home>/trust/keys/<key_id>.pub`, `transist trust inspect <key-id>` loads one record, `transist trust export <key-id> --output <path|->` re-emits one stored record, and `transist trust remove <key-id> --yes` removes one local record for future verification only.
 - `transist-admin workflow sign <flow.yaml> --private-key-file <private-key-file>` writes the default
   sidecar; `--output <signature-file>` overrides that location. This direct
-  sidecar flow is standalone/development compatibility behavior. Governed
+  sidecar flow is standalone compatibility behavior. Governed
   delivery uses package-contained signature material and
   `transist workflows install --package <package-directory>`; the runtime does
   not select an external workflow signature during governed installation.

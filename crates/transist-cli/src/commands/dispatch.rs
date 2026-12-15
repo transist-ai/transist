@@ -1538,7 +1538,7 @@ fn resolve_workflow_install_source(
         }
         (Some(_), None) if governed || trusted_execution => {
             bail!(
-                "governed or trusted workflow installation requires --package; --path is limited to unsigned standalone/development installation"
+                "governed or trusted workflow installation requires --package; --path is limited to unsigned standalone installation"
             )
         }
         (Some(path), None) => Ok(path),

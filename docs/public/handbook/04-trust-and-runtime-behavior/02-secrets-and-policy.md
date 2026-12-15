@@ -32,8 +32,8 @@ Transist replaces every exact raw secret substring and detected padded or unpadd
 - "Only allow these logical secret refs before provider lookup."
 
 New homes use governed, default-deny execution. Permissive policy is available
-only when an operator explicitly initializes or configures standalone or
-development mode; that choice is visible in run state and inspection output.
+only when an operator explicitly initializes or configures standalone mode;
+that choice is visible in run state and inspection output.
 
 Local policy can restrict workflow refs, adapters, plugins, plugin actions, and logical secret refs:
 

@@ -6,7 +6,6 @@ Transist now parses an explicit `runtime.mode` from `config.yaml`.
 
 - `standalone`: explicit operator-selected local mode. It may use permissive policy and records that capability enforcement was bypassed.
 - `governed`: fail-closed mode. A run without an allowed trust decision is denied before execution.
-- `development`: explicit development mode. The runtime emits a warning and must not be selected by workflow or plugin version metadata.
 
 ## Defaults
 
@@ -23,7 +22,7 @@ policy:
     mcp: false
 ```
 
-Use `transist home init --mode standalone` or `--mode development` only when
+Use `transist home init --mode standalone` only when
 the operator explicitly wants a non-governed home. Governed homes reject
 `policy.profile: permissive` and automatically verify workflow and plugin
 signatures for lifecycle and recovery commands. A missing `config.yaml` is a

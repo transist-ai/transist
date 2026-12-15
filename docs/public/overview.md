@@ -68,7 +68,7 @@ Risky actions are not autonomous. Manual gates record actor identity and reason;
 
 - **[Quickstart](./guides/getting-started/quickstart.md)**: Install the CLI and run your first workflow in 5 minutes.
 - **[Governed Runtime Setup and Delivery](./guides/trust/governed-runtime-setup-and-delivery.md)**: Set up regular controlled plugin and workflow delivery.
-- **[Runtime Modes](./reference/runtime-modes.md)**: Choose governed, standalone, or development posture.
+- **[Runtime Modes](./reference/runtime-modes.md)**: Choose governed or standalone posture.
 - **[Handbook](./handbook/README.md)**: Learn the mental model, runtime behavior, and extension boundaries.
 - **[Workflow Schema](./reference/workflow-schema.md)**: Details of authoring `transist.flow.v1` files.
 

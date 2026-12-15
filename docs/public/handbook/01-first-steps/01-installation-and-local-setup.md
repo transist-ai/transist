@@ -10,13 +10,13 @@ Transist is distributed as a binary package. Once you've added it to your `PATH`
 
 ```bash
 # Create a separate standalone evaluation home (permissive policy; unsigned install accepted)
-TRANSIST_HOME=/absolute/path/to/evaluation-home transist home init --mode standalone
+transist --home /absolute/path/to/evaluation-home home init --mode standalone
 
 # Install the bundled shell plugin (needed for the first examples)
-transist plugins install --path plugins/shell/plugin.yaml
+transist --home /absolute/path/to/evaluation-home plugins install --path plugins/shell/plugin.yaml
 ```
 
-* `transist home init --mode standalone` creates an explicitly standalone home with permissive policy so unsigned plugins and workflows are accepted without capability grants. It is not a governed-delivery substitute.
+* `home init --mode standalone` creates a standalone home with permissive policy. It accepts unsigned plugins and workflows without capability grants. Keep using the same `--home` path for later commands in this evaluation.
 * `transist plugins install` copies an approved plugin into your Transist home so the runner can use it.
 
 For regular use, initialize the default governed home with `transist home init`, then use [Governed Runtime Setup and Delivery](../../guides/trust/governed-runtime-setup-and-delivery.md). It explains trust-root import, signed plugin/workflow delivery, exact policy grants, and trusted run preparation.

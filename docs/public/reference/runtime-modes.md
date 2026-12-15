@@ -7,8 +7,7 @@ select a workflow, plugin, workspace, or network destination.
 
 ```bash
 transist home init --mode governed
-TRANSIST_HOME=/absolute/path/to/demo-home transist home init --mode standalone
-TRANSIST_HOME=/absolute/path/to/dev-home transist home init --mode development
+transist --home /absolute/path/to/demo-home home init --mode standalone
 ```
 
 `home init` is idempotent and does not rewrite an existing `config.yaml`. Inspect
@@ -26,11 +25,10 @@ transist policy show --effective
 | --- | --- | --- | --- | --- |
 | `governed` | Regular use and controlled delivery | `allowlist` required | Signed plugins and signed workflow packages must be trusted before install or execution | Yes |
 | `standalone` | Explicit temporary local evaluation | `permissive` when created | Unsigned local plugins and workflows may be used; `--trusted-execution` remains available | No |
-| `development` | Explicit local development and test work | `permissive` when created | Same non-governed baseline; development-only behavior is visibly recorded | No |
 
 New governed homes create a public trust store and a `policy/workflows/`
 directory. They default to `policy.profile: allowlist` and deny remote secret
-delivery for `process`, `http`, and `mcp`. New standalone and development homes
+delivery for `process`, `http`, and `mcp`. New standalone homes
 also initialize remote secret delivery as disabled, but use permissive policy.
 Enable delivery only for the adapter a workflow actually needs.
 
@@ -58,13 +56,20 @@ authority before dispatch:
 See [Governed Runtime Setup and Delivery](../guides/trust/governed-runtime-setup-and-delivery.md)
 for the complete lifecycle.
 
-## Non-governed modes
+## Standalone mode
 
-Standalone and development modes are deliberate local choices, not a shortcut
-for governed delivery. They are useful when evaluating an unsigned example or
-iterating locally in an isolated home. Keep their homes separate from regular
-governed homes, use an explicit `--home` or `TRANSIST_HOME` for disposable work,
-and do not use them to bypass a governed install, policy, or signature failure.
+Standalone is a deliberate local choice for evaluating unsigned examples and
+developing in an isolated home. Keep it separate from governed homes. Use an
+explicit `--home` for initialization and `--home` or `TRANSIST_HOME` for other
+commands. Do not use it to bypass a governed install, policy, or signature failure.
+
+### Migrating an existing development home
+
+The `development` mode has been removed. Replace `--mode development` with
+`--mode standalone` in scripts. In an existing home, edit only `runtime.mode`
+in `config.yaml` from `development` to `standalone`, then run
+`transist --home /path/to/home policy validate`. `home init` does not overwrite
+existing configuration. Historical run records retain their original mode.
 
 The [Quickstart](../guides/getting-started/quickstart.md) is an intentionally
 temporary standalone evaluation. The [Trusted Governed Execution Walkthrough](../guides/trust/trusted-execution-walkthrough.md)
@@ -77,7 +82,7 @@ These controls are separate from `runtime.mode`:
 | Control | Purpose |
 | --- | --- |
 | `policy.profile` | Selects `allowlist`, `permissive`, or `deny_all` policy behavior. Governed homes require `allowlist`; a capability is enforced only under `allowlist`. |
-| `--trusted-execution` | Requests signature verification in standalone or development homes. Governed homes require it automatically. It never creates or signs trust material. |
+| `--trusted-execution` | Requests signature verification in standalone homes. Governed homes require it automatically. It never creates or signs trust material. |
 | `--local-only` | Per-run locality ceiling. It denies external-provider actions and caps applicable network access at loopback. It does not make a run trusted or grant policy authority. |
 | Management mode | Separate supervision metadata. It is not the local runtime security posture and does not replace `runtime.mode`. |
 
@@ -87,7 +92,7 @@ which a run was evaluated.
 
 ## Configuration rules
 
-- `runtime.mode` must be explicitly `governed`, `standalone`, or `development`.
+- `runtime.mode` must be explicitly `governed` or `standalone`.
 - `policy.profile` must be explicitly `allowlist`, `permissive`, or `deny_all`.
 - `runtime.mode: governed` requires `policy.profile: allowlist`.
 - A declared workspace, plugin, workflow, or network policy requests authority;

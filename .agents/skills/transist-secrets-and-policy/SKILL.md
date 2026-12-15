@@ -59,8 +59,8 @@ If working from a source checkout instead of an installed CLI, substitute `cargo
 - New governed homes default remote-secret delivery to `process: false`,
   `http: false`, `mcp: false`. Explicit existing standalone homes retain their
   configured values.
-- New homes are governed and use `policy.profile: allowlist`; standalone or
-  development mode must be explicitly selected to use permissive policy.
+- New homes are governed and use `policy.profile: allowlist`; standalone mode
+  must be explicitly selected to use permissive policy.
 - Raw secret delivery to `http` and `mcp` is policy-gated.
 - `--local-only` is a separate run-time locality control. `prepare`, `workflows run`, `runs preflight`, `runs retry`, `runs resume`, `runs replay`, and `runs cleanup` accept it and deny actions whose effective plugin-action `provider_kind` is `external` before dispatch.
 - `provider_kind` is declared by the plugin manifest; it is not inferred from adapter kind.

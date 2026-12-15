@@ -7,8 +7,7 @@ workflow source, signed package, installed recipe, and run state distinct.
 > **Use this for regular controlled delivery.** For a disposable unsigned
 > evaluation, use the standalone [Quickstart](../getting-started/quickstart.md).
 > Read [Runtime Modes](../../reference/runtime-modes.md) first to understand
-> why governed is the default posture and how it differs from standalone and
-> development homes.
+> why governed is the default posture and how it differs from standalone homes.
 > For the complete command contracts, use the [CLI Reference](../../reference/cli.md)
 > and `transist-admin/README.md`.
 

@@ -26,7 +26,6 @@ active-run dependencies: a home backup does not include workspace mutations. See
 - `transist home init` defaults to governed mode and an allowlist policy profile.
 - Governed homes require trusted workflow and plugin verification plus exact capability grants.
 - `standalone` is permissive and accepts unsigned packages; use it only for an explicit local evaluation.
-- `development` is an explicit development-only posture.
 - `home init` is idempotent and does not rewrite an existing `config.yaml`.
 
 ## Configuration Boundaries

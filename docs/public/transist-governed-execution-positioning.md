@@ -250,8 +250,7 @@ and the result must remain inspectable and recoverable.
 ## Where to Go Next
 
 - [Overview](overview.md) for the current runtime model
-- [Runtime Modes](reference/runtime-modes.md) for governed, standalone, and
-  development postures
+- [Runtime Modes](reference/runtime-modes.md) for governed and standalone postures
 - [Compatibility and Stability](reference/compatibility-and-stability.md) for
   pre-1.0 guarantees
 - [Threat Model](security/threat-model.md) for security boundaries

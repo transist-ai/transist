@@ -40,7 +40,7 @@ Installed packages live under `plugins/<plugin-id>/<plugin-version>/` beneath th
 Manifest validation is not enough. Validate the plugin in a workflow that exercises the intended `adapter + plugin + action` combination:
 
 1. `transist workflows check --path <flow.yaml>` for authored checks.
-2. Install a governed workflow with `transist workflows install --package <package-directory>`; use source `--path` only for unsigned standalone/development authoring.
+2. Install a governed workflow with `transist workflows install --package <package-directory>`; use source `--path` only for unsigned standalone authoring.
 3. `transist workflows check <id@version> --inputs-file <inputs.json>` for probe-free prospective validation. Required warnings and `not_evaluated` checks block success; passing validation is not live readiness. Add `--live` or `--output readiness.json` for live probes/evidence.
 4. When validation reports only exact missing authority, use `transist workflows authorize <id>@<version>` with the same repeatable `--input key=value` arguments or `--inputs-file <inputs.json>`, then rerun check.
 5. `transist workflows check <id@version> --inputs-file <inputs.json> --live` confirms plugin readiness; `transist workflows run <id@version> [--run-ref <run-ref>]` is the normal happy path after readiness is ready.

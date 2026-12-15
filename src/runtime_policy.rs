@@ -280,7 +280,7 @@ pub(crate) fn trusted_execution_enabled(home_dir: &Path, requested: bool) -> Res
 fn posture_from_config(config: &RuntimeConfig) -> Result<RuntimePosture> {
     let mode = config.runtime.mode.ok_or_else(|| {
         anyhow::anyhow!(
-            "missing 'runtime.mode' in config.yaml; an explicit mode (governed, standalone, or development) is required"
+            "missing 'runtime.mode' in config.yaml; an explicit mode (governed or standalone) is required"
         )
     })?;
     let profile = config
@@ -296,7 +296,7 @@ fn posture_from_config(config: &RuntimeConfig) -> Result<RuntimePosture> {
         })?;
     if mode == RuntimeOperatingMode::Governed && profile != "allowlist" {
         anyhow::bail!(
-            "governed runtime requires policy.profile: allowlist; permissive policy is only valid in standalone or development mode"
+            "governed runtime requires policy.profile: allowlist; permissive policy is only valid in standalone mode"
         );
     }
     if !matches!(profile, "allowlist" | "permissive" | "deny_all") {
@@ -729,19 +729,41 @@ policy:
     }
 
     #[test]
-    fn load_posture_rejects_missing_mode_key() {
+    fn mode_removal_policy_rejects_invalid_modes() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        fs::create_dir_all(crate::repo_local_home_dir(tmp.path())).expect("transist dir");
-        fs::write(
-            crate::repo_local_home_dir(tmp.path()).join("config.yaml"),
-            "version: v1\npolicy:\n  profile: permissive\n",
-        )
-        .expect("config");
-        let error = load_posture(&crate::repo_local_home_dir(tmp.path())).unwrap_err();
-        assert!(
-            error.to_string().contains("missing 'runtime.mode'"),
-            "unexpected error: {error}"
-        );
+        for (runtime, expected) in [
+            ("runtime:\n  mode: development\n", "development"),
+            ("runtime:\n  mode: bogus\n", "bogus"),
+            ("", "missing 'runtime.mode'"),
+            ("runtime:\n  mode: governed\n", "governed runtime requires"),
+        ] {
+            fs::write(
+                tmp.path().join("config.yaml"),
+                format!("version: v1\n{runtime}policy:\n  profile: permissive\n"),
+            )
+            .expect("config");
+            let error = load_posture(tmp.path()).unwrap_err();
+            assert!(
+                format!("{error:#}").contains(expected),
+                "unexpected error: {error:#}"
+            );
+        }
+    }
+
+    #[test]
+    fn mode_removal_policy_trusted_execution() {
+        for (mode, expected_unrequested) in [
+            (RuntimeOperatingMode::Governed, true),
+            (RuntimeOperatingMode::Standalone, false),
+        ] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            crate::init_home_dir_with_mode(tmp.path(), mode).expect("init");
+            assert_eq!(
+                trusted_execution_enabled(tmp.path(), false).unwrap(),
+                expected_unrequested
+            );
+            assert!(trusted_execution_enabled(tmp.path(), true).unwrap());
+        }
     }
 
     #[test]

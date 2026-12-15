@@ -9,7 +9,7 @@ use anyhow::Result;
 use std::path::Path;
 use std::sync::Arc;
 use transist_adapters::AdapterRouter;
-use transist_core::ports::{PolicyPort, RuntimeOperatingMode, SecretProviderPort};
+use transist_core::ports::{PolicyPort, SecretProviderPort};
 use transist_core::{
     NoopTelemetry, RuntimeKernel, RuntimeServiceParts, RuntimeServices, TrustDecisionRecord,
 };
@@ -95,12 +95,8 @@ pub(crate) fn default_runtime_services_with_router(
     let storage_root = home_dir.to_path_buf();
     let config = LocalStorageConfig::new(storage_root.clone());
     let owner = crate::runtime_owner_identity()?;
-    let posture = crate::runtime_policy::load_posture(home_dir)?;
     let (policy, secrets) =
         runtime_policy_and_secrets_with_modes(home_dir, owner.clone(), trust_decision, local_only)?;
-    if matches!(posture.operating_mode, RuntimeOperatingMode::Development) {
-        tracing::warn!("runtime operating mode is development; do not use this mode in production");
-    }
     let summary_store = LocalRunSummaryStore::new(home_dir);
     let metrics_query = Arc::new(crate::application::metrics::LocalMetricsQuery::new(
         home_dir,
