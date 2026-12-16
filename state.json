@@ -336,7 +336,7 @@
         "supersedes": null
       },
       "release_id": 484657554,
-      "state": "ready"
+      "state": "superseded"
     },
     "7e8b52f9381e049ead0beaf6190172eda6ddf118-49673033167-1": {
       "identity": {
@@ -1170,9 +1170,151 @@
         "version": "0.2.0",
         "workflow": "release-eligibility.yml"
       },
-      "receipt": null,
+      "receipt": {
+        "assets": {
+          "build-provenance-aarch64-apple-darwin.json": {
+            "sha256": "9994593697c43a7a74d1ec1f8099470073c1a36202f2f144e477209e822f7f00",
+            "size": 1152
+          },
+          "build-provenance-aarch64-unknown-linux-gnu.json": {
+            "sha256": "162f366f9250a97869805b50331affae389c5cc64176d46a5eaa2d4901524ba3",
+            "size": 1200
+          },
+          "build-provenance-aarch64-unknown-linux-musl.json": {
+            "sha256": "f5ee654116f32277dd903ff769dff786fab9d8aee9a1e8a7008a6ac21d21720a",
+            "size": 1201
+          },
+          "build-provenance-x86_64-apple-darwin.json": {
+            "sha256": "fd5d1cceb70da0ccb54420190bca8505f9a2624eb8eacaa3ed1ff2d228e3608a",
+            "size": 1154
+          },
+          "build-provenance-x86_64-unknown-linux-gnu.json": {
+            "sha256": "e34c88eb7fce7cfbad86c3729a90d038f265c2da3e70914221f8e022e4a5bf09",
+            "size": 1193
+          },
+          "build-provenance-x86_64-unknown-linux-musl.json": {
+            "sha256": "7150666c9736e4cec94dc4d4a48003794d7a23d5d67cd6c9b7c587069df7566e",
+            "size": 1228
+          },
+          "packaging-provenance.json": {
+            "sha256": "c1b133086c1a8442b38e05866644c4e2a4b73fc1d07f43d12ad1706c9a2f6157",
+            "size": 502
+          },
+          "release-manifest.txt": {
+            "sha256": "4e2d2e049c40a1e9227b59a0221168c28b8978159f48bd0f2ce68713e5e2f769",
+            "size": 3082
+          },
+          "release-manifest.txt.minisig": {
+            "sha256": "658e940865a0aa525e8ae0962c0ac823cefc691b548b17f62cd80b73f8aec3e1",
+            "size": 315
+          },
+          "transist-release.minisign.pub": {
+            "sha256": "03469b5df5ebff2368e5333f1eaac0e09e10dd201e82929b3763bb0b925c1dcc",
+            "size": 113
+          },
+          "transist-v0.2.0-aarch64-apple-darwin.tar.gz": {
+            "sha256": "8bfc68bd33395b1fc8c38055d534c8b5bbb6c56eacdf019b94808cb9d5898d26",
+            "size": 18670342
+          },
+          "transist-v0.2.0-aarch64-apple-darwin.tar.gz.minisig": {
+            "sha256": "101eb47ae562f47f4df373f47c15bbc0070fa4c067a72141fbf125f58211c108",
+            "size": 338
+          },
+          "transist-v0.2.0-aarch64-apple-darwin.tar.gz.sha256": {
+            "sha256": "67c4c7454506dd9013f1c3854ccd2ff295b3b6e1d47e2579665237b929df745c",
+            "size": 110
+          },
+          "transist-v0.2.0-aarch64-unknown-linux-gnu.tar.gz": {
+            "sha256": "3f2f1d5e80b3797156ae64bf37b1e37c97a37f91215bb4b6506918a889acf682",
+            "size": 19375709
+          },
+          "transist-v0.2.0-aarch64-unknown-linux-gnu.tar.gz.minisig": {
+            "sha256": "03ca345c637e09de18b59d539ebde96968b59f3cc3abe2f239573f5625eec1c2",
+            "size": 343
+          },
+          "transist-v0.2.0-aarch64-unknown-linux-gnu.tar.gz.sha256": {
+            "sha256": "4454788b968b5924632fc7e43e2493573af97af85529120a197261723e04333a",
+            "size": 115
+          },
+          "transist-v0.2.0-aarch64-unknown-linux-musl.tar.gz": {
+            "sha256": "1588dd387b7aaabbb561fd8e017b598549ff42d82a25e27914c2f1bae5998593",
+            "size": 19189031
+          },
+          "transist-v0.2.0-aarch64-unknown-linux-musl.tar.gz.minisig": {
+            "sha256": "d8a26ccf0f6b4dea9f40a3b6f3c95a9f7d7169944c76242b78429fdcc83fff4a",
+            "size": 344
+          },
+          "transist-v0.2.0-aarch64-unknown-linux-musl.tar.gz.sha256": {
+            "sha256": "e4049ccbf335ecc8d36cc590c6d25bb67d725fbceb6c0201e1c68c896ccbef06",
+            "size": 116
+          },
+          "transist-v0.2.0-sbom.tar.gz": {
+            "sha256": "1c54196fc93aa7f92d46e383d3f5dd0f63892a49ef6dc966fabfc77d063fa6f1",
+            "size": 32295
+          },
+          "transist-v0.2.0-x86_64-apple-darwin.tar.gz": {
+            "sha256": "7c13b44b78ef12ea3a2ff588c24d7339afb23b3d82ed7cd86e1020db790b2de0",
+            "size": 20715322
+          },
+          "transist-v0.2.0-x86_64-apple-darwin.tar.gz.minisig": {
+            "sha256": "3a15649adce63f232de2afab9fa49e1a0ca46b3272a243bf18d017ba7faeff12",
+            "size": 337
+          },
+          "transist-v0.2.0-x86_64-apple-darwin.tar.gz.sha256": {
+            "sha256": "f28d2180bd95f29b3f0a8420bab8574b8a3130d36eb4816289d7b9577ecdc175",
+            "size": 109
+          },
+          "transist-v0.2.0-x86_64-unknown-linux-gnu.tar.gz": {
+            "sha256": "4b20d95e08690bae3cb803459078112b1fb21a316e603de581989dd47f85f0f0",
+            "size": 21498570
+          },
+          "transist-v0.2.0-x86_64-unknown-linux-gnu.tar.gz.minisig": {
+            "sha256": "7d71d1e03dcd1a48bad5e9711f8916eaae0bdfbc45787b7c951a39c97740b2b4",
+            "size": 342
+          },
+          "transist-v0.2.0-x86_64-unknown-linux-gnu.tar.gz.sha256": {
+            "sha256": "7f3fed5a2069407c4dc03ca3bf26b141b2c701c3a710ceec128cab4621022eb3",
+            "size": 114
+          },
+          "transist-v0.2.0-x86_64-unknown-linux-musl.tar.gz": {
+            "sha256": "8f473080370c33ff216c11c5f17b7e27d3ca125298d523b8c5ef9abe5f96bed9",
+            "size": 21729695
+          },
+          "transist-v0.2.0-x86_64-unknown-linux-musl.tar.gz.minisig": {
+            "sha256": "44f4c6613744d064e99c3f408e78b8b503d9c01440acca30b8c21d9abe7bb412",
+            "size": 343
+          },
+          "transist-v0.2.0-x86_64-unknown-linux-musl.tar.gz.sha256": {
+            "sha256": "dd5eb279d95194bcc1ce100535fab69ed704b68b7a8a2c4eeb0e75382a159407",
+            "size": 115
+          }
+        },
+        "attestations": [
+          "{\"bundle_sha256\": \"4f9c27347175b8063e4fc9a6298c0dc18744a596f8f8016424c6d98eb28fb1f8\", \"source_sha\": \"c38db26a72b3451e7069c86752ad2e7028fe7d72\", \"subjects\": {\"transist-v0.2.0-aarch64-apple-darwin.tar.gz\": {\"sha256\": \"8bfc68bd33395b1fc8c38055d534c8b5bbb6c56eacdf019b94808cb9d5898d26\"}, \"transist-v0.2.0-aarch64-unknown-linux-gnu.tar.gz\": {\"sha256\": \"3f2f1d5e80b3797156ae64bf37b1e37c97a37f91215bb4b6506918a889acf682\"}, \"transist-v0.2.0-aarch64-unknown-linux-musl.tar.gz\": {\"sha256\": \"1588dd387b7aaabbb561fd8e017b598549ff42d82a25e27914c2f1bae5998593\"}, \"transist-v0.2.0-sbom.tar.gz\": {\"sha256\": \"1c54196fc93aa7f92d46e383d3f5dd0f63892a49ef6dc966fabfc77d063fa6f1\"}, \"transist-v0.2.0-x86_64-apple-darwin.tar.gz\": {\"sha256\": \"7c13b44b78ef12ea3a2ff588c24d7339afb23b3d82ed7cd86e1020db790b2de0\"}, \"transist-v0.2.0-x86_64-unknown-linux-gnu.tar.gz\": {\"sha256\": \"4b20d95e08690bae3cb803459078112b1fb21a316e603de581989dd47f85f0f0\"}, \"transist-v0.2.0-x86_64-unknown-linux-musl.tar.gz\": {\"sha256\": \"8f473080370c33ff216c11c5f17b7e27d3ca125298d523b8c5ef9abe5f96bed9\"}}, \"workflow_sha\": \"c38db26a72b3451e7069c86752ad2e7028fe7d72\"}"
+        ],
+        "check_run_ids": [
+          153396716680,
+          153397799114
+        ],
+        "identity": {
+          "attempt": 1,
+          "candidate_id": "c38db26a72b3451e7069c86752ad2e7028fe7d72-49790895465-1",
+          "draft_tag": "candidate-c38db26a72b3451e7069c86752ad2e7028fe7d72-49790895465-1",
+          "draft_title": "v0.2.0 candidate c38db26",
+          "final_tag": "v0.2.0",
+          "repository_id": 1444908011,
+          "run_id": 49790895465,
+          "source_sha": "c38db26a72b3451e7069c86752ad2e7028fe7d72",
+          "tree_sha": "512f0655b60c98d7149f462d393ce21236537586",
+          "version": "0.2.0",
+          "workflow": "release-eligibility.yml"
+        },
+        "manifest_digest": "4e2d2e049c40a1e9227b59a0221168c28b8978159f48bd0f2ce68713e5e2f769",
+        "release_id": 484847257,
+        "supersedes": "7bc8a26d41c10ae5429abafc2e01e989333ce8d9-49763227027-1"
+      },
       "release_id": 484847257,
-      "state": "preparing"
+      "state": "ready"
     }
   },
   "repository_id": 1444908011
