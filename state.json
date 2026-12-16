@@ -194,7 +194,7 @@
       },
       "receipt": null,
       "release_id": 484112033,
-      "state": "preparing"
+      "state": "failed"
     },
     "8fcdc376db3942bb164baffa44e1f1e002cc3be6-46458788014-1": {
       "identity": {
