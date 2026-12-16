@@ -2,18 +2,19 @@
 
 **Governed execution for AI and automation at the edge.**
 
-Transist runs explicit workflows on devices and machines. Operators choose which
-workflows and plugins to trust, set limits on what they may do, and inspect what
-happened after a run. The runtime keeps its execution history on the machine and
-needs no hosted service.
+Transist is an open-source runtime for explicit, inspectable, and recoverable
+workflows on devices, machines, and edge infrastructure.
+
+Combine scripts, APIs, existing tools, and human decisions in one workflow.
+Add AI models where they help. Define what may run, limit what it may access,
+and keep evidence of what happened.
+
+Execution, policy enforcement, inspection, and recovery stay local. No hosted
+service is required.
 
 [Download a published release](https://github.com/transist-ai/transist/releases/latest) ·
 [Governed walkthrough][trusted-walkthrough] ·
 [Documentation](docs/public/overview.md) · [Vision](VISION.md)
-
-This README covers **0.2.0**. For an older download, use the guides from its
-release tag. Before upgrading, keep the old home and matching binary for any
-unfinished runs. See the [0.2.0 release notes][release-notes].
 
 [![Mainline Validation](https://github.com/transist-ai/transist/actions/workflows/main-ci.yml/badge.svg?branch=main)](https://github.com/transist-ai/transist/actions/workflows/main-ci.yml)
 [![Security Scan](https://github.com/transist-ai/transist/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/transist-ai/transist/actions/workflows/security.yml)
@@ -22,78 +23,169 @@ unfinished runs. See the [0.2.0 release notes][release-notes].
 [![Docs](https://img.shields.io/badge/docs-transist.ai-blue)](https://transist.ai/docs)
 [![License: MPL-2.0](https://img.shields.io/badge/license-MPL%202.0-blue.svg)](LICENSE)
 
+## Why Transist?
+
+Running a tool locally puts it close to your data. You still need to decide
+what it may do and how to recover if it stops halfway through a task.
+
+| Property | What Transist 0.2.0 provides in governed mode |
+| --- | --- |
+| Signed workloads | Verify workflow and plugin signatures against trusted public keys. |
+| Bounded authority | Check declared capabilities against local policy before acting. |
+| Execution evidence | Inspect decisions, run history, artifacts, and recovery state. |
+| Offline governance | Apply local controls while disconnected if all required resources are available locally. |
+| Data sovereignty | Use `--local-only` to reject declared external providers and restrict applicable network access to loopback. |
+
+Isolation depends on the adapter and platform. `--local-only` is not a firewall,
+and an empty transfer log cannot prove that no data left the machine. See the
+[Threat Model](docs/public/security/threat-model.md) and [Known Limitations][limitations].
+
+## How it works
+
+In governed mode, a workflow follows this path:
+
+```text
+Authored workflow and plugins
+            ↓
+Verify package signatures at installation
+            ↓
+Prepare the run and check local permissions
+            ↓
+Execute declared steps → tools, APIs, models, or human decisions
+            ↓
+Inspect recorded results and decide how to recover
+```
+
+Use `transist-admin` on an administrative machine to create keys and sign
+packages. The runtime imports public trust roots and verifies signatures.
+Installing a trusted package grants no permissions and starts no run.
+
+Transist resolves dependencies and stores a **recipe**, the execution plan
+for the run. Before calling a tool through `adapter + plugin + action`, the
+runtime checks the requested capabilities against local policy.
+
+Transist orchestrates steps deterministically, but external results can vary.
+Before you retry, resume, or replay a run, check for effects that already
+happened. Recovery cannot undo them or guarantee they happen only once.
+
 ## Who can approve the next step?
 
-In the bundled [signed sign-off demo][manual-gates], a workflow pauses at
-`publish-review` before it prints a message. The operator inspects the waiting
-run and exports its review request. A reviewer signs that request on a separate
-machine and keeps the private key there.
+A trusted workflow may still need a reviewer's decision. In the governed
+[sign-off demo][manual-gates], the workflow pauses at `publish-review` before
+printing a message. An operator exports the request. A reviewer signs a
+decision on a separate machine, where the private key stays.
 
-In governed mode, Transist checks the signature and the reviewer's current
-grant. The grant must cover this workflow version, gate, and outcome. A key
-allowed to approve needs a separate grant to reject. An accepted approval lets
-the workflow continue; an accepted rejection stops it. Neither gives the
-workflow new permissions.
+Transist verifies the signature and checks the reviewer's current grant for
+this workflow version, gate, and outcome. Without a matching grant, the run
+stays blocked. An authorized approval lets the workflow continue; an authorized
+rejection stops it. Neither grants the workflow new permissions.
 
-Export the decision receipt to verify offline what the reviewer's key signed.
-The receipt does not prove who was present. Check the run history to see
-whether the next step actually ran.
+Verify the receipt offline to see what the reviewer's key signed. Check the
+run history to see whether the next step actually ran.
 
 - **Routine feedback** (`control.gate.manual`) records approval, rejection, or
   a request for changes. A reviewer name is optional and self-reported.
-- **Signed sign-off** (`control.gate.signoff`) requires a signed decision in
+- **Sign-off** (`control.gate.signoff`) requires a signed decision in
   governed mode. Standalone records a skip and continues. A skip produces no
   decision receipt and cannot count as approval.
 
-## What 0.2.0 provides
-
-| Outcome | Mechanism in 0.2.0 | Practical limit |
-| --- | --- | --- |
-| Signed workloads | Governed mode verifies signed workflows and plugins against imported public trust roots. | A valid signature does not grant permission to act. |
-| Bounded authority | Governed mode evaluates declared capabilities against a local allowlist. | Approvals cannot add missing grants. Isolation varies by adapter and platform. |
-| Execution evidence | Local history records run state, decisions, and available artifacts and evidence for inspection and recovery. | History is not tamper-proof. Recovery does not undo external effects or guarantee exactly-once execution. |
-| Offline governance | Installed packages, trust roots, and policy can support execution without a hosted control service. | Binaries and dependencies must already be present. Remote dependencies cannot be used while unavailable. |
-| Data sovereignty | Run records stay in the local home. `--local-only` denies declared external providers and restricts applicable network access to loopback. | This is not a network firewall. An empty transfer ledger does not prove zero egress. |
-
-## How a run works
-
-1. Author a workflow, resolve its dependencies, and validate it into a stored
-   recipe: the execution plan the runtime follows. The recipe is not a copy of
-   every signed source file.
-2. In governed mode, installation checks package trust. Create keys and sign on
-   an administrative machine with `transist-admin`; import only public roots
-   into `transist`. Installation does not grant action capabilities or start a run.
-3. Before execution and at dispatch boundaries, the runtime applies the relevant
-   local checks. External work runs through `adapter + plugin + action`.
-4. Inspect the recorded results and choose whether to retry, resume, or replay.
-   Orchestration is deterministic; external results and effects can vary.
-   Evidence supports audits but does not confer compliance.
-
 ## Getting Started
 
-### Governed evaluation
+These examples use **0.2.0**. [Verify the archive][verification] before
+extracting it. For another version, use the guides from its release tag.
+You need Python 3 on a [supported Linux or macOS target][platforms].
+Linux also needs bubblewrap and usable user namespaces.
 
-Follow the [Trusted Governed Execution Walkthrough][trusted-walkthrough] to
-try the report example offline. Start with a verified archive and the
-prerequisites below. In a fresh governed home, import the demo public trust
+### Governed execution
+
+Follow the [governed walkthrough][trusted-walkthrough] to try the report
+example offline. In a fresh governed home, import the demo public trust
 root, install the signed workflow and plugin, and grant access to one workspace.
 The signatures establish trust in the packages; the workspace grant controls
 where they may write. The walkthrough also covers cancellation, retry, and
 evidence export.
 
 To try a review with a separate reviewer key, follow the
-[signed sign-off demo and offline receipt verification][manual-gates].
+[sign-off demo and offline receipt verification][manual-gates].
 
-### Isolated standalone evaluation
+### Standalone evaluation
 
-Use Bash, Python 3, and `jq` on a [supported Linux or macOS target][platforms].
-Linux also needs bubblewrap and usable user namespaces. Start in the verified,
-extracted **0.2.0 archive root**. The block calls the archive binary directly.
-Standalone defaults to permissive policy, so this demo needs no explicit grants
-or trust verification, even though the archive includes package signatures.
+For a quick local run, use Bash and `jq` from the extracted archive root.
+Standalone mode uses a permissive policy by default. This example needs no
+explicit grants or trust verification, even though the packages are signed.
 
-The block prints the last observed run and its evidence before cleanup. To
-inspect interactively on success, insert a pause before the subshell ends.
+[Run the standalone example](#run-the-standalone-example). On success, the
+script prints the run status and the report:
+
+```text
+{
+  "run_id": "qs",
+  "status": "success"
+}
+subject=demo
+status=completed
+```
+
+See the [Standalone Quickstart][standalone-guide] for a longer walkthrough.
+
+## Installation and verification
+
+Pick the archive for your platform and [verify it before extracting or
+running it][verification]. Linux archives require `transist-sandbox-launcher`
+beside `transist`; macOS archives do not include it. See [Supported Platforms][platforms]
+and [Installation and Local Setup][installation] for prerequisites and setup.
+Verify against the committed `transist-release.minisign.pub`, not a key from
+an unverified download. Use an explicit `--home` per command for evaluation;
+this keeps your usual runtime home and saved preference unchanged.
+
+The supported distribution is the signed binary archive, not a public Rust
+library. The archive has its own distribution README. To build from source,
+use the full checkout and Rust `1.88.0`; see
+[Build From Source](ARCHITECTURE.md#build-from-source).
+
+## Release status and compatibility
+
+Transist 0.2.0 is a public beta. Versioned public interfaces are protected
+within a minor line. Minor releases may introduce documented breaking changes
+until `1.0.0`. Bundled workflows and plugins still use version `0.1.0`.
+
+Keep the old home and matching binary for unfinished runs. You can inspect
+older records with 0.2.0, but you cannot resume those runs. See the
+[0.2.0 release notes][release-notes] and [Compatibility and Stability][compatibility].
+
+## Where to go next
+
+- **Extend Transist:** Read the [Workflow Schema](docs/public/reference/workflow-schema.md),
+  [Plugin Manifest](docs/public/reference/plugin-manifest.md), and
+  [Workflow Patterns Cookbook](docs/public/guides/authoring/workflow-patterns-cookbook.md).
+- **Optional AI-assisted authoring:** The archive and checkout contain the
+  complete tracked `.agents/skills/` tree as ancillary authoring guidance, not
+  a runtime, API, or schema contract. See
+  [AI-Assisted Authoring With Repo Skills](docs/public/guides/authoring/ai-assisted-authoring-with-repo-skills.md).
+- **Bundled examples:** Explore the [Getting Started Demos](workflows/demos/getting_started/README.md).
+  The separate catalogs below are optional, not prerequisites.
+- **Workflow examples:** Browse the separate [transist-workflows](https://github.com/transist-ai/transist-workflows) catalog (repository access required).
+- **Plugin examples:** Browse the separate [transist-plugins](https://github.com/transist-ai/transist-plugins) catalog for integrations through the formal `adapter + plugin + action` interface.
+- **Operate and inspect:** See the [Handbook](docs/public/handbook/README.md),
+  [CLI Reference](docs/public/reference/cli.md), and
+  [Companion Server Guide](docs/public/guides/inspection/companion-http-server-in-practice.md).
+- **Understand the design:** See [Architecture](ARCHITECTURE.md),
+  [Kernel Contract](docs/developer/architecture/kernel-contract.md), and
+  [Roadmap](ROADMAP.md).
+
+## License & Support
+
+Transist is licensed under [MPL-2.0](LICENSE). See [Support](SUPPORT.md) for
+help, [Contributing](CONTRIBUTING.md) to participate, and
+[Security](SECURITY.md) for private vulnerability reporting. See also the
+[Maintainers](MAINTAINERS.md) and [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Run the standalone example
+
+Start in the [verified archive root](#standalone-evaluation) with Bash and `jq`.
+
+The script calls the archive binary directly and creates a temporary home.
+To inspect the successful run before cleanup, add `read -r` before `exit 0`.
 On timeout or if runner shutdown cannot be confirmed, it prints and retains
 its temporary directory. From the archive root, inspect it with
 `./bin/transist --home <directory>/home runs show qs` and do not remove it
@@ -147,57 +239,6 @@ until the detached runner has stopped.
   exit 1
 )
 ```
-
-Expect run `qs` to show `success` and the report to contain `subject=demo`
-and `status=completed`. See the [Standalone Quickstart][standalone-guide] for
-a longer walkthrough.
-
-## Install
-
-Pick the archive for your platform and [verify it before extracting or
-running it][verification]. Linux archives require `transist-sandbox-launcher`
-beside `transist`; macOS archives do not include it. See [Supported Platforms][platforms]
-and [Installation and Local Setup][installation] for prerequisites and setup.
-Verify against the committed `transist-release.minisign.pub`, not a key from
-an unverified download. Use an explicit `--home` per command for evaluation;
-this keeps your usual runtime home and saved preference unchanged.
-
-The supported distribution is the signed binary archive, not a public Rust
-library. The archive has its own distribution README, not this repository
-README. To build from source, use the full checkout and Rust `1.88.0`; see
-[Build From Source](ARCHITECTURE.md#build-from-source).
-
-## Where to go next
-
-- **Extend Transist:** Read the [Workflow Schema](docs/public/reference/workflow-schema.md),
-  [Plugin Manifest](docs/public/reference/plugin-manifest.md), and
-  [Workflow Patterns Cookbook](docs/public/guides/authoring/workflow-patterns-cookbook.md).
-- **Optional AI-assisted authoring:** The archive and checkout contain the
-  complete tracked `.agents/skills/` tree as ancillary authoring guidance, not
-  a runtime, API, or schema contract. See
-  [AI-Assisted Authoring With Repo Skills](docs/public/guides/authoring/ai-assisted-authoring-with-repo-skills.md).
-- **Bundled examples:** Explore the [Getting Started Demos](workflows/demos/getting_started/README.md).
-  The separate catalogs below are optional, not prerequisites.
-- **Workflow examples:** Browse the separate [transist-workflows](https://github.com/transist-ai/transist-workflows) catalog (repository access required).
-- **Plugin examples:** Browse the separate [transist-plugins](https://github.com/transist-ai/transist-plugins) catalog for integrations through the formal `adapter + plugin + action` interface.
-- **Operate and inspect:** See the [Handbook](docs/public/handbook/README.md),
-  [CLI Reference](docs/public/reference/cli.md), and
-  [Companion Server Guide](docs/public/guides/inspection/companion-http-server-in-practice.md).
-- **Check compatibility:** Transist is a public beta. Versioned public surfaces
-  are protected within a minor line; minor releases may introduce documented
-  breaking changes. Stability begins at `1.0.0`. See the
-  [0.2.0 release notes][release-notes],
-  [Compatibility and Stability][compatibility], and [Known Limitations][limitations].
-- **Understand the design:** See [Architecture](ARCHITECTURE.md),
-  [Kernel Contract](docs/developer/architecture/kernel-contract.md), and
-  [Roadmap](ROADMAP.md).
-
-## License & Support
-
-Transist is licensed under [MPL-2.0](LICENSE). See [Support](SUPPORT.md) for
-help, [Contributing](CONTRIBUTING.md) to participate, and
-[Security](SECURITY.md) for private vulnerability reporting. See also the
-[Maintainers](MAINTAINERS.md) and [Code of Conduct](CODE_OF_CONDUCT.md).
 
 [trusted-walkthrough]: docs/public/guides/trust/trusted-execution-walkthrough.md
 [standalone-guide]: docs/public/guides/getting-started/quickstart.md
