@@ -47,7 +47,11 @@ If working from a source checkout instead of an installed binary, substitute `ca
   Omit the gate ID in these suggestions so the CLI resolves the current gate.
   For plain feedback, include the displayed `--review-id` and keep it on retries.
   For document feedback, include `--review-request-id` from the exact request shown.
-  A governed sign-off uses a signed decision.
+  A governed sign-off uses a signed decision. Inspect its receipt with
+  `runs gate evidence` using the owning run and request ID. A standalone skip
+  has no decision or receipt. See the
+  [sign-off walkthrough](https://transist.ai/docs/handbook/03-inspection-and-recovery/03-manual-gates#offline-review-on-two-machines)
+  for verification.
 - Review links serve a different purpose: link directly to **Needs review** on
   the run that owns the gate, even when it is a nested run. Do not duplicate the
   review panel on an ancestor page or require a child run ID in the command just

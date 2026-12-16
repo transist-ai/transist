@@ -229,7 +229,7 @@ transist runs tail greeting-demo --limit 20
 Expected final output: **`Approved: Hello, Ada`**. This gate records a decision
 before the final action; it does not approve arbitrary workspace mutations.
 For immutable file review, use a gate with `review_documents` and a protected
-document read as described in the [cookbook](workflow-patterns-cookbook.md#3-manual-approval-gate).
+document read as described in the [cookbook](workflow-patterns-cookbook.md#3-feedback-and-signed-sign-off).
 
 ## 6. Change an input, not the old run
 

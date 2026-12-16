@@ -243,6 +243,11 @@ private key.
 - Preserve generated version-pinned `plugin_grants`, exact `capabilities`, and
   `workflow_grants`. Never add broad permissions, wildcards, guessed resources,
   or source-derived grants.
+- A governed `control.gate.signoff` needs both workflow capability grants and
+  an approver grant for the installed workflow version, gate, and outcome.
+  Workflow package signing and reviewer decision signing are separate. See the
+  [sign-off walkthrough](https://transist.ai/docs/handbook/03-inspection-and-recovery/03-manual-gates#offline-review-on-two-machines)
+  for the shipped demo and exact setup sequence.
 - `source://` and `prompt_file` assets must be regular contained files. Never
   use symlinks, `..`, absolute paths, or secrets.
 - Follow `docs/public/reference/path-and-resource-semantics.md` for cross-step

@@ -9,7 +9,7 @@ Common control steps include:
 1. **`control.noop`**: Does nothing on its own, but acts as a container for logic like `if` and `loop`.
 2. **`control.finish`**: Explicitly stops the workflow.
 3. **`control.gate.manual`**: Pauses the workflow and waits for a human decision.
-4. **`control.gate.signoff`**: Requires a signed approval or rejection in governed mode. Standalone and development modes record a skip.
+4. **`control.gate.signoff`**: Requires a signed approval or rejection in governed mode. Standalone mode records a skip.
 
 ## Manual Gates (Waiting for Humans)
 

@@ -33,6 +33,7 @@ Run commands from the demo bundle root or source checkout root.
 9. **[`09_cleanup_branches`](09_cleanup_branches/README.md)** — success, canceled, and failed cleanup branches.
 10. **[`10_secret_env`](10_secret_env/README.md)** — end-to-end secret delivery into a shell step.
 11. **[`11_filesystem_policy`](11_filesystem_policy/README.md)** — workspace-scoped local filesystem policy in `full` and `read_only` modes, external path grants, and `custom`-mode rejection.
+12. **[`12_signed_signoff`](12_signed_signoff/workflow.yaml)** — signed approval or rejection in governed mode, and a recorded skip in standalone mode. See the [offline walkthrough](../../../docs/public/handbook/03-inspection-and-recovery/03-manual-gates.md#offline-review-on-two-machines).
 
 ## Organizing Larger Examples
 

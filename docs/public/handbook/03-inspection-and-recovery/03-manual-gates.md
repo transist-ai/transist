@@ -22,33 +22,66 @@ separately from the result of starting the runner.
 
 ### Offline review on two machines
 
-This example assumes `release@0.1.0` is installed and `release-run` is waiting
-at `publish-review`. The signing machine has `transist-admin` installed. Generate
-a dedicated approver key on that machine:
+The release archive includes
+`workflows/demos/getting_started/12_signed_signoff/workflow.yaml`. It waits at
+`publish-review` and then prints a message. The example uses no network or
+managed documents. Use the `transist` and `transist-admin` binaries from the
+same release on their respective machines.
+
+On the signing machine, set `BUNDLE` to the absolute path of the extracted
+release. From a separate private scratch directory, package the example and
+create a separate reviewer key:
 
 ```bash
+transist-admin key generate --name demo-publisher --private-key-file publisher.key
+transist-admin key export-public --private-key-file publisher.key --trust-root-file publisher.pub
+transist-admin workflow package \
+  "$BUNDLE/workflows/demos/getting_started/12_signed_signoff/workflow.yaml" \
+  --version 0.1.0 --private-key-file publisher.key --output "$PWD/signoff-demo-package"
 transist-admin key generate --name release-reviewer --private-key-file reviewer.key
 transist-admin key export-public --private-key-file reviewer.key --trust-root-file reviewer.pub
 ```
 
-Transfer only `reviewer.pub` to the runtime. On the runtime machine:
+Transfer `signoff-demo-package`, `publisher.pub`, and `reviewer.pub` to a
+scratch directory on the runtime machine. Keep both private keys on the signing
+machine. Set `BUNDLE` to the absolute path of the extracted release on the
+runtime machine. From the scratch directory, create a fresh governed home and
+install the package and the shipped `shell` plugin:
+
+```bash
+export TRANSIST_HOME="$(mktemp -d)"
+transist home init --mode governed --home "$TRANSIST_HOME"
+transist trust import publisher.pub
+transist trust import "$BUNDLE/examples/quickstart/trust/quickstart-demo.pub"
+transist plugins install --path "$BUNDLE/plugins/shell/plugin.yaml" --trusted-execution
+transist workflows install --package signoff-demo-package --approve
+DEMO=demo_12_signed_signoff@0.1.0
+transist workflows authorize "$DEMO"
+transist workflows check "$DEMO" --live --trusted-execution --local-only
+```
+
+`workflows authorize` grants the workflow its declared capabilities. It does
+not grant the reviewer access. Register the reviewer and grant the exact
+approval scope. Start the demo and use `runs status` to confirm that it is
+blocked before exporting the request:
 
 ```bash
 transist approvers register release-reviewer --display 'Release reviewer' --public-key reviewer.pub
-transist approvers grant release-reviewer --workflow release@0.1.0 --gate publish-review --decision approved
-transist runs gate request release-run publish-review --output request.json
+transist approvers grant release-reviewer --workflow "$DEMO" --gate publish-review --decision approved
+transist workflows run "$DEMO" --run-ref signoff-demo --trusted-execution --local-only --ui plain
+transist runs status signoff-demo
+transist runs gate request signoff-demo publish-review --output request.json
 ```
 
-Read the SHA-256 from the trusted runtime console. Transfer the request and
-the exact reviewed content to the signing machine. Use local inspection to find
-the committed revision and download its content. Check the revision ID and
-hash the file, or check the tree manifest and its members for a tree review.
-Check the digest against the request, not against a newer document head.
+Read the SHA-256 from the trusted runtime console and transfer `request.json`
+to the signing machine. If your own gate reviews a document, also transfer
+the exact committed revision shown in the request. Verify the revision ID and
+file digest, or the tree manifest and its members, against that request.
 
 ```bash
 read -r REQUEST_DIGEST
 transist-admin gate sign --request request.json --expected-sha256 "$REQUEST_DIGEST" \
-  --private-key-file reviewer.key --decision approved --reason 'Reviewed the committed revision' \
+  --private-key-file reviewer.key --decision approved --reason 'Reviewed the demo request' \
   --output signed.json
 ```
 
@@ -57,6 +90,7 @@ the signer and type `sign` to confirm. Transfer `signed.json` to the runtime:
 
 ```bash
 transist runs gate submit signed.json
+transist runs status signoff-demo
 ```
 
 The runtime reports receipt acceptance before it attempts re-entry. Repeating
@@ -64,12 +98,13 @@ the same submission returns the original receipt. If re-entry was interrupted,
 inspect the run and use its recovery command. Use `rejected` to stop the run.
 Approve and Reject each require their own exact grant.
 
-To audit later, use the owning run and request ID from the receipt, which can
-refer to a child run:
+To audit later, use the owning run and request ID shown by `submit`. For a
+nested gate the owning run may be a child run. Transfer the exported receipt
+to the signing machine before verifying it:
 
 ```bash
-read -r OWNING_RUN_ID REQUEST_ID
-transist runs gate evidence "$OWNING_RUN_ID" --request-id "$REQUEST_ID" --output receipt.json
+read -r REQUEST_ID  # Paste the request ID shown by submit.
+transist runs gate evidence signoff-demo --request-id "$REQUEST_ID" --output receipt.json
 # On the signing machine, with an independently retained public key:
 transist-admin gate verify --evidence receipt.json --public-key reviewer.pub
 ```
@@ -82,9 +117,9 @@ The runtime does not convert an old wait or reissue its request. Preserve the
 old home and its matching binary. To adopt the new gate kinds, reinstall
 reviewed definitions and start a fresh run in a compatible new home.
 
-Standalone and development homes continue past sign-off and record the reason:
-**Skipped — standalone mode** or **Skipped — development mode**. A skipped gate
-has no decision or receipt and cannot satisfy a `reviewed_by` binding.
+Standalone homes continue past sign-off and record **Skipped — standalone mode**.
+A skipped gate has no decision or receipt and cannot satisfy a `reviewed_by`
+binding.
 
 ### Direct feedback
 
