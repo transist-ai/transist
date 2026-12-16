@@ -1171,7 +1171,7 @@
         "workflow": "release-eligibility.yml"
       },
       "receipt": null,
-      "release_id": null,
+      "release_id": 484847257,
       "state": "preparing"
     }
   },
