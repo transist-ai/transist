@@ -267,6 +267,13 @@ WORKFLOWS = [
         "reason": "workspace-scoped filesystem policy and external path grants",
     },
     {
+        "path": "workflows/demos/getting_started/12_signed_signoff/workflow.yaml",
+        "id_ref": "demo_12_signed_signoff@0.1.0",
+        "plan": "signoff",
+        "terminal": "success",
+        "reason": "standalone skip and governed signed decisions with exact reviewer grants",
+    },
+    {
         "path": "workflows/inspection_e2e/failure_demo/workflow.yaml",
         "id_ref": "failure_demo@0.1.0",
         "plan": "expect_failed",
@@ -897,11 +904,127 @@ def _wait_for_cleanup_demo_invocation(
     raise WorkflowError(f"{run_id}: slow step never published its active invocation")
 
 
+def run_plan_signoff(session: Session, wf: dict[str, Any]) -> None:
+    """Verify the skip and exercise signed decisions against the same shipped YAML."""
+    run_id = "standalone-signoff"
+    session.run(run_id, wf)
+    session.wait_terminal(run_id, wf["terminal"])
+    session.wait_runner_finished(run_id)
+    run_root = session.state_path(run_id).parent
+    provenance = json.loads((run_root / "provenance.json").read_text(encoding="utf-8"))
+    if (provenance.get("signoff_mode_skips", {}).get("signoff") != "standalone"
+            or session.state(run_id)["steps"]["show_result"]["executions"] != 1
+            or (run_root / "gates" / "accepted").exists()):
+        raise WorkflowError("standalone sign-off did not record a skip without a receipt")
+    ok("standalone sign-off skipped without approval")
+
+    governed = Session(session.root, session.transist_bin, session.ci)
+    try:
+        run_governed_signoff(governed, wf)
+    finally:
+        governed.close()
+
+
+def run_governed_signoff(session: Session, wf: dict[str, Any]) -> None:
+    """Use disposable package and reviewer keys outside the runtime home."""
+    signing_dir = session.temp_dir / "signing-machine"
+    signing_dir.mkdir(mode=0o700)
+
+    def admin(args: list[str], confirmation: str | None = None) -> str:
+        executable = session.transist_bin.with_name("transist-admin")
+        result = subprocess.run(
+            [str(executable), *args], cwd=signing_dir, env=session.env(),
+            input=confirmation, capture_output=True, text=True, timeout=30,
+        )
+        if result.returncode:
+            raise WorkflowError(f"transist-admin {args[0]} failed: {result.stderr.strip()}")
+        return result.stdout
+
+    for role in ("publisher", "reviewer"):
+        admin(["key", "generate", "--name", role, "--private-key-file", f"{role}.key"])
+        admin(["key", "export-public", "--private-key-file", f"{role}.key",
+               "--trust-root-file", f"{role}.pub"])
+        shutil.copyfile(signing_dir / f"{role}.pub", session.workspace / f"{role}.pub")
+    admin(["workflow", "package", str(session.abs_path(wf["path"])),
+           "--version", "0.1.0", "--private-key-file", "publisher.key",
+           "--output", str(signing_dir / "package")])
+    package = session.workspace / "package"
+    shutil.copytree(signing_dir / "package", package)
+
+    session.cli(["home", "init", "--mode", "governed"])
+    session.cli(["trust", "import", "publisher.pub"])
+    session.cli(["trust", "import", str(session.abs_path(
+        "examples/quickstart/trust/quickstart-demo.pub"))])
+    session.cli(["plugins", "install", "--path", str(session.abs_path("plugins/shell/plugin.yaml")),
+                 "--trusted-execution"])
+    session.cli(["workflows", "install", "--package", str(package), "--approve"])
+    ref = wf["id_ref"]
+    session.cli(["workflows", "authorize", ref, "--approve"])
+    session.cli(["workflows", "check", ref, "--live", "--trusted-execution", "--local-only"])
+    session.cli(["approvers", "register", "reviewer", "--display", "Demo reviewer",
+                 "--public-key", "reviewer.pub"])
+
+    for decision, terminal, expected_executions in (("approved", "success", 1), ("rejected", "failed", 0)):
+        run_id = f"signoff-{decision}"
+        session.cli(["workflows", "run", ref, "--run-ref", run_id,
+                     "--trusted-execution", "--local-only"])
+        status = session.wait_status(run_id, lambda status: status == "blocked" or status in TERMINAL_STATUSES)
+        if status != "blocked":
+            raise WorkflowError(f"{run_id} did not block before the post-gate step (status={status!r})")
+        state = session.state(run_id)
+        if (state["runtime_mode"] != "governed" or state["policy_profile"] != "allowlist"
+                or not state["trusted_execution_mode"] or not state["local_only_mode"]
+                or state["steps"]["show_result"]["executions"] != 0):
+            raise WorkflowError(f"{run_id} did not block in governed, trusted, local-only mode")
+        session.wait_runner_finished(run_id)
+
+        request = f"{run_id}.request.json"
+        signed = f"{run_id}.signed.json"
+        receipt = f"{run_id}.receipt.json"
+        exported = json.loads(session.cli([
+            "--format", "json", "runs", "gate", "request", run_id, "publish-review", "--output", request,
+        ]).stdout)
+        shutil.copyfile(session.workspace / request, signing_dir / request)
+        admin(["gate", "sign", "--request", request, "--expected-sha256", exported["sha256"],
+               "--private-key-file", "reviewer.key", "--decision", decision,
+               "--reason", "Synthetic demo decision", "--output", signed], "sign\n")
+        shutil.copyfile(signing_dir / signed, session.workspace / signed)
+
+        submit = ["--format", "json", "runs", "gate", "submit", signed]
+        denied = session.cli(submit, must=False)
+        if denied.returncode == 0 or "gate_approver_not_authorized" not in denied.stderr:
+            raise WorkflowError(f"{run_id} did not refuse the missing reviewer grant: {denied.stderr.strip()}")
+        if (session.state(run_id)["status"] != "blocked"
+                or session.state(run_id)["steps"]["show_result"]["executions"] != 0):
+            raise WorkflowError(f"{run_id} advanced without the exact reviewer grant")
+        session.cli(["approvers", "grant", "reviewer", "--workflow", ref,
+                     "--gate", "publish-review", "--decision", decision])
+        # A first submission prints the receipt before the runner's re-entry report.
+        accepted, _ = json.JSONDecoder().raw_decode(session.cli(submit).stdout)
+        if not accepted["new_acceptance"] or accepted["decision"] != decision:
+            raise WorkflowError(f"{run_id} did not accept the signed {decision} decision")
+        session.wait_terminal(run_id, terminal)
+        session.wait_runner_finished(run_id)
+        repeated = json.loads(session.cli(submit).stdout)
+        if (repeated["new_acceptance"] or repeated["request_id"] != accepted["request_id"]
+                or session.state(run_id)["steps"]["show_result"]["executions"] != expected_executions):
+            raise WorkflowError(f"{run_id} repeated a decision or reached the wrong post-gate state")
+        session.cli(["runs", "gate", "evidence", run_id, "--request-id",
+                     accepted["request_id"], "--output", receipt])
+        shutil.copyfile(session.workspace / receipt, signing_dir / receipt)
+        verification = json.loads(admin(["gate", "verify", "--evidence", receipt,
+                                         "--public-key", "reviewer.pub"]))
+        if verification["signature"] != "verified" or verification["independent_key_match"] != "matched":
+            raise WorkflowError(f"{run_id} receipt did not verify against the reviewer key")
+        ok(f"governed sign-off {decision}: exact grant, one receipt and {terminal} run")
+
+
 PLANS = {
     "success": run_plan_success,
     "resume": run_plan_resume,
     "replay": run_plan_replay,
     "gate": run_plan_gate,
+    "signoff": run_plan_signoff,
     "cleanup": run_plan_cleanup,
     "secret": run_plan_secret,
     "filesystem_policy": run_plan_filesystem_policy,
