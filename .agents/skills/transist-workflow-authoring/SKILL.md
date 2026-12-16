@@ -173,6 +173,10 @@ there is no legacy reader, version alias or in-place migration. See
 - Use `control.gate.manual` for feedback. Plain feedback binds to one visit (`--review-id`);
   document feedback uses `--review-request-id` to bind to exact revisions. For verified authorization use
   `control.gate.signoff` in a governed home. Grants cover approval or rejection only.
+  Standalone skips sign-off; a skip cannot satisfy `reviewed_by`. Use the
+  shipped `workflows/demos/getting_started/12_signed_signoff/workflow.yaml`
+  and the [sign-off walkthrough](https://transist.ai/docs/handbook/03-inspection-and-recovery/03-manual-gates#offline-review-on-two-machines)
+  for an example.
 - Never auto-approve real gates or edit persisted review/state/history. A run pins
   recipe/assets/inputs/workspace; source repairs need a fresh run, not retry/replay
   to retrofit changed code. Cleanup retains declared conditions; never delete

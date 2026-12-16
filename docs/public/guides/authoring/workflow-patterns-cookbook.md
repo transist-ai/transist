@@ -93,7 +93,7 @@ Use an `if` block to change the workflow's path based on an input. This lets you
       - ref: publish
 ```
 
-## 3. Manual Approval Gate
+## 3. Feedback and Signed Sign-off
 
 Need a human in the loop? Use `control.gate.manual` to pause the workflow and wait for someone to approve or reject it before continuing.
 
@@ -119,6 +119,21 @@ document review does not approve arbitrary workspace mutations.
 
 For a document decision, copy the `--review-request-id` from `runs status` or
 read it with the exact request using `runs gate review-request <run-id>`.
+
+The bundled `08_manual_gate` demo uses direct feedback. If the next action
+requires verified authorization, use `control.gate.signoff` in a governed
+home, as shown in the bundled `12_signed_signoff` demo:
+
+```yaml
+- id: signoff
+  control: control.gate.signoff
+  with:
+    gate_id: publish-review
+```
+
+Sign-off accepts signed approval or rejection. Standalone records a skip,
+which provides no approval. See the [offline sign-off walkthrough](../../handbook/03-inspection-and-recovery/03-manual-gates.md#offline-review-on-two-machines)
+for package signing, reviewer grants, and receipt verification.
 
 ## 4. Reusing Logic with Modules
 

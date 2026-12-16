@@ -72,9 +72,9 @@ Decisions without this record are self-asserted. The companion does not export
 signed files or provide any write route. Use the local CLI to export a receipt.
 
 New gate rows identify the authored `kind` as `feedback` or `signoff`.
-`skipped_standalone` and `skipped_development` mean that a sign-off continued
-without an approval. A skip has no decision or authorization object. Historical
-rows may omit `kind`.
+`skipped_standalone` means that a sign-off continued without approval. A skip
+has no decision or authorization object. Historical runs from before 0.2.0 may
+show `skipped_development` or omit `kind`.
 
 The operator panel suggests direct decisions for a feedback wait. For sign-off,
 it shows request export, offline signing, and signed submission. Set

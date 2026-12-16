@@ -1,0 +1,17 @@
+schema: transist.flow.v1
+id: demo_12_signed_signoff
+version: 0.1.0
+plugins:
+  shell: 0.1.0
+network:
+  mode: none
+steps:
+  - id: signoff
+    control: control.gate.signoff
+    with:
+      gate_id: publish-review
+
+  - id: show_result
+    uses: process:shell/echo
+    with:
+      args: ["The run continued past the sign-off step."]
