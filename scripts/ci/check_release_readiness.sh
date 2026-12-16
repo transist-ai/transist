@@ -5,6 +5,7 @@
 # readiness.
 #
 # Orchestrates every required local check in one invocation:
+#   - exact-source release notes and changelog rendering
 #   - format (cargo +1.88.0 fmt --all -- --check)
 #   - clippy (cargo +1.88.0 clippy --locked --workspace --all-targets)
 #   - rustdoc (RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace
@@ -46,7 +47,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
 step=0
-total=28
+total=29
 hosted_checks=("Mainline Validation / main-gate (Linux + macOS + Alpine/musl release smoke)" "Security Scan / security-gate (main push, weekly, manual)")
 
 ADMIN_SIGN_OUTPUT_DIR=""
@@ -79,6 +80,13 @@ run_step() {
 candidate_sha="$(git rev-parse HEAD)"
 candidate_tag="v$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' Cargo.toml | head -n 1)"
 run_step "Candidate worktree is clean" bash scripts/ci/check_candidate_worktree.sh "$ROOT_DIR"
+run_step "Candidate release metadata" env PYTHONPATH="$ROOT_DIR/scripts/ci" python3 -c '
+from pathlib import Path
+import sys
+from release_metadata import render
+
+print(render(Path.cwd(), sys.argv[1], sys.argv[2])["name"])
+' "${GITHUB_REPOSITORY:-transist-ai/transist}" "${candidate_tag#v}"
 
 # ---------------------------------------------------------------------------
 # 2. Format
