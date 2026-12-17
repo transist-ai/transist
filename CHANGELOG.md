@@ -4,6 +4,7 @@
 
 ## [0.2.0] — Feedback and Sign-off Gates
 
+- The fullscreen TUI Next panel now shows short action labels instead of CLI commands. Keyboard shortcuts and action behaviour remain unchanged.
 - **Breaking:** Removed the `development` runtime mode. Replace `--mode development` with `--mode standalone` in scripts. For an existing home, change only `runtime.mode` in `config.yaml` from `development` to `standalone`, then run `transist --home <path> policy validate`. `home init` does not overwrite existing configuration. Historical run records retain their original mode.
 - `control.gate.manual` records direct feedback. Actor identity is optional;
   only Request changes requires a comment.
