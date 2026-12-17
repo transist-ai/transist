@@ -64,7 +64,7 @@ use crate::display::spinner::LiveProgress;
 use crate::display::summary::{SuggestedAction, SuggestedActionExecution};
 use crate::input::load_inputs_file;
 use crate::pager::RenderedTerminalBlock;
-use crate::prompt::dialoguer::{numbered_picker_items, suggested_action_shortcut_index};
+use crate::prompt::dialoguer::suggested_action_shortcut_index;
 use crate::prompt::{PickerSelection, PromptInputOutcome, PromptUi};
 use crate::terminal::terminal_supports_redraw;
 
@@ -1333,7 +1333,7 @@ impl PromptUi for FullscreenPrompt {
         }
         self.picker_state = Some(ActionPickerState {
             title: selected_block_title.to_string(),
-            items: numbered_picker_items(actions),
+            items: super::run_detail::numbered_tui_action_items(actions),
             selected: 0,
             actionable: true,
         });

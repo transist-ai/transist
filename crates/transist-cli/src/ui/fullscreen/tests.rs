@@ -821,6 +821,133 @@ fn tui_action_label_event_limits() {
 }
 
 #[test]
+fn tui_next_panel_running_run_with_lease() {
+    let mut detail = inspection_run_detail_with_cleanup(
+        "demo-run",
+        "running",
+        cleanup_summary("success", "succeeded"),
+    );
+    detail.cleanup = None;
+    detail.active_lease = Some(
+        serde_json::from_value(serde_json::json!({
+            "schema_version": "transist.run_tree_lease.v1",
+            "root_run_id": "demo-run",
+            "lease_id": "lease",
+            "owner_id": "owner",
+            "management_mode": "standalone",
+            "pid": 1,
+            "hostname": "test",
+            "command": "test",
+            "transist_version": "0.2.0",
+            "acquired_at_ms": 1,
+            "last_heartbeat_ms": 1
+        }))
+        .expect("lease"),
+    );
+    let actionable = crate::actionable::ActionableRun {
+        root_run_id: "demo-run".into(),
+        run_id: "demo-run".into(),
+        detail: detail.clone(),
+    };
+    let cwd = std::env::current_dir().expect("cwd");
+    let context = transist::TransistContext::with_home(cwd.clone(), cwd);
+    let actions = super::run_detail::build_run_detail_actions(
+        &context,
+        &detail,
+        &actionable,
+        "demo-run",
+        "running",
+    )
+    .expect("actions");
+    assert_eq!(
+        numbered_tui_action_items(&actions),
+        [
+            "1. Cancel run",
+            "2. Show run details",
+            "3. Show last 80 events",
+            "4. Inspect lease",
+            "5. Break lease"
+        ]
+    );
+}
+
+#[test]
+fn tui_next_panel_failed_gate_and_completed_actions() {
+    use SuggestedActionExecution as A;
+    let run_id = || "run".to_string();
+    let step_id = || "step".to_string();
+    let action = |execution| SuggestedAction::new(execution);
+    let failed = vec![
+        action(A::RunsResume { run_id: run_id() }),
+        action(A::ViewFullDiagnostic { run_id: run_id() }),
+        action(A::InspectFailedStepDetails {
+            run_id: run_id(),
+            step_id: step_id(),
+        }),
+        action(A::InspectFailedStepEvents {
+            run_id: run_id(),
+            step_id: step_id(),
+            limit: 80,
+        }),
+    ];
+    assert_eq!(
+        numbered_tui_action_items(&failed),
+        [
+            "1. Retry run",
+            "2. View full diagnostic",
+            "3. Show failed step details",
+            "4. Show last 80 failed step events",
+        ]
+    );
+    let gate = |kind| match kind {
+        0 => A::Approve {
+            run_id: run_id(),
+            gate_id: Some("gate".into()),
+            actor: None,
+            reason: None,
+        },
+        1 => A::Reject {
+            run_id: run_id(),
+            gate_id: Some("gate".into()),
+            actor: None,
+            reason: None,
+        },
+        _ => A::RequestChanges {
+            run_id: run_id(),
+            gate_id: Some("gate".into()),
+            actor: None,
+            reason: None,
+        },
+    };
+    let feedback = (0..3).map(|kind| action(gate(kind))).collect::<Vec<_>>();
+    assert_eq!(
+        numbered_tui_action_items(&feedback),
+        ["1. Approve", "2. Reject", "3. Request changes…"]
+    );
+    let signoff = [
+        action(A::ExportGateRequest { run_id: run_id() }),
+        action(A::SubmitGateDecision { run_id: run_id() }),
+    ];
+    assert_eq!(
+        numbered_tui_action_items(&signoff),
+        ["1. Export review request…", "2. Submit signed decision…"]
+    );
+    let completed = [
+        action(A::RunsReplay { run_id: run_id() }),
+        action(A::RunsCleanup { run_id: run_id() }),
+        action(A::InspectCleanupResult { run_id: run_id() }),
+    ];
+    assert_eq!(
+        numbered_tui_action_items(&completed),
+        [
+            "1. Replay run",
+            "2. Clean up run",
+            "3. Show last cleanup result"
+        ]
+    );
+}
+
+#[test]
 fn selected_step_details_show_only_the_selected_step_output() {
     let progress = LiveProgress {
         state: crate::display::progress::ProgressState {

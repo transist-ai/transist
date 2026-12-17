@@ -4528,11 +4528,29 @@ mod confirmation_copy_tests {
 
 #[cfg(test)]
 mod selected_action_reconciliation_tests {
-    use super::reconcile_selected_action;
+    use super::{numbered_tui_action_items, reconcile_selected_action};
     use crate::display::summary::{SuggestedAction, SuggestedActionExecution};
 
     fn action(execution: SuggestedActionExecution) -> SuggestedAction {
         SuggestedAction::new(execution)
+    }
+
+    #[test]
+    fn tui_next_panel_identical_labels_keep_action_identity_on_refresh() {
+        let first = action(SuggestedActionExecution::RunsShow {
+            run_id: "first".into(),
+        });
+        let second = action(SuggestedActionExecution::RunsShow {
+            run_id: "second".into(),
+        });
+        assert_eq!(
+            numbered_tui_action_items(&[first.clone(), second.clone()]),
+            ["1. Show run details", "2. Show run details"]
+        );
+        let refreshed = [second.clone(), first.clone()];
+        let selected = reconcile_selected_action(&[first, second.clone()], 1, &refreshed);
+        assert_eq!(selected, 0);
+        assert_eq!(refreshed[selected].execution, second.execution);
     }
 
     #[test]
