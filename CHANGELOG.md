@@ -19,6 +19,8 @@
 - Central inspection receives gate history, comments, reviewer identities and signed evidence with key fingerprints. Review order no longer depends on timestamps.
 - Definitions must replace `with.verified_authorization`. Old runs remain
   inspectable but cannot execute under the new gate contract.
+- Added bundled demo 12 for offline signing and governed sign-off.
+- Updated the Rust `serde_json` dependency to `1.0.157`.
 
 See the [release notes](docs/public/releases/0.2.0.md) for adoption and recovery.
 
