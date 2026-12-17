@@ -662,7 +662,7 @@ fn text_input_modal_renders_placeholder_in_dark_gray_when_textarea_is_empty() {
 }
 
 #[test]
-fn run_detail_command_items_use_full_cli_commands() {
+fn tui_action_label_numbered_items() {
     let actions = vec![
         SuggestedAction::new(SuggestedActionExecution::RunsCleanup {
             run_id: "demo-run".to_string(),
@@ -682,12 +682,267 @@ fn run_detail_command_items_use_full_cli_commands() {
     ];
 
     assert_eq!(
-        numbered_run_detail_command_items(&actions),
+        numbered_tui_action_items(&actions),
         vec![
-            "1. transist runs cleanup demo-run".to_string(),
-            "2. view last cleanup result".to_string(),
-            "3. transist runs show demo-run --failed".to_string(),
-            "4. transist runs tail demo-run --limit 80".to_string(),
+            "1. Clean up run".to_string(),
+            "2. Show last cleanup result".to_string(),
+            "3. Show failed step details".to_string(),
+            "4. Show last 80 failed step events".to_string(),
+        ]
+    );
+    assert!(numbered_tui_action_items(&[]).is_empty());
+}
+
+#[test]
+fn tui_action_label_all_variants() {
+    use SuggestedActionExecution as A;
+    let id = || "synthetic-run-id".to_string();
+    let step = || "synthetic-step-id".to_string();
+    let cases = vec![
+        (A::Exit, "Exit"),
+        (A::Run { run_id: id() }, "Start run"),
+        (A::RunsResume { run_id: id() }, "Retry run"),
+        (A::RunsReplay { run_id: id() }, "Replay run"),
+        (A::CancelRun { run_id: id() }, "Cancel run"),
+        (A::RunsCleanup { run_id: id() }, "Clean up run"),
+        (
+            A::InspectCleanupResult { run_id: id() },
+            "Show last cleanup result",
+        ),
+        (A::RunsShow { run_id: id() }, "Show run details"),
+        (A::RunsShowFailed { run_id: id() }, "Show failed steps"),
+        (A::RunsPreflight { run_id: id() }, "Run preflight checks"),
+        (
+            A::RunsCapabilities { run_id: id() },
+            "Show required capabilities",
+        ),
+        (
+            A::RunsTail {
+                run_id: id(),
+                limit: 80,
+            },
+            "Show last 80 events",
+        ),
+        (
+            A::ViewFullDiagnostic { run_id: id() },
+            "View full diagnostic",
+        ),
+        (
+            A::InspectFailedStepDetails {
+                run_id: id(),
+                step_id: step(),
+            },
+            "Show failed step details",
+        ),
+        (
+            A::InspectFailedStepEvents {
+                run_id: id(),
+                step_id: step(),
+                limit: 80,
+            },
+            "Show last 80 failed step events",
+        ),
+        (
+            A::InspectFailedStepStderr {
+                run_id: id(),
+                step_id: step(),
+                artifact_relative_path: "synthetic/path".into(),
+            },
+            "Show failed step stderr",
+        ),
+        (
+            A::Approve {
+                run_id: id(),
+                gate_id: Some("gate".into()),
+                actor: Some("actor".into()),
+                reason: Some("reason".into()),
+            },
+            "Approve",
+        ),
+        (
+            A::Reject {
+                run_id: id(),
+                gate_id: Some("gate".into()),
+                actor: Some("actor".into()),
+                reason: Some("reason".into()),
+            },
+            "Reject",
+        ),
+        (
+            A::RequestChanges {
+                run_id: id(),
+                gate_id: Some("gate".into()),
+                actor: Some("actor".into()),
+                reason: Some("reason".into()),
+            },
+            "Request changes…",
+        ),
+        (
+            A::ExportGateRequest { run_id: id() },
+            "Export review request…",
+        ),
+        (
+            A::SubmitGateDecision { run_id: id() },
+            "Submit signed decision…",
+        ),
+        (A::LeaseInspect { run_id: id() }, "Inspect lease"),
+        (A::LeaseBreak { run_id: id() }, "Break lease"),
+    ];
+    for (action, expected) in cases {
+        assert_eq!(
+            numbered_tui_action_items(&[SuggestedAction::new(action)]),
+            vec![format!("1. {expected}")]
+        );
+    }
+}
+
+#[test]
+fn tui_action_label_event_limits() {
+    for (limit, events) in [(1, "event"), (17, "events"), (80, "events")] {
+        let actions = [
+            SuggestedAction::new(SuggestedActionExecution::RunsTail {
+                run_id: "run".into(),
+                limit,
+            }),
+            SuggestedAction::new(SuggestedActionExecution::InspectFailedStepEvents {
+                run_id: "run".into(),
+                step_id: "step".into(),
+                limit,
+            }),
+        ];
+        assert_eq!(
+            numbered_tui_action_items(&actions),
+            vec![
+                format!("1. Show last {limit} {events}"),
+                format!("2. Show last {limit} failed step {events}"),
+            ]
+        );
+    }
+}
+
+#[test]
+fn tui_next_panel_running_run_with_lease() {
+    let mut detail = inspection_run_detail_with_cleanup(
+        "demo-run",
+        "running",
+        cleanup_summary("success", "succeeded"),
+    );
+    detail.cleanup = None;
+    detail.active_lease = Some(
+        serde_json::from_value(serde_json::json!({
+            "schema_version": "transist.run_tree_lease.v1",
+            "root_run_id": "demo-run",
+            "lease_id": "lease",
+            "owner_id": "owner",
+            "management_mode": "standalone",
+            "pid": 1,
+            "hostname": "test",
+            "command": "test",
+            "transist_version": "0.2.0",
+            "acquired_at_ms": 1,
+            "last_heartbeat_ms": 1
+        }))
+        .expect("lease"),
+    );
+    let actionable = crate::actionable::ActionableRun {
+        root_run_id: "demo-run".into(),
+        run_id: "demo-run".into(),
+        detail: detail.clone(),
+    };
+    let cwd = std::env::current_dir().expect("cwd");
+    let context = transist::TransistContext::with_home(cwd.clone(), cwd);
+    let actions = super::run_detail::build_run_detail_actions(
+        &context,
+        &detail,
+        &actionable,
+        "demo-run",
+        "running",
+    )
+    .expect("actions");
+    assert_eq!(
+        numbered_tui_action_items(&actions),
+        [
+            "1. Cancel run",
+            "2. Show run details",
+            "3. Show last 80 events",
+            "4. Inspect lease",
+            "5. Break lease"
+        ]
+    );
+}
+
+#[test]
+fn tui_next_panel_failed_gate_and_completed_actions() {
+    use SuggestedActionExecution as A;
+    let run_id = || "run".to_string();
+    let step_id = || "step".to_string();
+    let action = |execution| SuggestedAction::new(execution);
+    let failed = vec![
+        action(A::RunsResume { run_id: run_id() }),
+        action(A::ViewFullDiagnostic { run_id: run_id() }),
+        action(A::InspectFailedStepDetails {
+            run_id: run_id(),
+            step_id: step_id(),
+        }),
+        action(A::InspectFailedStepEvents {
+            run_id: run_id(),
+            step_id: step_id(),
+            limit: 80,
+        }),
+    ];
+    assert_eq!(
+        numbered_tui_action_items(&failed),
+        [
+            "1. Retry run",
+            "2. View full diagnostic",
+            "3. Show failed step details",
+            "4. Show last 80 failed step events",
+        ]
+    );
+    let gate = |kind| match kind {
+        0 => A::Approve {
+            run_id: run_id(),
+            gate_id: Some("gate".into()),
+            actor: None,
+            reason: None,
+        },
+        1 => A::Reject {
+            run_id: run_id(),
+            gate_id: Some("gate".into()),
+            actor: None,
+            reason: None,
+        },
+        _ => A::RequestChanges {
+            run_id: run_id(),
+            gate_id: Some("gate".into()),
+            actor: None,
+            reason: None,
+        },
+    };
+    let feedback = (0..3).map(|kind| action(gate(kind))).collect::<Vec<_>>();
+    assert_eq!(
+        numbered_tui_action_items(&feedback),
+        ["1. Approve", "2. Reject", "3. Request changes…"]
+    );
+    let signoff = [
+        action(A::ExportGateRequest { run_id: run_id() }),
+        action(A::SubmitGateDecision { run_id: run_id() }),
+    ];
+    assert_eq!(
+        numbered_tui_action_items(&signoff),
+        ["1. Export review request…", "2. Submit signed decision…"]
+    );
+    let completed = [
+        action(A::RunsReplay { run_id: run_id() }),
+        action(A::RunsCleanup { run_id: run_id() }),
+        action(A::InspectCleanupResult { run_id: run_id() }),
+    ];
+    assert_eq!(
+        numbered_tui_action_items(&completed),
+        [
+            "1. Replay run",
+            "2. Clean up run",
+            "3. Show last cleanup result"
         ]
     );
 }
