@@ -18,8 +18,8 @@ use crate::display::spinner::{
 };
 use crate::display::summary::{
     SuggestedAction, SuggestedActionExecution, build_blocked_summary_content,
-    build_failed_summary_content, format_failed_preflight_check_line, format_runs_show_command,
-    gate_suggested_actions, resolve_selected_action,
+    build_failed_summary_content, format_failed_preflight_check_line, gate_suggested_actions,
+    resolve_selected_action,
 };
 use crate::execution::{
     RecipeCacheOwner, execute_suggested_action, inspect_bootstrap_progress,
@@ -799,7 +799,7 @@ pub(super) fn apply_run_detail_loaded_data(
     let details_visible = details_visible_rows_with_picker(full_details_visible, actions.len());
     prompt.picker_state = (!actions.is_empty()).then(|| ActionPickerState {
         title: "Next:".to_string(),
-        items: numbered_run_detail_command_items(&actions),
+        items: numbered_tui_action_items(&actions),
         selected: selected_action,
         actionable: true,
     });
@@ -4400,29 +4400,51 @@ fn append_gate_request_summary_value_lines(
     }
 }
 
-pub(super) fn numbered_run_detail_command_items(actions: &[SuggestedAction]) -> Vec<String> {
+pub(super) fn numbered_tui_action_items(actions: &[SuggestedAction]) -> Vec<String> {
     actions
         .iter()
         .enumerate()
-        .map(|(index, action)| format!("{}. {}", index + 1, run_detail_command_label(action)))
+        .map(|(index, action)| format!("{}. {}", index + 1, tui_action_label(&action.execution)))
         .collect()
 }
 
-fn run_detail_command_label(action: &SuggestedAction) -> String {
-    match &action.execution {
-        execution @ (SuggestedActionExecution::ExportGateRequest { .. }
-        | SuggestedActionExecution::SubmitGateDecision { .. }) => execution.action_label().into(),
-        SuggestedActionExecution::InspectFailedStepDetails { run_id, .. } => {
-            format_runs_show_command(run_id, crate::display::summary::RunsShowStepFilter::Failed)
+// TUI labels describe actions without changing the commands used by the CLI.
+fn tui_action_label(execution: &SuggestedActionExecution) -> String {
+    use SuggestedActionExecution as Action;
+    match execution {
+        Action::Exit => "Exit".into(),
+        Action::Run { .. } => "Start run".into(),
+        Action::RunsResume { .. } => "Retry run".into(),
+        Action::RunsReplay { .. } => "Replay run".into(),
+        Action::CancelRun { .. } => "Cancel run".into(),
+        Action::RunsCleanup { .. } => "Clean up run".into(),
+        Action::InspectCleanupResult { .. } => "Show last cleanup result".into(),
+        Action::RunsShow { .. } => "Show run details".into(),
+        Action::RunsShowFailed { .. } => "Show failed steps".into(),
+        Action::RunsPreflight { .. } => "Run preflight checks".into(),
+        Action::RunsCapabilities { .. } => "Show required capabilities".into(),
+        Action::RunsTail { limit, .. } => {
+            format!(
+                "Show last {limit} event{}",
+                if *limit == 1 { "" } else { "s" }
+            )
         }
-        SuggestedActionExecution::InspectFailedStepEvents { run_id, limit, .. } => {
-            format!("transist runs tail {} --limit {}", run_id, limit)
+        Action::ViewFullDiagnostic { .. } => "View full diagnostic".into(),
+        Action::InspectFailedStepDetails { .. } => "Show failed step details".into(),
+        Action::InspectFailedStepEvents { limit, .. } => {
+            format!(
+                "Show last {limit} failed step event{}",
+                if *limit == 1 { "" } else { "s" }
+            )
         }
-        SuggestedActionExecution::InspectFailedStepStderr {
-            artifact_relative_path,
-            ..
-        } => format!("inspect stderr artifact ({})", artifact_relative_path),
-        execution => execution.render_command(),
+        Action::InspectFailedStepStderr { .. } => "Show failed step stderr".into(),
+        Action::Approve { .. } => "Approve".into(),
+        Action::Reject { .. } => "Reject".into(),
+        Action::RequestChanges { .. } => "Request changes…".into(),
+        Action::ExportGateRequest { .. } => "Export review request…".into(),
+        Action::SubmitGateDecision { .. } => "Submit signed decision…".into(),
+        Action::LeaseInspect { .. } => "Inspect lease".into(),
+        Action::LeaseBreak { .. } => "Break lease".into(),
     }
 }
 
