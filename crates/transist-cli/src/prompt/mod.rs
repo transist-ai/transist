@@ -32,6 +32,8 @@ pub(crate) trait PromptUi {
         &mut self,
         title: &str,
         _relative_to: &std::path::Path,
+        _initial: &str,
+        _error: Option<&str>,
     ) -> Result<PromptInputOutcome> {
         self.prompt_optional_reason(title)
     }

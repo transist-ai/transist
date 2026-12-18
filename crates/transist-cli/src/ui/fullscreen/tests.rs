@@ -533,6 +533,23 @@ fn dashboard_error_status_line_renders_in_setup_only() {
 }
 
 #[test]
+fn path_retry_dialog_shows_previous_input_error_and_base_directory() {
+    let state = TextInputState {
+        help: "Error: File does not exist.\nEnter submit  Esc cancel\nRelative to: \"/work/project\"\nUse an absolute path, a relative path, or ~/.".into(),
+        textarea: TextArea::from(["~/Downloads/signed.json"]),
+        submit_on_enter: true,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+    terminal
+        .draw(|frame| components::draw_text_input_overlay(frame, &state))
+        .unwrap();
+    let rendered = buffer_to_string(terminal.backend().buffer());
+    assert!(rendered.contains("~/Downloads/signed.json"));
+    assert!(rendered.contains("File does not exist."));
+    assert!(rendered.contains("Relative to: \"/work/project\""));
+}
+
+#[test]
 fn text_input_modal_renders_placeholder_in_dark_gray_when_textarea_is_empty() {
     // Path-shaped inputs show a greyed placeholder while the field is empty. Assert that
     // the placeholder text reaches the rendered buffer AND that the cell where

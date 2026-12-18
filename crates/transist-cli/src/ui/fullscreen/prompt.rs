@@ -1507,12 +1507,20 @@ impl PromptUi for FullscreenPrompt {
         }
     }
 
-    fn prompt_file_path(&mut self, title: &str, relative_to: &Path) -> Result<PromptInputOutcome> {
+    fn prompt_file_path(
+        &mut self,
+        title: &str,
+        relative_to: &Path,
+        initial: &str,
+        error: Option<&str>,
+    ) -> Result<PromptInputOutcome> {
+        let error = error
+            .map(|message| format!("Error: {message}\n"))
+            .unwrap_or_default();
         let help = format!(
-            "Enter submit  Esc cancel\nRelative to: {:?}\nUse an absolute path, a relative path, or ~/.",
-            relative_to
+            "{error}Enter submit  Esc cancel\nRelative to: {relative_to:?}\nUse an absolute path, a relative path, or ~/."
         );
-        self.run_text_input_modal(title, &help, "", true)
+        self.run_text_input_modal(title, &help, initial, true)
             .map(|result| match result {
                 Some(path) => PromptInputOutcome::Submitted(path),
                 None => PromptInputOutcome::Canceled,

@@ -36,6 +36,7 @@ pub(crate) struct ScriptedPrompt {
     pub(crate) action_confirmations: VecDeque<bool>,
     pub(crate) paged_text_presentations: Vec<(String, String)>,
     pub(crate) loading_events: Vec<Option<String>>,
+    pub(crate) file_path_prompts: Vec<(String, Option<String>)>,
 }
 
 impl ScriptedPrompt {
@@ -56,6 +57,7 @@ impl ScriptedPrompt {
             action_confirmations: action_confirmations.into(),
             paged_text_presentations: Vec::new(),
             loading_events: Vec::new(),
+            file_path_prompts: Vec::new(),
         }
     }
 }
@@ -87,6 +89,18 @@ impl PromptUi for ScriptedPrompt {
                 && self.picker_interruptions.pop_front().unwrap_or(false),
             rendered_lines: terminal_written_block_lines(rendered_lines),
         })
+    }
+
+    fn prompt_file_path(
+        &mut self,
+        title: &str,
+        _relative_to: &std::path::Path,
+        initial: &str,
+        error: Option<&str>,
+    ) -> Result<PromptInputOutcome> {
+        self.file_path_prompts
+            .push((initial.to_owned(), error.map(str::to_owned)));
+        self.prompt_optional_reason(title)
     }
 
     fn prompt_optional_reason(&mut self, _prompt: &str) -> Result<PromptInputOutcome> {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use anyhow::{Context, Result};
 use serde_json::{Value, to_string_pretty};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::AtomicBool};
 
@@ -11,27 +12,95 @@ use crate::display::summary::{
 };
 use crate::prompt::{PromptInputOutcome, PromptUi};
 
-fn gate_path(
+#[derive(Debug)]
+struct GatePathProblem(&'static str);
+
+impl std::fmt::Display for GatePathProblem {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+impl std::error::Error for GatePathProblem {}
+
+#[derive(Clone, Copy)]
+enum GateFile {
+    ExportRequest,
+    SignedDecision,
+}
+
+impl GateFile {
+    fn title(self) -> &'static str {
+        match self {
+            Self::ExportRequest => "Export review request — destination file path",
+            Self::SignedDecision => "Submit signed decision — signed file path",
+        }
+    }
+
+    fn open_error(self, error: std::io::Error, path: &Path) -> anyhow::Error {
+        let problem = match (self, error.kind()) {
+            (Self::ExportRequest, ErrorKind::AlreadyExists) => {
+                "File already exists. Choose another filename."
+            }
+            (Self::ExportRequest, ErrorKind::NotFound) => "Destination directory does not exist.",
+            (Self::ExportRequest, ErrorKind::PermissionDenied) => "Cannot write to this directory.",
+            (Self::SignedDecision, ErrorKind::NotFound) => "File does not exist.",
+            (Self::SignedDecision, ErrorKind::PermissionDenied) => "Cannot read this file.",
+            (_, ErrorKind::NotADirectory) => "A parent path is not a directory.",
+            (_, ErrorKind::IsADirectory) => "Enter a file path, not a directory.",
+            (_, ErrorKind::InvalidInput) => "Enter a valid file path.",
+            _ => return anyhow::Error::new(error).context(format!("Cannot open {path:?}")),
+        };
+        anyhow::Error::new(error).context(GatePathProblem(problem))
+    }
+}
+
+fn with_gate_path<T>(
     prompt: &mut dyn PromptUi,
-    title: &str,
-    directory: &Path,
+    file: GateFile,
     ui_mode: CliUiMode,
-) -> Result<Option<String>> {
-    let outcome = match ui_mode {
-        CliUiMode::Tui => prompt.prompt_file_path(title, directory)?,
-        CliUiMode::Plain => prompt.prompt_optional_reason(title)?,
-    };
-    Ok(match outcome {
-        PromptInputOutcome::Submitted(path) if !path.trim().is_empty() => Some(path.trim().into()),
-        _ => None,
-    })
+    mut operation: impl FnMut(&mut dyn PromptUi, &Path) -> Result<T>,
+) -> Result<Option<T>> {
+    let mut initial = String::new();
+    let mut error = None;
+    let directory = std::env::current_dir()?;
+    loop {
+        let outcome = match ui_mode {
+            CliUiMode::Tui => prompt.prompt_file_path(file.title(), &directory, &initial, error)?,
+            CliUiMode::Plain => prompt.prompt_optional_reason(file.title())?,
+        };
+        let PromptInputOutcome::Submitted(input) = outcome else {
+            return Ok(None);
+        };
+        let path = input.trim();
+        if path.is_empty() {
+            return Ok(None);
+        }
+        let resolved = match (ui_mode, file) {
+            (CliUiMode::Tui, _) => {
+                resolve_gate_path(Path::new(path), &directory, std::env::home_dir().as_deref())
+            }
+            (CliUiMode::Plain, GateFile::ExportRequest) => Ok(std::path::absolute(path)?),
+            (CliUiMode::Plain, GateFile::SignedDecision) => Ok(PathBuf::from(path)),
+        };
+        match resolved.and_then(|path| operation(prompt, &path)) {
+            Ok(value) => return Ok(Some(value)),
+            Err(failure) => match (ui_mode, failure.downcast_ref::<GatePathProblem>()) {
+                (CliUiMode::Tui, Some(problem)) => {
+                    error = Some(problem.0);
+                    initial = input;
+                }
+                _ => return Err(failure),
+            },
+        }
+    }
 }
 
 fn resolve_gate_path(path: &Path, directory: &Path, home: Option<&Path>) -> Result<PathBuf> {
     if let Ok(relative) = path.strip_prefix("~") {
         let home = home
             .filter(|home| home.is_absolute())
-            .context("Cannot resolve ~. Enter an absolute path.")?;
+            .context(GatePathProblem("Cannot resolve ~. Enter an absolute path."))?;
         return Ok(home.join(relative));
     }
     Ok(directory.join(path))
@@ -44,33 +113,17 @@ pub(crate) fn export_verified_gate(
     ui_mode: CliUiMode,
 ) -> Result<()> {
     use std::io::Write;
-    let directory = std::env::current_dir()?;
-    let Some(path) = gate_path(
-        prompt,
-        "Export review request — destination file path",
-        &directory,
-        ui_mode,
-    )?
-    else {
-        return Ok(());
-    };
-    let result = (|| -> Result<String> {
+    let file = GateFile::ExportRequest;
+    let result = with_gate_path(prompt, file, ui_mode, |_, path| {
         let raw = context.gate_authorization_request(run_id, None)?;
         let request = transist::parse_gate_authorization_request(&raw)?;
-        let path = match ui_mode {
-            CliUiMode::Tui => resolve_gate_path(
-                Path::new(&path),
-                &directory,
-                std::env::home_dir().as_deref(),
-            )?,
-            CliUiMode::Plain => std::path::absolute(path)?,
-        };
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&path)
-            .with_context(|| format!("Create request file {path:?}"))?
-            .write_all(&raw)?;
+            .open(path)
+            .map_err(|error| file.open_error(error, path))?
+            .write_all(&raw)
+            .with_context(|| format!("Write request file {path:?}"))?;
         Ok(format!(
             "Saved to {path:?}\nSHA-256: {}\nWorkflow: {}@{}\nGate: {}\n\nReview the request, then use transist-admin gate sign on the signing machine.\nUse the SHA-256 shown here as --expected-sha256.",
             transist::gate_authorization_request_digest(&raw),
@@ -78,9 +131,10 @@ pub(crate) fn export_verified_gate(
             request.workflow_version,
             request.gate_id
         ))
-    })();
+    });
     match result {
-        Ok(message) => prompt.present_paged_text("Review request exported", &message),
+        Ok(Some(message)) => prompt.present_paged_text("Review request exported", &message),
+        Ok(None) => Ok(()),
         Err(error) => prompt.present_paged_text("Request export failed", &format!("{error:#}")),
     }
 }
@@ -92,30 +146,14 @@ pub(crate) fn accept_verified_gate(
     ui_mode: CliUiMode,
 ) -> Result<Option<(String, Option<String>)>> {
     use std::io::Read;
-    let directory = std::env::current_dir()?;
-    let Some(path) = gate_path(
-        prompt,
-        "Submit signed decision — signed file path",
-        &directory,
-        ui_mode,
-    )?
-    else {
-        return Ok(None);
-    };
-    let result = (|| -> Result<_> {
-        let path = match ui_mode {
-            CliUiMode::Tui => resolve_gate_path(
-                Path::new(&path),
-                &directory,
-                std::env::home_dir().as_deref(),
-            )?,
-            CliUiMode::Plain => PathBuf::from(path),
-        };
+    let file = GateFile::SignedDecision;
+    let result = with_gate_path(prompt, file, ui_mode, |prompt, path| {
         let mut bytes = Vec::new();
-        std::fs::File::open(&path)
-            .with_context(|| format!("Open signed file {path:?}"))?
+        std::fs::File::open(path)
+            .map_err(|error| file.open_error(error, path))?
             .take(transist::MAX_SIGNED_DECISION_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)?;
+            .read_to_end(&mut bytes)
+            .map_err(|error| file.open_error(error, path))?;
         let decision = context.preview_signed_gate_target(run_id, &bytes)?;
         if !prompt.confirm_suggested_action(
             "Submit signed decision",
@@ -145,9 +183,9 @@ pub(crate) fn accept_verified_gate(
             message.push_str(&format!("\nLease release warning: {}", warning.message));
         }
         Ok(Some((message, root)))
-    })();
+    });
     match result {
-        Ok(accepted) => Ok(accepted),
+        Ok(accepted) => Ok(accepted.flatten()),
         Err(error) => {
             prompt.present_paged_text("Signed decision not accepted", &format!("{error:#}"))?;
             Ok(None)
@@ -242,15 +280,40 @@ mod verified_gate_tests {
         let mut prompt = ScriptedPrompt::default();
         let request_path = tmp.path().join("request.json");
         let second_path = tmp.path().join("second.json");
-        for path in [&request_path, &request_path, &second_path] {
+        let existing_path = tmp.path().join("existing.json");
+        let missing_parent = tmp.path().join("missing/never-created.json");
+        std::fs::write(&existing_path, b"keep existing contents").unwrap();
+        for path in [&request_path, &missing_parent, &existing_path, &second_path] {
             prompt.reasons.push_back(Some(path.display().to_string()));
-            export_verified_gate(&context, &mut prompt, "gate-run", CliUiMode::Tui).unwrap();
         }
+        export_verified_gate(&context, &mut prompt, "gate-run", CliUiMode::Tui).unwrap();
+        export_verified_gate(&context, &mut prompt, "gate-run", CliUiMode::Tui).unwrap();
         let request_bytes = std::fs::read(&request_path).unwrap();
         assert_eq!(std::fs::read(second_path).unwrap(), request_bytes);
         assert_eq!(
+            std::fs::read(&existing_path).unwrap(),
+            b"keep existing contents"
+        );
+        assert!(!missing_parent.parent().unwrap().exists());
+        assert_eq!(
+            prompt.file_path_prompts[2].0,
+            missing_parent.to_str().unwrap()
+        );
+        assert_eq!(
+            prompt.file_path_prompts[2].1.as_deref(),
+            Some("Destination directory does not exist.")
+        );
+        assert_eq!(
+            prompt.file_path_prompts[3].0,
+            existing_path.to_str().unwrap()
+        );
+        assert_eq!(
+            prompt.file_path_prompts[3].1.as_deref(),
+            Some("File already exists. Choose another filename.")
+        );
+        assert_eq!(
             prompt.paged_text_presentations[1].0,
-            "Request export failed"
+            "Review request exported"
         );
         assert!(
             prompt.paged_text_presentations[0]
@@ -265,6 +328,10 @@ mod verified_gate_tests {
             "decision":"approved","reason":"fixture","signed_at_ms":1});
         let file = tmp.path().join("signed.json");
         std::fs::write(&file, json!({"schema":schema,"payload":STANDARD.encode(payload.to_string()),"signature":STANDARD.encode([0;64])}).to_string()).unwrap();
+        let missing_file = tmp.path().join("missing-signed.json");
+        prompt
+            .reasons
+            .push_back(Some(missing_file.display().to_string()));
         prompt.reasons.push_back(Some(file.display().to_string()));
         prompt.action_confirmations.push_back(true);
         assert!(
@@ -273,6 +340,14 @@ mod verified_gate_tests {
                 .is_none()
         );
         assert_eq!(prompt.action_confirmations.len(), 1);
+        assert_eq!(
+            prompt.file_path_prompts[5].0,
+            missing_file.to_str().unwrap()
+        );
+        assert_eq!(
+            prompt.file_path_prompts[5].1.as_deref(),
+            Some("File does not exist.")
+        );
         assert!(
             prompt
                 .paged_text_presentations
@@ -281,6 +356,15 @@ mod verified_gate_tests {
                 .1
                 .contains("does not match")
         );
+        let mut canceled = ScriptedPrompt::default();
+        canceled
+            .reasons
+            .push_back(Some(missing_parent.display().to_string()));
+        canceled.reasons.push_back(None);
+        export_verified_gate(&context, &mut canceled, "gate-run", CliUiMode::Tui).unwrap();
+        assert_eq!(canceled.file_path_prompts.len(), 2);
+        assert!(canceled.paged_text_presentations.is_empty());
+        assert!(!missing_parent.exists());
     }
 }
 

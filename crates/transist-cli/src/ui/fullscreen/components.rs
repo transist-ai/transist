@@ -892,7 +892,8 @@ pub(super) fn draw_picker_overlay(frame: &mut ratatui::Frame<'_>, state: &Action
 }
 
 pub(super) fn draw_text_input_overlay(frame: &mut ratatui::Frame<'_>, state: &TextInputState) {
-    let area = centered_rect(70, 50, frame.area());
+    let height = if state.help.contains('\n') { 75 } else { 50 };
+    let area = centered_rect(70, height, frame.area());
     frame.render_widget(Clear, area);
     let help: Vec<String> = state.help.lines().map(str::to_owned).collect();
     let help_lines = wrapped_ui_line_entries(&help, area.width.saturating_sub(2) as usize);

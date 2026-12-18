@@ -108,6 +108,11 @@ By following this pattern, you can diagnose any workflow run with confidence, ba
 On the fullscreen run screen, **Next** lists the available actions below
 **Steps** on the left. **Details** fills the right side.
 
+For signed decisions, **Export review request…** and **Submit signed
+decision…** accept absolute paths, `~/` paths, and paths relative to the
+directory shown in the dialog. If a file path fails, edit it and try again.
+Export does not overwrite existing files or create missing directories.
+
 Review the preceding step's artifacts and evidence before choosing a decision.
 In the fullscreen TUI, **Approve**, **Reject**, and **Request changes** ask for
 confirmation. **Reject** prompts for an optional comment first. Blank input
