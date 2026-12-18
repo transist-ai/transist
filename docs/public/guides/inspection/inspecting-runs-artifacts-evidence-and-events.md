@@ -105,6 +105,9 @@ By following this pattern, you can diagnose any workflow run with confidence, ba
 
 ### Acting on a Blocked Manual Gate
 
+On the fullscreen run screen, **Next** lists the available actions below
+**Steps** on the left. **Details** fills the right side.
+
 Review the preceding step's artifacts and evidence before choosing a decision.
 In the fullscreen TUI, **Approve**, **Reject**, and **Request changes** ask for
 confirmation. **Reject** and **Request changes** require a nonblank comment

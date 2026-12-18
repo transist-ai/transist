@@ -1876,18 +1876,11 @@ pub(super) fn run_run_detail_screen(
                     }
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
-                    let (_, _, details_width, full_details_visible, _, _) = prompt
+                    let (details_width, details_visible) = prompt
                         .terminal
                         .size()
-                        .map(run_detail_section_metrics)
-                        .unwrap_or((30, 10, 40, 10, 20, 10));
-                    let picker_item_count = prompt
-                        .picker_state
-                        .as_ref()
-                        .map(|state| state.items.len())
-                        .unwrap_or(0);
-                    let details_visible =
-                        details_visible_rows_with_picker(full_details_visible, picker_item_count);
+                        .map(run_detail_dimensions)
+                        .unwrap_or((40, 10));
                     if let Some(state) = prompt.run_detail_state.as_mut() {
                         match state.focused_section {
                             RunDetailSection::Steps => {
@@ -1962,18 +1955,11 @@ pub(super) fn run_run_detail_screen(
                     }
                 }
                 KeyCode::Up | KeyCode::Char('k') => {
-                    let (_, _, details_width, full_details_visible, _, _) = prompt
+                    let (details_width, details_visible) = prompt
                         .terminal
                         .size()
-                        .map(run_detail_section_metrics)
-                        .unwrap_or((30, 10, 40, 10, 20, 10));
-                    let picker_item_count = prompt
-                        .picker_state
-                        .as_ref()
-                        .map(|state| state.items.len())
-                        .unwrap_or(0);
-                    let details_visible =
-                        details_visible_rows_with_picker(full_details_visible, picker_item_count);
+                        .map(run_detail_dimensions)
+                        .unwrap_or((40, 10));
                     if let Some(state) = prompt.run_detail_state.as_mut() {
                         match state.focused_section {
                             RunDetailSection::Steps => {
@@ -2341,11 +2327,11 @@ fn open_selected_detail_line(
         )));
     }
 
-    let (_, _, details_width, _, _, _) = prompt
+    let (details_width, _) = prompt
         .terminal
         .size()
-        .map(run_detail_section_metrics)
-        .unwrap_or((30, 10, 40, 10, 20, 10));
+        .map(run_detail_dimensions)
+        .unwrap_or((40, 10));
     let (raw_lines, raw_openables) = if let Some(progress) = prompt.current_progress.as_ref() {
         build_selected_step_detail_lines_with_openables(
             prompt.current_home_dir.as_deref(),

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use anyhow::{Context, Result};
-use ratatui::layout::{Constraint, Direction, Layout, Position, Rect, Size};
+use ratatui::layout::{Position, Rect, Size};
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -120,48 +120,14 @@ pub(super) fn post_gate_decision_focus(status: &str) -> PostGateDecisionFocus {
     }
 }
 
-pub(super) fn run_detail_section_metrics(size: Size) -> (usize, usize, usize, usize, usize, usize) {
-    let area = Rect::from((Position::ORIGIN, size));
-    let layout = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),
-            Constraint::Min(10),
-            Constraint::Length(4),
-        ])
-        .split(area);
-    let body = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(34), Constraint::Percentage(66)])
-        .split(layout[1]);
+/// Returns the content width and visible row count of the Details panel.
+pub(super) fn run_detail_dimensions(size: Size) -> (usize, usize) {
+    let [_, _, details, _] =
+        super::components::run_detail_frame_areas(Rect::from((Position::ORIGIN, size)));
     (
-        body[0].width.saturating_sub(2) as usize,
-        body[0].height.saturating_sub(2) as usize,
-        body[1].width.saturating_sub(2) as usize,
-        body[1].height.saturating_sub(2) as usize,
-        body[1].width.saturating_sub(2) as usize,
-        body[1].height.saturating_sub(2) as usize,
+        details.width.saturating_sub(2) as usize,
+        details.height.saturating_sub(2).max(1) as usize,
     )
-}
-
-/// Mirror the height-budget logic in `draw_run_detail_pane` so keyboard scroll
-/// math matches what is actually visible on screen. When the Actions/Commands
-/// picker is present, `draw_run_detail_pane` carves up to `commands_height`
-/// rows off the bottom of the right pane for the picker; without subtracting
-/// that here, `apply_scroll_delta` clamps to the full pane height and the
-/// user cannot reach the last `commands_height` rows of pre-wrapped Details
-/// content. `picker_item_count == 0` reproduces the no-picker layout.
-pub(super) fn details_visible_rows_with_picker(
-    full_details_visible: usize,
-    picker_item_count: usize,
-) -> usize {
-    if picker_item_count == 0 {
-        return full_details_visible;
-    }
-    // Same calculation as `draw_run_detail_pane` in `components.rs`:
-    //   commands_height = (items + 2) clamped to [3, 12]
-    let commands_height = (picker_item_count.saturating_add(2)).clamp(3, 12);
-    full_details_visible.saturating_sub(commands_height)
 }
 
 pub(super) struct RunDetailRefresh {
@@ -788,15 +754,11 @@ pub(super) fn apply_run_detail_loaded_data(
             })
             .unwrap_or(0)
     };
-    let (_, _, details_width, full_details_visible, _, _) = prompt
+    let (details_width, details_visible) = prompt
         .terminal
         .size()
-        .map(run_detail_section_metrics)
-        .unwrap_or((30, 10, 40, 10, 20, 10));
-    // Match the on-screen height budget so clamp_scroll_offset can let the
-    // user reach the last rows of pre-wrapped Details content even when the
-    // Actions/Commands picker is taking the bottom of the right pane.
-    let details_visible = details_visible_rows_with_picker(full_details_visible, actions.len());
+        .map(run_detail_dimensions)
+        .unwrap_or((40, 10));
     prompt.picker_state = (!actions.is_empty()).then(|| ActionPickerState {
         title: "Next:".to_string(),
         items: numbered_tui_action_items(&actions),

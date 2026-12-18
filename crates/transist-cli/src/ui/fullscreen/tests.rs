@@ -4686,13 +4686,7 @@ fn run_detail_frame_clears_body_so_prior_layout_does_not_bleed_through() {
 }
 
 #[test]
-fn run_detail_pane_clears_right_pane_so_picker_history_does_not_bleed_through() {
-    // Regression: the right-pane sub-split of `draw_run_detail_pane`
-    // (Details + Commands) shrinks/grows when picker_state appears or
-    // disappears. Without an explicit Clear, fragments of the prior
-    // commands list (or its highlight row) remained visible. Asserting
-    // via a sentinel command label that survives across frame 1 (with
-    // picker) and is gone on frame 2 (without picker).
+fn run_detail_places_next_under_steps_and_keeps_details_full_height() {
     let progress = LiveProgress {
         state: crate::display::progress::ProgressState {
             root_run_id: "demo-run".to_string(),
@@ -4720,7 +4714,7 @@ fn run_detail_pane_clears_right_pane_so_picker_history_does_not_bleed_through() 
         footer_lines: Vec::new(),
     };
     let picker = ActionPickerState {
-        title: "Commands".to_string(),
+        title: "Next:".to_string(),
         items: vec!["ghostly_command_marker".to_string()],
         selected: 0,
         actionable: true,
@@ -4749,6 +4743,24 @@ fn run_detail_pane_clears_right_pane_so_picker_history_does_not_bleed_through() 
     assert!(
         frame1.contains("ghostly_command_marker"),
         "frame 1 should render the picker command; rendered={frame1}"
+    );
+    let rows: Vec<_> = frame1.lines().collect();
+    let steps_row = rows.iter().position(|row| row.contains("Steps")).unwrap();
+    let next_row = rows.iter().position(|row| row.contains("Next:")).unwrap();
+    assert!(steps_row < next_row);
+    assert!(rows[steps_row].contains("Details"));
+    let [_, left, right, _] = components::run_detail_frame_areas(terminal.backend().buffer().area);
+    let next_column = rows[next_row]
+        .split_once("Next:")
+        .unwrap()
+        .0
+        .chars()
+        .count();
+    assert!(next_column < usize::from(left.right()));
+    assert_eq!(
+        terminal.backend().buffer()[(right.right() - 1, right.bottom() - 1)].symbol(),
+        "┛",
+        "the focused Details border reaches the bottom of the run screen"
     );
 
     // Frame 2: picker hidden — the previous commands sub-rect must be

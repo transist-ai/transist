@@ -529,11 +529,11 @@ impl FullscreenPrompt {
                 true
             }
             super::run_detail::RunDetailSection::Details => {
-                let (_, _, details_width, details_visible, _, _) = self
+                let (details_width, details_visible) = self
                     .terminal
                     .size()
-                    .map(super::run_detail::run_detail_section_metrics)
-                    .unwrap_or((30, 10, 40, 10, 20, 10));
+                    .map(super::run_detail::run_detail_dimensions)
+                    .unwrap_or((40, 10));
                 let detail_line_count = super::run_detail::build_run_detail_history_lines(
                     self.current_home_dir.as_deref(),
                     self.current_run_detail.as_ref(),
