@@ -569,9 +569,11 @@ than only as a `workspace.path` or action-schema error. When only exact
 authority is missing, the TUI shows one authorization review with the exact
 grants and policy destination, using the same concise renderer as
 `workflows authorize`. Confirmation defaults to **No**; declining writes no
-grants. After application, the TUI shows the **Grants added** receipt before
-rerunning fast summary validation. Applying uses the exact reviewed fragment;
-changed inputs/resources/policy abort without writes and require another review.
+grants. After applying grants, the TUI reruns fast validation and shows the
+result with the **Grants added** receipt. If validation fails or cannot finish,
+the receipt shows the findings or error and the launch stops. Applying uses the
+exact reviewed fragment; changed inputs/resources/policy abort without writes
+and require another review.
 Already-authorized results recheck without another
 grant confirmation. Long authority values wrap into scrollable pager rows
 without ellipsis, including on small terminals. No run is created

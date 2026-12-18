@@ -163,8 +163,23 @@ pub(crate) fn render_check_summary(summary: &WorkflowCheckSummary) -> String {
     text
 }
 
-/// Renders a plan or receipt from its actual fragment; never treats pre-application gaps as current.
+/// Renders the authorization outcome and the validation used to reach it.
 pub(crate) fn render_authorization_summary(summary: &WorkflowAuthorizationSummary) -> String {
+    render_authorization(summary, None)
+}
+
+/// Renders a grant receipt with the result of validating after authorization.
+pub(crate) fn render_rechecked_authorization(
+    summary: &WorkflowAuthorizationSummary,
+    recheck: Result<&WorkflowCheckSummary, &anyhow::Error>,
+) -> String {
+    render_authorization(summary, Some(recheck))
+}
+
+fn render_authorization(
+    summary: &WorkflowAuthorizationSummary,
+    recheck: Option<Result<&WorkflowCheckSummary, &anyhow::Error>>,
+) -> String {
     let (status, label) = match summary.status {
         WorkflowAuthorizationStatus::Planned => ("planned", "Grants to add"),
         WorkflowAuthorizationStatus::Applied => ("applied", "Grants added"),
@@ -184,24 +199,42 @@ pub(crate) fn render_authorization_summary(summary: &WorkflowAuthorizationSummar
             .map(|path| escape(&path.to_string_lossy()))
             .unwrap_or_else(|| "unavailable".into())
     );
-    writeln!(
-        text,
-        "Evaluation mode: {}\nValidation status: {}",
-        match summary.readiness.evaluation_mode {
-            transist::WorkflowEvaluationMode::Validation => "validation",
-            transist::WorkflowEvaluationMode::LiveReadiness => "live_readiness",
-        },
-        validation_status(summary.readiness.validation_status)
-    )
-    .unwrap();
-    if summary.readiness.evaluation_mode == transist::WorkflowEvaluationMode::Validation {
-        text.push_str("Live readiness not checked. Preparation still checks live readiness.\n");
+    let validation = recheck.unwrap_or(Ok(&summary.readiness));
+    match validation {
+        Ok(validation) => {
+            writeln!(
+                text,
+                "Evaluation mode: {}\nValidation status: {}",
+                match validation.evaluation_mode {
+                    transist::WorkflowEvaluationMode::Validation => "validation",
+                    transist::WorkflowEvaluationMode::LiveReadiness => "live_readiness",
+                },
+                validation_status(validation.validation_status)
+            )
+            .unwrap();
+            if validation.evaluation_mode == transist::WorkflowEvaluationMode::Validation {
+                text.push_str(
+                    "Live readiness not checked. Preparation still checks live readiness.\n",
+                );
+            }
+        }
+        Err(error) => {
+            writeln!(
+                text,
+                "Could not revalidate: {}",
+                escape(&format!("{error:#}"))
+            )
+            .unwrap();
+        }
     }
     if let Some(fragment) = &summary.policy {
         policy(&mut text, fragment);
     }
-    if summary.status == WorkflowAuthorizationStatus::Blocked {
-        findings(&mut text, &summary.readiness);
+    if let Ok(validation) = validation
+        && (summary.status == WorkflowAuthorizationStatus::Blocked
+            || (recheck.is_some() && !validation.is_validation_passed()))
+    {
+        findings(&mut text, validation);
     }
     text.push_str(FULL_REPORT);
     text

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Show fresh validation results in the fullscreen TUI after adding workflow grants.
+
 ## [0.2.0] — Feedback and Sign-off Gates
 
 - The fullscreen TUI Next panel now shows short action labels instead of CLI commands. Keyboard shortcuts and action behaviour remain unchanged.
