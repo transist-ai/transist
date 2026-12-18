@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use transist::{InspectionDocument, InspectionQueryPort, InspectionRunDetail};
-use transist_protocol::DocumentKind;
 
 #[derive(Debug)]
 pub(super) struct ReviewFile {
@@ -87,11 +86,12 @@ fn copy_revision(
             .map(|content| content.bytes)
             .context("missing review content")
     };
-    let files = match document.revision.kind {
-        DocumentKind::File => {
-            vec![write_copy(&root, None, &read(None)?, 0)?]
-        }
-        DocumentKind::Tree => document
+    // File revisions count as one file and have no tree members.
+    // Empty folder revisions have neither members nor a file to copy.
+    let files = if document.members.is_empty() && document.revision.file_count == 1 {
+        vec![write_copy(&root, None, &read(None)?, 0)?]
+    } else {
+        document
             .members
             .into_iter()
             .enumerate()
@@ -99,7 +99,7 @@ fn copy_revision(
                 let bytes = read(Some(&member.member_id))?;
                 write_copy(&root, Some(member.relative_path), &bytes, index)
             })
-            .collect::<Result<Vec<_>>>()?,
+            .collect::<Result<Vec<_>>>()?
     };
     Ok(ReviewCopy {
         _directory: directory,
