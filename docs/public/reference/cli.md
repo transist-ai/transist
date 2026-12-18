@@ -886,11 +886,13 @@ If no actor resolves from any source, the TUI records feedback without an actor.
 The runtime does not use `TRANSIST_REASON` for feedback.
 
 In the fullscreen TUI, **Approve**, **Reject**, and **Request changes** ask for
-confirmation. **Reject** and **Request changes** require a nonblank comment
-first. In the plain terminal action picker, **Approve** and **Request changes**
+confirmation. **Reject** prompts for an optional comment first. Blank input
+is treated as no comment. **Request changes** requires a nonblank comment.
+In the plain terminal action picker, **Approve** and **Request changes**
 ask for confirmation, and only **Request changes** requires a comment.
-The confirmation defaults to **No**. Confirming records the decision and resumes
-the blocked run; requesting changes may rerun preceding work. Declining returns
+The confirmation defaults to **No**. Approving or requesting changes resumes
+the blocked run. Requesting changes may rerun preceding work. Rejecting fails
+the gate and may trigger failure cleanup. Declining returns
 to the current screen or picker without recording a decision or resuming the run.
 In the TUI, **Esc** also declines. Direct `runs gate` CLI commands do not add this
 confirmation, so scripts retain their existing behavior.

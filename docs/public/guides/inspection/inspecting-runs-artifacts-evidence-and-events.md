@@ -110,12 +110,14 @@ On the fullscreen run screen, **Next** lists the available actions below
 
 Review the preceding step's artifacts and evidence before choosing a decision.
 In the fullscreen TUI, **Approve**, **Reject**, and **Request changes** ask for
-confirmation. **Reject** and **Request changes** require a nonblank comment
-first. In the plain terminal action picker, **Approve** and **Request changes**
+confirmation. **Reject** prompts for an optional comment first. Blank input
+is treated as no comment. **Request changes** requires a nonblank comment.
+In the plain terminal action picker, **Approve** and **Request changes**
 ask for confirmation, and only **Request changes** requires a comment.
-Confirmation defaults to **No**. Confirm only when ready to resume the run;
-requesting changes may rerun preceding work. Declining (or pressing **Esc** in
-the TUI) returns without recording a decision or resuming execution. Direct
+Confirmation defaults to **No**. Approving or requesting changes resumes the
+run; requesting changes may rerun preceding work. Rejecting fails the gate and
+may trigger failure cleanup. Declining (or pressing **Esc** in the TUI)
+returns without recording a decision or resuming execution. Direct
 `transist runs gate` commands do not add this confirmation. See the
 [Manual Gates handbook](../../handbook/03-inspection-and-recovery/03-manual-gates.md)
 for actor resolution and command examples.

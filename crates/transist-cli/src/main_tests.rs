@@ -1827,18 +1827,19 @@ fn resolve_selected_action_does_not_confirm_request_changes_without_a_reason() {
 }
 
 #[test]
-fn resolve_selected_action_requires_comment_then_confirmation_for_tui_reject() {
+fn resolve_selected_action_offers_optional_comment_then_confirmation_for_tui_reject() {
     let action = SuggestedAction::new(SuggestedActionExecution::Reject {
         run_id: "demo-run".to_string(),
         gate_id: None,
         actor: None,
         reason: None,
     });
-    for (comment, confirm, expect_confirmation) in [
-        (None, true, false),
-        (Some(" \n\t "), true, false),
-        (Some("  Wrong output  "), false, true),
-        (Some("  Wrong output  "), true, true),
+    for (comment, confirm, expected_reason) in [
+        (None, true, None),
+        (Some(""), true, None),
+        (Some(" \n\t "), true, None),
+        (Some(""), false, None),
+        (Some("  Wrong output  "), true, Some("Wrong output")),
     ] {
         let mut prompt = ScriptedPrompt::from_script(
             true,
@@ -1850,13 +1851,13 @@ fn resolve_selected_action_requires_comment_then_confirmation_for_tui_reject() {
         );
         let resolved = resolve_selected_action(&mut prompt, &action, CliUiMode::Tui).unwrap();
         assert!(prompt.reasons.is_empty());
-        assert_eq!(prompt.action_confirmations.is_empty(), expect_confirmation);
-        if expect_confirmation && confirm {
+        assert_eq!(prompt.action_confirmations.is_empty(), comment.is_some());
+        if comment.is_some() && confirm {
             assert_eq!(
                 resolved.unwrap().execution,
                 action
                     .execution
-                    .with_prompted_reason(Some("Wrong output".into()))
+                    .with_prompted_reason(expected_reason.map(str::to_string))
             );
         } else {
             assert!(resolved.is_none());

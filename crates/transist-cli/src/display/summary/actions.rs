@@ -311,7 +311,7 @@ impl SuggestedActionExecution {
     pub(crate) fn reason_prompt(&self, ui_mode: CliUiMode) -> Option<&'static str> {
         match self {
             Self::Reject { .. } if ui_mode == CliUiMode::Tui => {
-                Some("Rejection comment (required)")
+                Some("Rejection comment (optional)")
             }
             Self::RequestChanges { .. } => Some("Request changes comment (required)"),
             _ => None,
@@ -326,8 +326,8 @@ impl SuggestedActionExecution {
                     .to_string(),
             )),
             Self::Reject { .. } if ui_mode == CliUiMode::Tui => Some((
-                "Reject and resume run?",
-                "Rejecting records the gate decision and immediately resumes the blocked run. Proceed?"
+                "Reject this review?",
+                "Rejecting fails the gate. Any comment is saved with the decision. Failure cleanup may still run."
                     .to_string(),
             )),
             Self::RequestChanges { .. } => Some((
@@ -541,12 +541,17 @@ pub(crate) fn resolve_selected_action(
         match prompt.prompt_optional_reason_keyed(reason_prompt, &key)? {
             PromptInputOutcome::Submitted(reason) => {
                 let reason = reason.trim();
-                if reason.is_empty() {
+                if reason.is_empty()
+                    && matches!(
+                        action.execution,
+                        SuggestedActionExecution::RequestChanges { .. }
+                    )
+                {
                     return Ok(None);
                 }
                 action
                     .execution
-                    .with_prompted_reason(Some(reason.to_string()))
+                    .with_prompted_reason((!reason.is_empty()).then(|| reason.to_string()))
             }
             PromptInputOutcome::Canceled => return Ok(None),
         }

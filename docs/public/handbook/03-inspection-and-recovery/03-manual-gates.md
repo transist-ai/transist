@@ -148,14 +148,16 @@ The fullscreen TUI uses the same optional identity sources without prompting.
 You can save an actor through Preferences → `Set/Unset gate actor`.
 
 In the fullscreen TUI, **Approve**, **Reject**, and **Request changes** ask for
-confirmation. **Reject** and **Request changes** require a nonblank comment first.
+confirmation. **Reject** prompts for an optional comment first. Blank input
+is treated as no comment. **Request changes** requires a nonblank comment.
 In the plain terminal action picker, only **Approve** and **Request changes**
 ask for confirmation, and only **Request changes** requires a comment.
-Confirmation defaults to **No**. **Yes** records the decision and resumes the
-blocked run; requesting changes may rerun preceding work. **No** (or **Esc** in
-the TUI) returns to the current screen or picker with the gate unchanged. A blank
-or canceled reason stops before confirmation. Direct CLI commands above do not
-ask for this additional confirmation.
+Confirmation defaults to **No**. Approving or requesting changes resumes the
+blocked run. Requesting changes may rerun preceding work. Rejecting fails the
+gate and may trigger failure cleanup. **No** (or **Esc** in the TUI) returns to
+the current screen or picker with the gate unchanged. Canceling the comment
+prompt also stops before confirmation. Direct CLI commands do not ask for
+this additional confirmation.
 
 In the normal case, omit the gate ID and let Transist decide the currently blocked gate from the run lineage. Provide the gate ID only when you need the extra assertion.
 
