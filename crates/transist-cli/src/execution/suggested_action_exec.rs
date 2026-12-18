@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use anyhow::{Context, Result};
 use serde_json::{Value, to_string_pretty};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::AtomicBool};
 
 use crate::cli::CliUiMode;
@@ -10,26 +11,60 @@ use crate::display::summary::{
 };
 use crate::prompt::{PromptInputOutcome, PromptUi};
 
-fn gate_path(prompt: &mut dyn PromptUi, title: &str) -> Result<Option<String>> {
-    Ok(match prompt.prompt_optional_reason(title)? {
+fn gate_path(
+    prompt: &mut dyn PromptUi,
+    title: &str,
+    directory: &Path,
+    ui_mode: CliUiMode,
+) -> Result<Option<String>> {
+    let outcome = match ui_mode {
+        CliUiMode::Tui => prompt.prompt_file_path(title, directory)?,
+        CliUiMode::Plain => prompt.prompt_optional_reason(title)?,
+    };
+    Ok(match outcome {
         PromptInputOutcome::Submitted(path) if !path.trim().is_empty() => Some(path.trim().into()),
         _ => None,
     })
+}
+
+fn resolve_gate_path(path: &Path, directory: &Path, home: Option<&Path>) -> Result<PathBuf> {
+    if let Ok(relative) = path.strip_prefix("~") {
+        let home = home
+            .filter(|home| home.is_absolute())
+            .context("Cannot resolve ~. Enter an absolute path.")?;
+        return Ok(home.join(relative));
+    }
+    Ok(directory.join(path))
 }
 
 pub(crate) fn export_verified_gate(
     context: &transist::TransistContext,
     prompt: &mut dyn PromptUi,
     run_id: &str,
+    ui_mode: CliUiMode,
 ) -> Result<()> {
     use std::io::Write;
-    let Some(path) = gate_path(prompt, "Export review request — destination file path")? else {
+    let directory = std::env::current_dir()?;
+    let Some(path) = gate_path(
+        prompt,
+        "Export review request — destination file path",
+        &directory,
+        ui_mode,
+    )?
+    else {
         return Ok(());
     };
     let result = (|| -> Result<String> {
         let raw = context.gate_authorization_request(run_id, None)?;
         let request = transist::parse_gate_authorization_request(&raw)?;
-        let path = std::path::absolute(path)?;
+        let path = match ui_mode {
+            CliUiMode::Tui => resolve_gate_path(
+                Path::new(&path),
+                &directory,
+                std::env::home_dir().as_deref(),
+            )?,
+            CliUiMode::Plain => std::path::absolute(path)?,
+        };
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -54,12 +89,28 @@ pub(crate) fn accept_verified_gate(
     context: &transist::TransistContext,
     prompt: &mut dyn PromptUi,
     run_id: &str,
+    ui_mode: CliUiMode,
 ) -> Result<Option<(String, Option<String>)>> {
     use std::io::Read;
-    let Some(path) = gate_path(prompt, "Submit signed decision — signed file path")? else {
+    let directory = std::env::current_dir()?;
+    let Some(path) = gate_path(
+        prompt,
+        "Submit signed decision — signed file path",
+        &directory,
+        ui_mode,
+    )?
+    else {
         return Ok(None);
     };
     let result = (|| -> Result<_> {
+        let path = match ui_mode {
+            CliUiMode::Tui => resolve_gate_path(
+                Path::new(&path),
+                &directory,
+                std::env::home_dir().as_deref(),
+            )?,
+            CliUiMode::Plain => PathBuf::from(path),
+        };
         let mut bytes = Vec::new();
         std::fs::File::open(&path)
             .with_context(|| format!("Open signed file {path:?}"))?
@@ -109,6 +160,26 @@ pub(crate) fn accept_verified_gate(
 mod verified_gate_tests {
     use super::*;
     use crate::prompt::scripted::ScriptedPrompt;
+
+    #[test]
+    fn gate_dialog_resolves_home_absolute_and_relative_paths() {
+        let directory = Path::new("/work/project");
+        let home = Path::new("/users/operator");
+        for (input, expected) in [
+            ("~/Downloads/a b.json", "/users/operator/Downloads/a b.json"),
+            ("/tmp/request.json", "/tmp/request.json"),
+            ("request.json", "/work/project/request.json"),
+            ("./requests/file.json", "/work/project/requests/file.json"),
+            ("../request.json", "/work/project/../request.json"),
+            ("~other/file.json", "/work/project/~other/file.json"),
+        ] {
+            assert_eq!(
+                resolve_gate_path(Path::new(input), directory, Some(home)).unwrap(),
+                Path::new(expected)
+            );
+        }
+        assert!(resolve_gate_path(Path::new("~/request.json"), directory, None).is_err());
+    }
 
     #[test]
     fn gate_split_operator_nested_gate_menu_exports_exact_request_and_blocks_wrong_signed_target() {
@@ -173,7 +244,7 @@ mod verified_gate_tests {
         let second_path = tmp.path().join("second.json");
         for path in [&request_path, &request_path, &second_path] {
             prompt.reasons.push_back(Some(path.display().to_string()));
-            export_verified_gate(&context, &mut prompt, "gate-run").unwrap();
+            export_verified_gate(&context, &mut prompt, "gate-run", CliUiMode::Tui).unwrap();
         }
         let request_bytes = std::fs::read(&request_path).unwrap();
         assert_eq!(std::fs::read(second_path).unwrap(), request_bytes);
@@ -197,7 +268,7 @@ mod verified_gate_tests {
         prompt.reasons.push_back(Some(file.display().to_string()));
         prompt.action_confirmations.push_back(true);
         assert!(
-            accept_verified_gate(&context, &mut prompt, "gate-run")
+            accept_verified_gate(&context, &mut prompt, "gate-run", CliUiMode::Tui)
                 .unwrap()
                 .is_none()
         );
@@ -265,11 +336,12 @@ pub(crate) fn execute_suggested_action(
 ) -> Result<SuggestedActionOutcome> {
     match &action.execution {
         SuggestedActionExecution::ExportGateRequest { run_id } => {
-            export_verified_gate(context, prompt, run_id)?;
+            export_verified_gate(context, prompt, run_id, ui_mode)?;
             Ok(SuggestedActionOutcome::ReopenPicker)
         }
         SuggestedActionExecution::SubmitGateDecision { run_id } => {
-            let Some((receipt, root)) = accept_verified_gate(context, prompt, run_id)? else {
+            let Some((receipt, root)) = accept_verified_gate(context, prompt, run_id, ui_mode)?
+            else {
                 return Ok(SuggestedActionOutcome::ReopenPicker);
             };
             prompt.present_paged_text("Signed decision receipt", &receipt)?;

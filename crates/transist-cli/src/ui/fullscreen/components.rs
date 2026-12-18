@@ -894,16 +894,24 @@ pub(super) fn draw_picker_overlay(frame: &mut ratatui::Frame<'_>, state: &Action
 pub(super) fn draw_text_input_overlay(frame: &mut ratatui::Frame<'_>, state: &TextInputState) {
     let area = centered_rect(70, 50, frame.area());
     frame.render_widget(Clear, area);
+    let help: Vec<String> = state.help.lines().map(str::to_owned).collect();
+    let help_lines = wrapped_ui_line_entries(&help, area.width.saturating_sub(2) as usize);
+    let footer_height = (help_lines.len() + 2).min(area.height.saturating_sub(4) as usize) as u16;
     let layout = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(4), Constraint::Length(3)])
+        .constraints([Constraint::Min(4), Constraint::Length(footer_height)])
         .split(area);
     // Render the live TextArea so its built-in cursor (reverse-video block at
     // the cursor position) appears on top of the text. The textarea owns its
     // own bordered block (with the prompt title), so we don't wrap it again.
     frame.render_widget(&state.textarea, layout[0]);
-    let footer = Paragraph::new(style_hint_line(&state.help))
-        .block(outer_frame_block("Keys", Color::Yellow));
+    let footer = Paragraph::new(
+        help_lines
+            .into_iter()
+            .map(|line| style_hint_line(&line.text))
+            .collect::<Vec<_>>(),
+    )
+    .block(outer_frame_block("Keys", Color::Yellow));
     frame.render_widget(footer, layout[1]);
 }
 

@@ -6,6 +6,7 @@
 - Prompt for an optional comment and require confirmation when rejecting a manual gate in the fullscreen TUI.
 - Move **Next** below **Steps** so **Details** uses the full right side of the run screen.
 - Avoid a transient inspection error while a document review decision is being applied.
+- Keep fullscreen text input responsive and support `~/` in signed gate file dialogs.
 
 ## [0.2.0] — Feedback and Sign-off Gates
 

@@ -1242,12 +1242,21 @@ pub(super) fn execute_run_detail_action(
 ) -> Result<RunDetailActionOutcome> {
     match &action.execution {
         SuggestedActionExecution::ExportGateRequest { run_id } => {
-            crate::execution::export_verified_gate(context, prompt, run_id)?;
+            crate::execution::export_verified_gate(
+                context,
+                prompt,
+                run_id,
+                crate::cli::CliUiMode::Tui,
+            )?;
             return Ok(RunDetailActionOutcome::Stay(None));
         }
         SuggestedActionExecution::SubmitGateDecision { run_id } => {
-            let Some((receipt, root)) =
-                crate::execution::accept_verified_gate(context, prompt, run_id)?
+            let Some((receipt, root)) = crate::execution::accept_verified_gate(
+                context,
+                prompt,
+                run_id,
+                crate::cli::CliUiMode::Tui,
+            )?
             else {
                 return Ok(RunDetailActionOutcome::Stay(None));
             };

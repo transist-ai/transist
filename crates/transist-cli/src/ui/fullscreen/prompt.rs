@@ -1507,6 +1507,18 @@ impl PromptUi for FullscreenPrompt {
         }
     }
 
+    fn prompt_file_path(&mut self, title: &str, relative_to: &Path) -> Result<PromptInputOutcome> {
+        let help = format!(
+            "Enter submit  Esc cancel\nRelative to: {:?}\nUse an absolute path, a relative path, or ~/.",
+            relative_to
+        );
+        self.run_text_input_modal(title, &help, "", true)
+            .map(|result| match result {
+                Some(path) => PromptInputOutcome::Submitted(path),
+                None => PromptInputOutcome::Canceled,
+            })
+    }
+
     fn prompt_optional_reason(&mut self, prompt: &str) -> Result<PromptInputOutcome> {
         // Single-modal default: no draft keying. Esc cancels and discards
         // whatever was typed. The keyed variant
