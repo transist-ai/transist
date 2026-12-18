@@ -1372,7 +1372,8 @@ pub(super) fn execute_run_detail_action(
             )));
         }
     }
-    let Some(resolved) = resolve_selected_action(prompt, &action)? else {
+    let Some(resolved) = resolve_selected_action(prompt, &action, crate::cli::CliUiMode::Tui)?
+    else {
         return Ok(RunDetailActionOutcome::Stay(Some(
             "Action canceled.".to_string(),
         )));
@@ -4439,7 +4440,7 @@ fn tui_action_label(execution: &SuggestedActionExecution) -> String {
         }
         Action::InspectFailedStepStderr { .. } => "Show failed step stderr".into(),
         Action::Approve { .. } => "Approve".into(),
-        Action::Reject { .. } => "Reject".into(),
+        Action::Reject { .. } => "Reject…".into(),
         Action::RequestChanges { .. } => "Request changes…".into(),
         Action::ExportGateRequest { .. } => "Export review request…".into(),
         Action::SubmitGateDecision { .. } => "Submit signed decision…".into(),
@@ -4480,7 +4481,7 @@ mod confirmation_copy_tests {
             reason: Some("Reviewed output and approved".to_string()),
         };
         let (title, message) = action
-            .confirmation_prompt()
+            .confirmation_prompt(crate::cli::CliUiMode::Tui)
             .expect("approve confirmation prompt");
 
         assert_eq!(title, "Approve and resume run?");

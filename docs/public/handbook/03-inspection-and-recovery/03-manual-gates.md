@@ -147,10 +147,11 @@ Gate decisions are stored under the **exact validated gate id**: every authored 
 The fullscreen TUI uses the same optional identity sources without prompting.
 You can save an actor through Preferences → `Set/Unset gate actor`.
 
-When selecting `approve` or `request-changes` in the fullscreen TUI or interactive
-terminal action picker, confirm the action. Only Request changes prompts for a
-comment first. The
-confirmation defaults to **No**. **Yes** records the decision and resumes the
+In the fullscreen TUI, **Approve**, **Reject**, and **Request changes** ask for
+confirmation. **Reject** and **Request changes** require a nonblank comment first.
+In the plain terminal action picker, only **Approve** and **Request changes**
+ask for confirmation, and only **Request changes** requires a comment.
+Confirmation defaults to **No**. **Yes** records the decision and resumes the
 blocked run; requesting changes may rerun preceding work. **No** (or **Esc** in
 the TUI) returns to the current screen or picker with the gate unchanged. A blank
 or canceled reason stops before confirmation. Direct CLI commands above do not

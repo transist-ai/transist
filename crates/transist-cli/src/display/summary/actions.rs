@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use anyhow::Result;
 
+use crate::cli::CliUiMode;
 use crate::guidance::render_gate_command;
 use crate::prompt::PromptUi;
 
@@ -307,18 +308,26 @@ impl SuggestedActionExecution {
         }
     }
 
-    pub(crate) fn reason_prompt(&self) -> Option<&'static str> {
+    pub(crate) fn reason_prompt(&self, ui_mode: CliUiMode) -> Option<&'static str> {
         match self {
+            Self::Reject { .. } if ui_mode == CliUiMode::Tui => {
+                Some("Rejection comment (required)")
+            }
             Self::RequestChanges { .. } => Some("Request changes comment (required)"),
             _ => None,
         }
     }
 
-    pub(crate) fn confirmation_prompt(&self) -> Option<(&'static str, String)> {
+    pub(crate) fn confirmation_prompt(&self, ui_mode: CliUiMode) -> Option<(&'static str, String)> {
         match self {
             Self::Approve { .. } => Some((
                 "Approve and resume run?",
                 "Approving records the gate decision and immediately resumes the blocked run. Proceed?"
+                    .to_string(),
+            )),
+            Self::Reject { .. } if ui_mode == CliUiMode::Tui => Some((
+                "Reject and resume run?",
+                "Rejecting records the gate decision and immediately resumes the blocked run. Proceed?"
                     .to_string(),
             )),
             Self::RequestChanges { .. } => Some((
@@ -519,9 +528,10 @@ pub(crate) fn gate_picker_suggested_actions(
 pub(crate) fn resolve_selected_action(
     prompt: &mut dyn PromptUi,
     action: &SuggestedAction,
+    ui_mode: CliUiMode,
 ) -> Result<Option<ResolvedSuggestedAction>> {
     use crate::prompt::PromptInputOutcome;
-    let execution = if let Some(reason_prompt) = action.execution.reason_prompt() {
+    let execution = if let Some(reason_prompt) = action.execution.reason_prompt(ui_mode) {
         // Build a stable key per (action kind, run, gate) so backends that
         // preserve drafts across Esc-out + re-entry don't leak text from
         // one rejected gate into another. Falls back to the prompt label
@@ -544,7 +554,7 @@ pub(crate) fn resolve_selected_action(
         action.execution.clone()
     };
 
-    if let Some((title, message)) = execution.confirmation_prompt() {
+    if let Some((title, message)) = execution.confirmation_prompt(ui_mode) {
         if !prompt.confirm_suggested_action(title, &message)? {
             return Ok(None);
         }
@@ -629,7 +639,7 @@ mod tests {
             reason: Some("tighten wording".to_string()),
         };
         let (title, message) = action
-            .confirmation_prompt()
+            .confirmation_prompt(crate::cli::CliUiMode::Plain)
             .expect("request-changes confirmation prompt");
 
         assert_eq!(title, "Request changes and resume run?");

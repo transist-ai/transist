@@ -885,8 +885,10 @@ If no actor resolves from any source, the TUI records feedback without an actor.
 
 The runtime does not use `TRANSIST_REASON` for feedback.
 
-In the fullscreen TUI and interactive terminal action picker, `approve` and
-`request-changes` ask for confirmation. Only `request-changes` prompts for a comment first.
+In the fullscreen TUI, **Approve**, **Reject**, and **Request changes** ask for
+confirmation. **Reject** and **Request changes** require a nonblank comment
+first. In the plain terminal action picker, **Approve** and **Request changes**
+ask for confirmation, and only **Request changes** requires a comment.
 The confirmation defaults to **No**. Confirming records the decision and resumes
 the blocked run; requesting changes may rerun preceding work. Declining returns
 to the current screen or picker without recording a decision or resuming the run.

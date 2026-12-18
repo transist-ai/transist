@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Show fresh validation results in the fullscreen TUI after adding workflow grants.
+- Require a comment and confirmation when rejecting a manual gate in the fullscreen TUI.
 
 ## [0.2.0] — Feedback and Sign-off Gates
 

@@ -106,9 +106,11 @@ By following this pattern, you can diagnose any workflow run with confidence, ba
 ### Acting on a Blocked Manual Gate
 
 Review the preceding step's artifacts and evidence before choosing a decision.
-In the fullscreen TUI or interactive terminal action picker, selecting
-`approve` or `request-changes` prompts for a required reason and then a
-confirmation that defaults to **No**. Confirm only when ready to resume the run;
+In the fullscreen TUI, **Approve**, **Reject**, and **Request changes** ask for
+confirmation. **Reject** and **Request changes** require a nonblank comment
+first. In the plain terminal action picker, **Approve** and **Request changes**
+ask for confirmation, and only **Request changes** requires a comment.
+Confirmation defaults to **No**. Confirm only when ready to resume the run;
 requesting changes may rerun preceding work. Declining (or pressing **Esc** in
 the TUI) returns without recording a decision or resuming execution. Direct
 `transist runs gate` commands do not add this confirmation. See the

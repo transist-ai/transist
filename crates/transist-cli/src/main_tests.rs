@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use crate::actionable::*;
-use crate::cli::Cli;
+use crate::cli::{Cli, CliUiMode};
 use crate::commands::dispatch::{
     add_authorization_diagnostics, add_empty_required_input_diagnostics, add_readiness_diagnostics,
     deterministic_pre_dispatch_readiness, dispatch, empty_required_workflow_inputs,
@@ -1631,7 +1631,7 @@ fn resolve_selected_action_applies_prompted_reason() {
         vec![true],
     );
 
-    let resolved = resolve_selected_action(&mut prompt, &action)
+    let resolved = resolve_selected_action(&mut prompt, &action, CliUiMode::Plain)
         .expect("resolve")
         .expect("selection");
 
@@ -1666,7 +1666,7 @@ fn resolve_selected_action_trims_long_display_reason() {
         vec![true],
     );
 
-    let resolved = resolve_selected_action(&mut prompt, &action)
+    let resolved = resolve_selected_action(&mut prompt, &action, CliUiMode::Plain)
         .expect("resolve")
         .expect("selection");
 
@@ -1696,7 +1696,8 @@ fn resolve_selected_action_rejects_blank_reason() {
         Vec::new(),
     );
 
-    let resolved = resolve_selected_action(&mut prompt, &action).expect("resolve");
+    let resolved =
+        resolve_selected_action(&mut prompt, &action, CliUiMode::Plain).expect("resolve");
 
     assert!(resolved.is_none());
 }
@@ -1718,7 +1719,8 @@ fn gate_split_operator_handles_canceled_comment_prompt() {
         Vec::new(),
     );
 
-    let resolved = resolve_selected_action(&mut prompt, &action).expect("resolve");
+    let resolved =
+        resolve_selected_action(&mut prompt, &action, CliUiMode::Plain).expect("resolve");
 
     assert!(resolved.is_none());
 }
@@ -1740,7 +1742,7 @@ fn resolve_selected_action_requires_approval_confirmation() {
         vec![true],
     );
 
-    let resolved = resolve_selected_action(&mut prompt, &action)
+    let resolved = resolve_selected_action(&mut prompt, &action, CliUiMode::Plain)
         .expect("resolve")
         .expect("selection");
 
@@ -1767,7 +1769,8 @@ fn resolve_selected_action_cancels_when_approval_is_not_confirmed() {
         vec![false],
     );
 
-    let resolved = resolve_selected_action(&mut prompt, &action).expect("resolve");
+    let resolved =
+        resolve_selected_action(&mut prompt, &action, CliUiMode::Plain).expect("resolve");
 
     assert!(resolved.is_none());
 }
@@ -1789,7 +1792,8 @@ fn resolve_selected_action_cancels_when_request_changes_is_not_confirmed() {
         vec![false],
     );
 
-    let resolved = resolve_selected_action(&mut prompt, &action).expect("resolve");
+    let resolved =
+        resolve_selected_action(&mut prompt, &action, CliUiMode::Plain).expect("resolve");
 
     assert!(resolved.is_none());
     assert!(prompt.reasons.is_empty());
@@ -1814,11 +1818,57 @@ fn resolve_selected_action_does_not_confirm_request_changes_without_a_reason() {
             vec![true],
         );
 
-        let resolved = resolve_selected_action(&mut prompt, &action).expect("resolve");
+        let resolved =
+            resolve_selected_action(&mut prompt, &action, CliUiMode::Plain).expect("resolve");
 
         assert!(resolved.is_none());
         assert_eq!(prompt.action_confirmations.len(), 1);
     }
+}
+
+#[test]
+fn resolve_selected_action_requires_comment_then_confirmation_for_tui_reject() {
+    let action = SuggestedAction::new(SuggestedActionExecution::Reject {
+        run_id: "demo-run".to_string(),
+        gate_id: None,
+        actor: None,
+        reason: None,
+    });
+    for (comment, confirm, expect_confirmation) in [
+        (None, true, false),
+        (Some(" \n\t "), true, false),
+        (Some("  Wrong output  "), false, true),
+        (Some("  Wrong output  "), true, true),
+    ] {
+        let mut prompt = ScriptedPrompt::from_script(
+            true,
+            vec![],
+            vec![],
+            vec![comment.map(str::to_string)],
+            vec![],
+            vec![confirm],
+        );
+        let resolved = resolve_selected_action(&mut prompt, &action, CliUiMode::Tui).unwrap();
+        assert!(prompt.reasons.is_empty());
+        assert_eq!(prompt.action_confirmations.is_empty(), expect_confirmation);
+        if expect_confirmation && confirm {
+            assert_eq!(
+                resolved.unwrap().execution,
+                action
+                    .execution
+                    .with_prompted_reason(Some("Wrong output".into()))
+            );
+        } else {
+            assert!(resolved.is_none());
+        }
+    }
+
+    let mut prompt = ScriptedPrompt::from_script(true, vec![], vec![], vec![], vec![], vec![false]);
+    let resolved = resolve_selected_action(&mut prompt, &action, CliUiMode::Plain)
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolved.execution, action.execution);
+    assert_eq!(prompt.action_confirmations.len(), 1);
 }
 
 #[test]

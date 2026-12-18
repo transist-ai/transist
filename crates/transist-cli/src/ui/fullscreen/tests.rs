@@ -766,7 +766,7 @@ fn tui_action_label_all_variants() {
                 actor: Some("actor".into()),
                 reason: Some("reason".into()),
             },
-            "Reject",
+            "Reject…",
         ),
         (
             A::RequestChanges {
@@ -922,7 +922,7 @@ fn tui_next_panel_failed_gate_and_completed_actions() {
     let feedback = (0..3).map(|kind| action(gate(kind))).collect::<Vec<_>>();
     assert_eq!(
         numbered_tui_action_items(&feedback),
-        ["1. Approve", "2. Reject", "3. Request changes…"]
+        ["1. Approve", "2. Reject…", "3. Request changes…"]
     );
     let signoff = [
         action(A::ExportGateRequest { run_id: run_id() }),
