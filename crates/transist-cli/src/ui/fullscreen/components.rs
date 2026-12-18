@@ -174,7 +174,7 @@ pub(super) fn draw_run_detail_frame(
     run_detail_state: Option<&RunDetailState>,
     picker_state: Option<&ActionPickerState>,
 ) {
-    let run_detail_state = run_detail_state.cloned().unwrap_or(RunDetailState {
+    let default_state = RunDetailState {
         focused_section: RunDetailSection::Details,
         selected_step: progress.and_then(selected_step_index).unwrap_or(0),
         details_scroll: 0,
@@ -182,7 +182,8 @@ pub(super) fn draw_run_detail_frame(
         selected_action: 0,
         step_pinned_by_user: false,
         pane_cache: None,
-    });
+    };
+    let run_detail_state = run_detail_state.unwrap_or(&default_state);
     let [header_area, left_area, details_area, footer_area] = run_detail_frame_areas(frame.area());
     let header_lines = build_header_lines(metadata, progress);
     // Run-detail screen headers are titled with the run id rather than the
@@ -229,7 +230,7 @@ pub(super) fn draw_run_detail_frame(
         run_detail,
         contained_run_details,
         progress,
-        &run_detail_state,
+        run_detail_state,
         spinner_tick,
     );
 
@@ -639,16 +640,23 @@ fn draw_run_detail_pane(
     spinner_tick: u64,
 ) {
     let body_focused = matches!(run_detail_state.focused_section, RunDetailSection::Details);
-    let body_lines = build_run_detail_history_lines(
-        home_dir,
-        run_detail,
-        contained_run_details,
-        progress,
-        Some(run_detail_state.selected_step),
-        area.width.saturating_sub(2) as usize,
-        spinner_tick,
-    )
-    .lines;
+    let width = area.width.saturating_sub(2) as usize;
+    let fallback;
+    let body_lines = if let Some(display) = run_detail_state.cached_display(width, spinner_tick) {
+        &display.lines
+    } else {
+        fallback = build_run_detail_history_lines(
+            home_dir,
+            run_detail,
+            contained_run_details,
+            progress,
+            Some(run_detail_state.selected_step),
+            width,
+            spinner_tick,
+            None,
+        );
+        &fallback.lines
+    };
     // Slice to the visible window driven by the scroll offset, then build a
     // styled `Line` per visible row. The cursor row (only meaningful when
     // Details has focus) is rendered with reverse-video so the operator
@@ -670,11 +678,11 @@ fn draw_run_detail_pane(
                 // white foreground) so all focusable lists in the run-detail
                 // screen share a consistent highlight.
                 Line::from(Span::styled(
-                    detail_line.text.clone(),
+                    detail_line.text.as_str(),
                     Style::default().bg(Color::Blue).fg(Color::White),
                 ))
             } else {
-                Line::from(detail_line.text.clone())
+                Line::from(detail_line.text.as_str())
             }
         })
         .collect();

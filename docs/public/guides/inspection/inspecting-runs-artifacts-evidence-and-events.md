@@ -114,6 +114,10 @@ directory shown in the dialog. If a file path fails, edit it and try again.
 Export does not overwrite existing files or create missing directories.
 
 Review the preceding step's artifacts and evidence before choosing a decision.
+For managed review documents, **Details** shows absolute paths to temporary,
+read-only copies of the pinned revisions. A folder revision lists each file.
+Highlight a path and press `o` to open the copy without a server.
+
 In the fullscreen TUI, **Approve**, **Reject**, and **Request changes** ask for
 confirmation. **Reject** prompts for an optional comment first. Blank input
 is treated as no comment. **Request changes** requires a nonblank comment.

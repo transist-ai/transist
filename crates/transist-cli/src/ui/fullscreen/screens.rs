@@ -8,7 +8,7 @@
 #![allow(unsafe_code)]
 
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::path::Path;
 use std::sync::{Arc, atomic::AtomicBool, mpsc};
 use std::time::{Duration, Instant};
@@ -1036,6 +1036,55 @@ pub(super) fn run_runs_browser_screen(
     }
 }
 
+const STEP_SELECTION_DEBOUNCE: Duration = Duration::from_millis(200);
+
+fn run_detail_accepts_key(key: KeyEvent) -> bool {
+    key.kind == KeyEventKind::Press
+        || (key.kind == KeyEventKind::Repeat
+            && matches!(
+                key.code,
+                KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k')
+            ))
+}
+
+#[derive(Default)]
+struct StepSelectionRefresh {
+    deadline: Option<Instant>,
+}
+
+impl StepSelectionRefresh {
+    fn moved(&mut self, now: Instant) {
+        self.deadline = Some(now + STEP_SELECTION_DEBOUNCE);
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        self.deadline.is_some_and(|deadline| now >= deadline)
+    }
+
+    fn poll_timeout(&self, now: Instant, fallback: Duration) -> Duration {
+        self.deadline.map_or(fallback, |deadline| {
+            fallback.min(deadline.saturating_duration_since(now))
+        })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn step_selection_refresh_waits_after_the_latest_move_and_wakes_an_idle_view() {
+    let start = Instant::now();
+    let mut refresh = StepSelectionRefresh::default();
+    refresh.moved(start);
+    let next_move = start + Duration::from_millis(100);
+    refresh.moved(next_move);
+    let old_deadline = start + STEP_SELECTION_DEBOUNCE;
+    assert!(!refresh.due(old_deadline));
+    assert_eq!(
+        refresh.poll_timeout(old_deadline, Duration::from_secs(3600)),
+        Duration::from_millis(100)
+    );
+    assert!(refresh.due(next_move + STEP_SELECTION_DEBOUNCE));
+}
+
 pub(super) fn run_run_detail_screen(
     prompt: &mut FullscreenPrompt,
     context: &transist::TransistContext,
@@ -1060,6 +1109,7 @@ pub(super) fn run_run_detail_screen(
     let mut selected_action = 0;
     let mut status_message = None::<String>;
     let mut refresh_needed = true;
+    let mut step_selection_refresh = StepSelectionRefresh::default();
     // Always auto-refresh while the run-detail screen is open. Previously
     // this was gated on `loaded.detail.summary.status` being
     // `running`/`waiting`, which meant a freshly-attached viewer for a
@@ -1088,6 +1138,7 @@ pub(super) fn run_run_detail_screen(
     let mut next_spinner_at = Instant::now() + spinner_interval;
     let recipe_cache = Arc::new(crate::execution::RecipeCacheOwner::default());
     let output_cache = Arc::new(crate::display::output::PersistedStepOutputCacheOwner::default());
+    let review_copy_cache = Arc::new(super::review_copies::ReviewCopyCache::default());
     // Attach warm-up window. Right after entering the screen the run on
     // disk often still reads as `created`/`planned`/`pending` with step 1
     // not yet flipped to `running` — the detached runner forks and only
@@ -1125,7 +1176,7 @@ pub(super) fn run_run_detail_screen(
         context.home_dir().to_path_buf(),
         cache_capacity,
     );
-    let mut pending_refresh: Option<mpsc::Receiver<Result<RunDetailLoadedData>>> = None;
+    let mut pending_refresh: Option<(String, mpsc::Receiver<Result<RunDetailLoadedData>>)> = None;
     let mut focus_details_after_gate_decision = false;
     let mut mutation_poll_mode = MutationPollMode::Off;
     let mut mutation_refresh_requested = false;
@@ -1248,7 +1299,13 @@ pub(super) fn run_run_detail_screen(
             next_refresh_at = Instant::now();
             show_mutation_loading(prompt, mutation_poll_mode, None, false)?;
         }
-        if let Some(receiver) = pending_refresh.as_ref() {
+        if pending_refresh
+            .as_ref()
+            .is_some_and(|(requested_run, _)| requested_run != &run_id)
+        {
+            pending_refresh = None;
+        }
+        if let Some((_, receiver)) = pending_refresh.as_ref() {
             match receiver.try_recv() {
                 Ok(loaded) => {
                     pending_refresh = None;
@@ -1441,24 +1498,30 @@ pub(super) fn run_run_detail_screen(
         if pending_refresh.is_none() {
             let force_polling =
                 !matches!(mutation_poll_mode, MutationPollMode::Off) || runner_log_watch.is_some();
-            let in_attach_warmup = Instant::now() < attach_warmup_until;
+            let now = Instant::now();
+            let in_attach_warmup = now < attach_warmup_until;
+            let selection_refresh_due = step_selection_refresh.due(now);
             let should_refresh = refresh_needed
+                || selection_refresh_due
                 || (auto_refresh
+                    && (step_selection_refresh.deadline.is_none() || force_polling)
                     && (has_active_tool_work
                         || force_polling
                         || externally_mutable
                         || transient_no_progress
                         || in_attach_warmup)
-                    && Instant::now() >= next_refresh_at);
+                    && now >= next_refresh_at);
             if should_refresh {
                 let load_context = context.clone();
                 let load_run_id = run_id.to_string();
                 let load_recipe_cache = recipe_cache.clone();
                 let load_output_cache = output_cache.clone();
+                let load_review_copy_cache = review_copy_cache.clone();
                 if refresh_needed
                     && !mutation_refresh_requested
                     && matches!(mutation_poll_mode, MutationPollMode::Off)
                 {
+                    step_selection_refresh.deadline = None;
                     let status_for_refresh = status_message.take();
                     let selected_step_for_load =
                         prompt.run_detail_state.as_ref().and_then(|state| {
@@ -1485,6 +1548,7 @@ pub(super) fn run_run_detail_screen(
                             selected_step_for_load,
                             &load_recipe_cache,
                             &load_output_cache,
+                            &load_review_copy_cache,
                         )
                     })?;
                     let focus_details = if focus_details_after_gate_decision {
@@ -1555,6 +1619,7 @@ pub(super) fn run_run_detail_screen(
                     last_refreshed = Some(refreshed);
                 } else {
                     if !refresh_needed
+                        && !selection_refresh_due
                         && Instant::now().duration_since(last_refresh_completed_at)
                             < refresh_respawn_guard
                     {
@@ -1591,6 +1656,7 @@ pub(super) fn run_run_detail_screen(
                     let current_fingerprint =
                         run_detail_fingerprint(context.home_dir(), &run_id, &contained_run_ids);
                     if !refresh_needed
+                        && !selection_refresh_due
                         && !mutation_refresh_requested
                         && Some(&current_fingerprint) == last_spawn_fingerprint.as_ref()
                     {
@@ -1623,6 +1689,7 @@ pub(super) fn run_run_detail_screen(
                         continue;
                     }
                     last_spawn_fingerprint = Some(current_fingerprint);
+                    step_selection_refresh.deadline = None;
                     super::tui_debug::log(
                         "loop.refresh_spawn",
                         &format!(
@@ -1650,6 +1717,7 @@ pub(super) fn run_run_detail_screen(
                                     })
                                 })
                         });
+                    pending_refresh = Some((load_run_id.clone(), receiver));
                     std::thread::spawn(move || {
                         let _ = sender.send(load_run_detail_data(
                             &load_context,
@@ -1657,9 +1725,9 @@ pub(super) fn run_run_detail_screen(
                             selected_step_for_load,
                             &load_recipe_cache,
                             &load_output_cache,
+                            &load_review_copy_cache,
                         ));
                     });
-                    pending_refresh = Some(receiver);
                     if mutation_refresh_requested {
                         refresh_needed = false;
                     }
@@ -1683,13 +1751,7 @@ pub(super) fn run_run_detail_screen(
         }
 
         let poll_timeout = if pending_refresh.is_some() {
-            let force_polling =
-                !matches!(mutation_poll_mode, MutationPollMode::Off) || runner_log_watch.is_some();
-            if has_active_tool_work || force_polling {
-                Duration::from_millis(150)
-            } else {
-                Duration::from_secs(3600)
-            }
+            Duration::from_millis(150)
         } else if auto_refresh {
             let force_polling =
                 !matches!(mutation_poll_mode, MutationPollMode::Off) || runner_log_watch.is_some();
@@ -1714,6 +1776,11 @@ pub(super) fn run_run_detail_screen(
             }
         } else {
             Duration::from_secs(3600)
+        };
+        let poll_timeout = if pending_refresh.is_none() {
+            step_selection_refresh.poll_timeout(Instant::now(), poll_timeout)
+        } else {
+            poll_timeout
         };
         if !event::poll(poll_timeout)? {
             if pending_refresh.is_some() || !matches!(mutation_poll_mode, MutationPollMode::Off) {
@@ -1780,7 +1847,7 @@ pub(super) fn run_run_detail_screen(
         match event {
             Event::Resize(_, _) => prompt.handle_terminal_resize()?,
             Event::Mouse(_) => {}
-            Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
+            Event::Key(key) if run_detail_accepts_key(key) => match key.code {
                 KeyCode::Esc => {
                     prompt.run_detail_screen_active = false;
                     prompt.run_detail_state = None;
@@ -1876,11 +1943,6 @@ pub(super) fn run_run_detail_screen(
                     }
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
-                    let (details_width, details_visible) = prompt
-                        .terminal
-                        .size()
-                        .map(run_detail_dimensions)
-                        .unwrap_or((40, 10));
                     if let Some(state) = prompt.run_detail_state.as_mut() {
                         match state.focused_section {
                             RunDetailSection::Steps => {
@@ -1906,32 +1968,13 @@ pub(super) fn run_run_detail_screen(
                                     // disable auto-follow on refresh.
                                     state.step_pinned_by_user = true;
                                     if state.selected_step != previous_step {
-                                        refresh_needed = true;
+                                        step_selection_refresh.moved(Instant::now());
+                                        prompt.draw()?;
                                     }
-                                    prompt.draw()?;
                                 }
                             }
                             RunDetailSection::Details => {
-                                let detail_line_count = build_run_detail_history_lines(
-                                    prompt.current_home_dir.as_deref(),
-                                    prompt.current_run_detail.as_ref(),
-                                    Some(&prompt.current_contained_run_details),
-                                    prompt.current_progress.as_ref(),
-                                    Some(state.selected_step),
-                                    details_width,
-                                    prompt.spinner_tick,
-                                )
-                                .lines
-                                .len();
-                                if detail_line_count > 0 {
-                                    state.details_cursor = (state.details_cursor + 1)
-                                        .min(detail_line_count.saturating_sub(1));
-                                    follow_cursor_with_scroll(
-                                        &mut state.details_scroll,
-                                        state.details_cursor,
-                                        details_visible,
-                                        detail_line_count,
-                                    );
+                                if prompt.move_details_cursor(1) {
                                     prompt.draw()?;
                                 }
                             }
@@ -1955,11 +1998,6 @@ pub(super) fn run_run_detail_screen(
                     }
                 }
                 KeyCode::Up | KeyCode::Char('k') => {
-                    let (details_width, details_visible) = prompt
-                        .terminal
-                        .size()
-                        .map(run_detail_dimensions)
-                        .unwrap_or((40, 10));
                     if let Some(state) = prompt.run_detail_state.as_mut() {
                         match state.focused_section {
                             RunDetailSection::Steps => {
@@ -1984,31 +2022,13 @@ pub(super) fn run_run_detail_screen(
                                     // disable auto-follow on refresh.
                                     state.step_pinned_by_user = true;
                                     if state.selected_step != previous_step {
-                                        refresh_needed = true;
+                                        step_selection_refresh.moved(Instant::now());
+                                        prompt.draw()?;
                                     }
-                                    prompt.draw()?;
                                 }
                             }
                             RunDetailSection::Details => {
-                                let detail_line_count = build_run_detail_history_lines(
-                                    prompt.current_home_dir.as_deref(),
-                                    prompt.current_run_detail.as_ref(),
-                                    Some(&prompt.current_contained_run_details),
-                                    prompt.current_progress.as_ref(),
-                                    Some(state.selected_step),
-                                    details_width,
-                                    prompt.spinner_tick,
-                                )
-                                .lines
-                                .len();
-                                if detail_line_count > 0 {
-                                    state.details_cursor = state.details_cursor.saturating_sub(1);
-                                    follow_cursor_with_scroll(
-                                        &mut state.details_scroll,
-                                        state.details_cursor,
-                                        details_visible,
-                                        detail_line_count,
-                                    );
+                                if prompt.move_details_cursor(-1) {
                                     prompt.draw()?;
                                 }
                             }
@@ -2310,10 +2330,6 @@ fn open_selected_detail_line(
     prompt: &mut FullscreenPrompt,
     open_with: OpenWith,
 ) -> Result<Option<String>> {
-    use super::run_detail::build_selected_step_detail_lines_with_openables;
-    use super::run_detail::build_selected_step_detail_lines_without_progress_with_openables;
-    use super::run_detail::wrap_detail_pane_line;
-
     let Some(state) = prompt.run_detail_state.as_ref() else {
         return Ok(Some("No run-detail state available.".to_string()));
     };
@@ -2327,49 +2343,17 @@ fn open_selected_detail_line(
         )));
     }
 
-    let (details_width, _) = prompt
-        .terminal
-        .size()
-        .map(run_detail_dimensions)
-        .unwrap_or((40, 10));
-    let (raw_lines, raw_openables) = if let Some(progress) = prompt.current_progress.as_ref() {
-        build_selected_step_detail_lines_with_openables(
-            prompt.current_home_dir.as_deref(),
-            prompt.current_run_detail.as_ref(),
-            Some(&prompt.current_contained_run_details),
-            progress,
-            Some(state.selected_step),
-            prompt.spinner_tick,
-        )
-    } else if let Some(run_detail) = prompt.current_run_detail.as_ref() {
-        build_selected_step_detail_lines_without_progress_with_openables(
-            prompt.current_home_dir.as_deref(),
-            run_detail,
-            Some(&prompt.current_contained_run_details),
-            Some(state.selected_step),
-        )
-    } else {
+    if prompt.current_progress.is_none() && prompt.current_run_detail.is_none() {
         return Ok(Some("No run details to inspect.".to_string()));
-    };
-    if raw_lines.is_empty() {
+    }
+    let cursor = state.details_cursor;
+    let (details_width, _) = prompt.run_detail_viewport();
+    let rows = prompt.run_detail_lines(details_width);
+    if rows.is_empty() {
         return Ok(Some("No detail lines to open.".to_string()));
     }
 
-    // Re-derive the wrapped path so the cursor index lines up with what the
-    // operator sees. Each source line wraps into N visible fragments, all
-    // tagged with the source row's openable; we walk in lockstep using the
-    // same wrap function the renderer uses (`wrap_detail_pane_line`).
-    let width = details_width.max(1);
-    let mut wrapped_openables: Vec<Option<std::path::PathBuf>> =
-        Vec::with_capacity(raw_lines.len());
-    for (idx, line) in raw_lines.iter().enumerate() {
-        let openable = raw_openables.get(idx).cloned().flatten();
-        for _ in wrap_detail_pane_line(line, width) {
-            wrapped_openables.push(openable.clone());
-        }
-    }
-    let cursor = state.details_cursor;
-    let path = match wrapped_openables.get(cursor).and_then(|p| p.clone()) {
+    let path = match rows.get(cursor).and_then(|row| row.openable.clone()) {
         Some(p) => p,
         None => {
             return Ok(Some(

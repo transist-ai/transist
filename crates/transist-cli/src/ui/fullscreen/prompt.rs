@@ -277,6 +277,7 @@ pub(crate) struct FullscreenPrompt {
     /// workflow_files produced inside child runs.
     pub(super) current_contained_run_details:
         std::collections::BTreeMap<String, transist::InspectionRunDetail>,
+    pub(super) current_review_copies: super::review_copies::ReviewCopies,
     pub(super) spinner_tick: u64,
     pub(super) metadata: ScreenMetadata,
     pub(super) dashboard_state: Option<DashboardState>,
@@ -370,6 +371,7 @@ impl FullscreenPrompt {
             current_run_detail: None,
             current_actionable_run_detail: None,
             current_contained_run_details: std::collections::BTreeMap::new(),
+            current_review_copies: Default::default(),
             spinner_tick: 0,
             metadata: ScreenMetadata::default(),
             dashboard_state: None,
@@ -412,6 +414,13 @@ impl FullscreenPrompt {
         }
         if clear_first || self.text_input_state.is_none() {
             self.text_input_background = None;
+        }
+        if self.text_input_background.is_none()
+            && (self.run_detail_screen_active || self.current_progress.is_some())
+            && self.run_detail_state.is_some()
+        {
+            let (width, _) = self.run_detail_viewport();
+            self.run_detail_lines(width);
         }
         let render_background = |frame: &mut ratatui::Frame<'_>| {
             if let Some(dashboard_state) = self.dashboard_state.as_ref() {
@@ -519,6 +528,43 @@ impl FullscreenPrompt {
         self.draw()
     }
 
+    pub(super) fn run_detail_viewport(&self) -> (usize, usize) {
+        self.terminal
+            .size()
+            .map(super::run_detail::run_detail_dimensions)
+            .unwrap_or((40, 10))
+    }
+
+    /// Returns the same wrapped rows used for rendering and opening files.
+    pub(super) fn run_detail_lines(&mut self, width: usize) -> &[super::run_detail::DetailLine] {
+        let Some(state) = self.run_detail_state.as_mut() else {
+            return &[];
+        };
+        &state
+            .prepare_display(width, self.spinner_tick, |selected_step| {
+                super::run_detail::build_run_detail_history_lines(
+                    self.current_home_dir.as_deref(),
+                    self.current_run_detail.as_ref(),
+                    Some(&self.current_contained_run_details),
+                    self.current_progress.as_ref(),
+                    Some(selected_step),
+                    width,
+                    self.spinner_tick,
+                    Some(&self.current_review_copies),
+                )
+            })
+            .lines
+    }
+
+    /// Moves the Details cursor and scrolls the viewport only as needed.
+    pub(super) fn move_details_cursor(&mut self, delta: isize) -> bool {
+        let (width, visible) = self.run_detail_viewport();
+        let rows = self.run_detail_lines(width).len();
+        self.run_detail_state
+            .as_mut()
+            .is_some_and(|state| state.move_details_cursor(delta, rows, visible))
+    }
+
     /// Move the selected step / scroll the Details pane during a live run.
     /// `delta` is `1` for Down/j and `-1` for Up/k.
     pub(super) fn live_navigation_step(&mut self, delta: isize) -> bool {
@@ -555,23 +601,10 @@ impl FullscreenPrompt {
                 true
             }
             super::run_detail::RunDetailSection::Details => {
-                let (details_width, details_visible) = self
-                    .terminal
-                    .size()
-                    .map(super::run_detail::run_detail_dimensions)
-                    .unwrap_or((40, 10));
-                let detail_line_count = super::run_detail::build_run_detail_history_lines(
-                    self.current_home_dir.as_deref(),
-                    self.current_run_detail.as_ref(),
-                    Some(&self.current_contained_run_details),
-                    self.current_progress.as_ref(),
-                    Some(state.selected_step),
-                    details_width,
-                    self.spinner_tick,
-                )
-                .lines
-                .len();
                 let previous = state.details_scroll;
+                let (details_width, details_visible) = self.run_detail_viewport();
+                let detail_line_count = self.run_detail_lines(details_width).len();
+                let state = self.run_detail_state.as_mut().expect("run detail state");
                 super::format::apply_scroll_delta(
                     &mut state.details_scroll,
                     detail_line_count,
@@ -1621,6 +1654,9 @@ impl PromptUi for FullscreenPrompt {
         if let Some(progress) = progress {
             self.current_progress = Some(progress.clone());
             self.spinner_tick = 0;
+            if let Some(state) = self.run_detail_state.as_mut() {
+                state.pane_cache = None;
+            }
             self.metadata.run_id = Some(progress.state.root_run_id.clone());
             self.metadata.status = Some(progress.state.run_status.clone());
             self.metadata.actionable_run_id = Some(progress.state.actionable_run_id.clone());

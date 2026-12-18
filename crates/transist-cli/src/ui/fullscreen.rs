@@ -15,6 +15,7 @@ mod format;
 mod pager;
 mod problems;
 mod prompt;
+mod review_copies;
 mod run_browser;
 mod run_detail;
 mod screens;

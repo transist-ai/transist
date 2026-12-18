@@ -7,6 +7,9 @@
 - Move **Next** below **Steps** so **Details** uses the full right side of the run screen.
 - Avoid a transient inspection error while a document review decision is being applied.
 - Keep fullscreen text input responsive and support `~/` in signed gate file dialogs.
+- Reuse wrapped Details rows when navigating or opening files from the fullscreen run screen.
+- Keep the Steps list responsive by loading extra details after navigation pauses.
+- Show openable local copies of pinned managed documents in the fullscreen review pane.
 
 ## [0.2.0] — Feedback and Sign-off Gates
 
