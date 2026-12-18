@@ -220,6 +220,7 @@ WORKFLOWS = [
         "id_ref": "demo_08_manual_gate@0.1.0",
         "plan": "gate",
         "terminal": "success",
+        "inputs": {"repo_path": "{workspace}"},
         "checks": [
             {
                 "kind": "state_step_succeeded",
@@ -271,6 +272,7 @@ WORKFLOWS = [
         "id_ref": "demo_12_signed_signoff@0.1.0",
         "plan": "signoff",
         "terminal": "success",
+        "inputs": {"repo_path": "{workspace}"},
         "reason": "standalone skip and governed signed decisions with exact reviewer grants",
     },
     {
@@ -710,30 +712,19 @@ def run_plan_gate(session, wf):
     blocked = session.wait_status(run_id, lambda st: st == "blocked", timeout=120)
     if blocked != "blocked":
         raise WorkflowError(f"gate run did not block as designed (status={blocked!r})")
+    session.wait_runner_finished(run_id)
     review = session.cli(["--format", "json", "runs", "gate", "review-id", run_id], cwd=session.workspace)
     approval_args = ["runs", "gate", "approve", run_id, "--review-id", json.loads(review.stdout)["review_id"], "--reason", "covered-approval"]
-    approval = None
-    for _ in range(20):
-        approval = session.cli(
-            approval_args,
-            cwd=session.workspace,
-            env={"TRANSIST_ACTOR": "shipped-workflows@test.local"},
-            must=False,
-        )
-        if approval.returncode == 0:
-            break
-        time.sleep(0.25)
-    if approval is None or approval.returncode != 0:
-        session.cli(
-            approval_args,
-            cwd=session.workspace,
-            env={"TRANSIST_ACTOR": "shipped-workflows@test.local"},
-        )
+    session.cli(
+        approval_args,
+        cwd=session.temp_dir,
+        env={"TRANSIST_ACTOR": "shipped-workflows@test.local"},
+    )
     session.wait_terminal(run_id, wf["terminal"])
     for check in wf.get("checks") or []:
         check["run_id"] = run_id
     session.run_checks(wf)
-    ok("manual gate demo reached success after approval")
+    ok("manual gate demo reached success after approval from another directory")
 
 
 def run_plan_cleanup(session, wf):
@@ -959,14 +950,15 @@ def run_governed_signoff(session: Session, wf: dict[str, Any]) -> None:
                  "--trusted-execution"])
     session.cli(["workflows", "install", "--package", str(package), "--approve"])
     ref = wf["id_ref"]
-    session.cli(["workflows", "authorize", ref, "--approve"])
-    session.cli(["workflows", "check", ref, "--live", "--trusted-execution", "--local-only"])
+    inputs = session.workflow_input_args(wf)
+    session.cli(["workflows", "authorize", ref, *inputs, "--approve"])
+    session.cli(["workflows", "check", ref, *inputs, "--live", "--trusted-execution", "--local-only"])
     session.cli(["approvers", "register", "reviewer", "--display", "Demo reviewer",
                  "--public-key", "reviewer.pub"])
 
     for decision, terminal, expected_executions in (("approved", "success", 1), ("rejected", "failed", 0)):
         run_id = f"signoff-{decision}"
-        session.cli(["workflows", "run", ref, "--run-ref", run_id,
+        session.cli(["workflows", "run", ref, *inputs, "--run-ref", run_id,
                      "--trusted-execution", "--local-only"])
         status = session.wait_status(run_id, lambda status: status == "blocked" or status in TERMINAL_STATUSES)
         if status != "blocked":
@@ -990,8 +982,8 @@ def run_governed_signoff(session: Session, wf: dict[str, Any]) -> None:
                "--reason", "Synthetic demo decision", "--output", signed], "sign\n")
         shutil.copyfile(signing_dir / signed, session.workspace / signed)
 
-        submit = ["--format", "json", "runs", "gate", "submit", signed]
-        denied = session.cli(submit, must=False)
+        submit = ["--format", "json", "runs", "gate", "submit", str(session.workspace / signed)]
+        denied = session.cli(submit, cwd=session.temp_dir, must=False)
         if denied.returncode == 0 or "gate_approver_not_authorized" not in denied.stderr:
             raise WorkflowError(f"{run_id} did not refuse the missing reviewer grant: {denied.stderr.strip()}")
         if (session.state(run_id)["status"] != "blocked"
@@ -1000,12 +992,12 @@ def run_governed_signoff(session: Session, wf: dict[str, Any]) -> None:
         session.cli(["approvers", "grant", "reviewer", "--workflow", ref,
                      "--gate", "publish-review", "--decision", decision])
         # A first submission prints the receipt before the runner's re-entry report.
-        accepted, _ = json.JSONDecoder().raw_decode(session.cli(submit).stdout)
+        accepted, _ = json.JSONDecoder().raw_decode(session.cli(submit, cwd=session.temp_dir).stdout)
         if not accepted["new_acceptance"] or accepted["decision"] != decision:
             raise WorkflowError(f"{run_id} did not accept the signed {decision} decision")
         session.wait_terminal(run_id, terminal)
         session.wait_runner_finished(run_id)
-        repeated = json.loads(session.cli(submit).stdout)
+        repeated = json.loads(session.cli(submit, cwd=session.temp_dir).stdout)
         if (repeated["new_acceptance"] or repeated["request_id"] != accepted["request_id"]
                 or session.state(run_id)["steps"]["show_result"]["executions"] != expected_executions):
             raise WorkflowError(f"{run_id} repeated a decision or reached the wrong post-gate state")
@@ -1016,7 +1008,7 @@ def run_governed_signoff(session: Session, wf: dict[str, Any]) -> None:
                                          "--public-key", "reviewer.pub"]))
         if verification["signature"] != "verified" or verification["independent_key_match"] != "matched":
             raise WorkflowError(f"{run_id} receipt did not verify against the reviewer key")
-        ok(f"governed sign-off {decision}: exact grant, one receipt and {terminal} run")
+        ok(f"governed sign-off {decision} from another directory: exact grant, one receipt and {terminal} run")
 
 
 PLANS = {

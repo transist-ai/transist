@@ -3,6 +3,13 @@ id: demo_08_manual_gate
 version: 0.1.0
 plugins:
   shell: 0.1.0
+inputs:
+  repo_path:
+    type: string
+    required: true
+workspace:
+  path: "{{inputs.repo_path}}"
+  access: read_only
 network:
   mode: none
 steps:

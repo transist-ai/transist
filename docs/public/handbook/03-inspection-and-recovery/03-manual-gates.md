@@ -56,8 +56,9 @@ transist trust import "$BUNDLE/examples/quickstart/trust/quickstart-demo.pub"
 transist plugins install --path "$BUNDLE/plugins/shell/plugin.yaml" --trusted-execution
 transist workflows install --package signoff-demo-package --approve
 DEMO=demo_12_signed_signoff@0.1.0
-transist workflows authorize "$DEMO"
-transist workflows check "$DEMO" --live --trusted-execution --local-only
+WORKSPACE="$(mktemp -d)"
+transist workflows authorize "$DEMO" --input "repo_path=$WORKSPACE"
+transist workflows check "$DEMO" --input "repo_path=$WORKSPACE" --live --trusted-execution --local-only
 ```
 
 `workflows authorize` grants the workflow its declared capabilities. It does
@@ -68,7 +69,8 @@ blocked before exporting the request:
 ```bash
 transist approvers register release-reviewer --display 'Release reviewer' --public-key reviewer.pub
 transist approvers grant release-reviewer --workflow "$DEMO" --gate publish-review --decision approved
-transist workflows run "$DEMO" --run-ref signoff-demo --trusted-execution --local-only --ui plain
+transist workflows run "$DEMO" --run-ref signoff-demo --input "repo_path=$WORKSPACE" \
+  --trusted-execution --local-only --ui plain
 transist runs status signoff-demo
 transist runs gate request signoff-demo publish-review --output request.json
 ```
@@ -93,8 +95,10 @@ transist runs gate submit signed.json
 transist runs status signoff-demo
 ```
 
-The runtime reports receipt acceptance before it attempts re-entry. Repeating
-the same submission returns the original receipt. If re-entry was interrupted,
+The demo keeps its read-only workspace when you submit a signed decision from
+another directory. The runtime reports receipt acceptance before it resumes
+the run. Repeating the same submission returns the original receipt. If the run
+did not resume,
 inspect the run and use its recovery command. Use `rejected` to stop the run.
 Approve and Reject each require their own exact grant.
 
@@ -135,6 +139,11 @@ step; the review ID names one visit to that step. Keep the original ID when
 retrying. The TUI supplies the displayed review ID automatically. Document-review
 gates use `--review-request-id` instead of `--review-id`. Get it from the
 suggested command or read it with the exact request using `runs gate review-request`.
+
+For an older workflow without a declared workspace, submit the decision from
+the directory where you started the run. If a decision from another directory
+fails with an authority mismatch, return to the original directory and retry
+with the same review ID.
 
 Each decision creates a record in the run's `gates/` folder. Approve and Reject
 allow an omitted reason. Request changes requires this decision's explicit
