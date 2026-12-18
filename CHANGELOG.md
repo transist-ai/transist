@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+- Show fresh validation results in the fullscreen TUI after adding workflow grants.
+- Prompt for an optional comment and require confirmation when rejecting a manual gate in the fullscreen TUI.
+- Move **Next** below **Steps** so **Details** uses the full right side of the run screen.
+- Avoid a transient inspection error while a document review decision is being applied.
+- Keep fullscreen text input responsive and support `~/` in signed gate file dialogs.
+- Reuse wrapped Details rows when navigating or opening files from the fullscreen run screen.
+- Keep the Steps list responsive by loading extra details after navigation pauses.
+- Show openable local copies of pinned managed documents in the fullscreen review pane.
+
 ## [0.2.0] — Feedback and Sign-off Gates
 
 - The fullscreen TUI Next panel now shows short action labels instead of CLI commands. Keyboard shortcuts and action behaviour remain unchanged.

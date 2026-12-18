@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use anyhow::{Context, Result};
-use ratatui::layout::{Constraint, Direction, Layout, Position, Rect, Size};
+use ratatui::layout::{Position, Rect, Size};
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -27,6 +27,7 @@ use crate::execution::{
 };
 
 use super::format::clamp_scroll_offset;
+use super::review_copies::{ReviewCopies, ReviewCopyCache};
 use super::{ActionPickerState, FullscreenPrompt, selected_step_index};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,8 +70,59 @@ pub(super) struct RunDetailState {
 
 #[derive(Debug, Clone)]
 pub(super) struct RunDetailPaneCache {
-    fingerprint: u64,
+    key: (usize, usize, u64),
     display: RunDetailDisplayData,
+}
+
+impl RunDetailState {
+    /// Moves the cursor within the prepared rows and keeps it visible.
+    pub(super) fn move_details_cursor(
+        &mut self,
+        delta: isize,
+        rows: usize,
+        visible: usize,
+    ) -> bool {
+        let previous = (self.details_cursor, self.details_scroll);
+        self.details_cursor = self
+            .details_cursor
+            .saturating_add_signed(delta)
+            .min(rows.saturating_sub(1));
+        super::format::follow_cursor_with_scroll(
+            &mut self.details_scroll,
+            self.details_cursor,
+            visible,
+            rows,
+        );
+        previous != (self.details_cursor, self.details_scroll)
+    }
+
+    /// Returns the prepared rows if they match the selected step and viewport.
+    pub(super) fn cached_display(
+        &self,
+        width: usize,
+        spinner_tick: u64,
+    ) -> Option<&RunDetailDisplayData> {
+        self.pane_cache
+            .as_ref()
+            .filter(|cache| cache.key == (self.selected_step, width, spinner_tick))
+            .map(|cache| &cache.display)
+    }
+
+    /// Prepares the selected step's wrapped rows once for rendering and navigation.
+    pub(super) fn prepare_display(
+        &mut self,
+        width: usize,
+        spinner_tick: u64,
+        build: impl FnOnce(usize) -> RunDetailDisplayData,
+    ) -> &RunDetailDisplayData {
+        if self.cached_display(width, spinner_tick).is_none() {
+            self.pane_cache = Some(RunDetailPaneCache {
+                key: (self.selected_step, width, spinner_tick),
+                display: build(self.selected_step),
+            });
+        }
+        &self.pane_cache.as_ref().expect("display prepared").display
+    }
 }
 
 pub(super) fn run_detail_move_focus(
@@ -120,48 +172,14 @@ pub(super) fn post_gate_decision_focus(status: &str) -> PostGateDecisionFocus {
     }
 }
 
-pub(super) fn run_detail_section_metrics(size: Size) -> (usize, usize, usize, usize, usize, usize) {
-    let area = Rect::from((Position::ORIGIN, size));
-    let layout = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),
-            Constraint::Min(10),
-            Constraint::Length(4),
-        ])
-        .split(area);
-    let body = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(34), Constraint::Percentage(66)])
-        .split(layout[1]);
+/// Returns the content width and visible row count of the Details panel.
+pub(super) fn run_detail_dimensions(size: Size) -> (usize, usize) {
+    let [_, _, details, _] =
+        super::components::run_detail_frame_areas(Rect::from((Position::ORIGIN, size)));
     (
-        body[0].width.saturating_sub(2) as usize,
-        body[0].height.saturating_sub(2) as usize,
-        body[1].width.saturating_sub(2) as usize,
-        body[1].height.saturating_sub(2) as usize,
-        body[1].width.saturating_sub(2) as usize,
-        body[1].height.saturating_sub(2) as usize,
+        details.width.saturating_sub(2) as usize,
+        details.height.saturating_sub(2).max(1) as usize,
     )
-}
-
-/// Mirror the height-budget logic in `draw_run_detail_pane` so keyboard scroll
-/// math matches what is actually visible on screen. When the Actions/Commands
-/// picker is present, `draw_run_detail_pane` carves up to `commands_height`
-/// rows off the bottom of the right pane for the picker; without subtracting
-/// that here, `apply_scroll_delta` clamps to the full pane height and the
-/// user cannot reach the last `commands_height` rows of pre-wrapped Details
-/// content. `picker_item_count == 0` reproduces the no-picker layout.
-pub(super) fn details_visible_rows_with_picker(
-    full_details_visible: usize,
-    picker_item_count: usize,
-) -> usize {
-    if picker_item_count == 0 {
-        return full_details_visible;
-    }
-    // Same calculation as `draw_run_detail_pane` in `components.rs`:
-    //   commands_height = (items + 2) clamped to [3, 12]
-    let commands_height = (picker_item_count.saturating_add(2)).clamp(3, 12);
-    full_details_visible.saturating_sub(commands_height)
 }
 
 pub(super) struct RunDetailRefresh {
@@ -204,6 +222,7 @@ pub(super) struct RunDetailLoadedData {
     /// child runs keyed by child run id.
     pub(super) contained_run_details:
         std::collections::BTreeMap<String, transist::InspectionRunDetail>,
+    review_copies: ReviewCopies,
     pub(super) actionable: crate::actionable::ActionableRun,
     pub(super) status_lines: Vec<String>,
     pub(super) current_progress: Option<LiveProgress>,
@@ -217,6 +236,7 @@ pub(super) fn load_run_detail_data(
     selected_step_id: Option<String>,
     recipe_cache: &RecipeCacheOwner,
     output_cache: &PersistedStepOutputCacheOwner,
+    review_copy_cache: &ReviewCopyCache,
 ) -> Result<RunDetailLoadedData> {
     let inspection = context.inspection();
     let Some((detail, actionable)) = resolve_actionable_run_with_root(&inspection, run_id)? else {
@@ -265,10 +285,17 @@ pub(super) fn load_run_detail_data(
     let child_run_ids =
         prioritized_child_run_ids(&detail, &actionable, selected_step_id.as_deref());
     let contained_run_details = collect_contained_run_details(&inspection, child_run_ids)?;
+    let review_copies = review_copy_cache.prepare(
+        &inspection,
+        std::iter::once(&detail)
+            .chain(std::iter::once(&actionable.detail))
+            .chain(contained_run_details.values()),
+    );
     Ok(RunDetailLoadedData {
         home_dir: context.home_dir().to_path_buf(),
         detail,
         contained_run_details,
+        review_copies,
         actionable,
         status_lines,
         current_progress,
@@ -729,6 +756,7 @@ pub(super) fn apply_run_detail_loaded_data(
         .get(&loaded.actionable.run_id)
         .cloned();
     prompt.current_contained_run_details = loaded.contained_run_details.clone();
+    prompt.current_review_copies = loaded.review_copies;
     // Preserve the previous progress snapshot when the incoming refresh
     // returned `None` while the run is still non-terminal. The
     // `inspect_live_progress` / `inspect_terminal_progress` /
@@ -788,22 +816,18 @@ pub(super) fn apply_run_detail_loaded_data(
             })
             .unwrap_or(0)
     };
-    let (_, _, details_width, full_details_visible, _, _) = prompt
+    let (details_width, details_visible) = prompt
         .terminal
         .size()
-        .map(run_detail_section_metrics)
-        .unwrap_or((30, 10, 40, 10, 20, 10));
-    // Match the on-screen height budget so clamp_scroll_offset can let the
-    // user reach the last rows of pre-wrapped Details content even when the
-    // Actions/Commands picker is taking the bottom of the right pane.
-    let details_visible = details_visible_rows_with_picker(full_details_visible, actions.len());
+        .map(run_detail_dimensions)
+        .unwrap_or((40, 10));
     prompt.picker_state = (!actions.is_empty()).then(|| ActionPickerState {
         title: "Next:".to_string(),
         items: numbered_tui_action_items(&actions),
         selected: selected_action,
         actionable: true,
     });
-    let selected_action = {
+    let (selected_action, previous_pane) = {
         let run_detail_state = reconcile_run_detail_state(
             prompt.run_detail_state.get_or_insert_with(|| {
                 default_run_detail_state(
@@ -821,42 +845,22 @@ pub(super) fn apply_run_detail_loaded_data(
         if focus_details {
             run_detail_state.focused_section = RunDetailSection::Details;
         }
-        let fingerprint = run_detail_pane_fingerprint(
-            prompt.current_run_detail.as_ref(),
-            Some(&prompt.current_contained_run_details),
-            prompt.current_progress.as_ref(),
-            Some(run_detail_state.selected_step),
-            details_width,
-        );
-        let detail_display = if let Some(cache) = run_detail_state
-            .pane_cache
-            .as_ref()
-            .filter(|cache| cache.fingerprint == fingerprint)
-        {
-            cache.display.clone()
-        } else {
-            let display = build_run_detail_history_lines(
-                prompt.current_home_dir.as_deref(),
-                prompt.current_run_detail.as_ref(),
-                Some(&prompt.current_contained_run_details),
-                prompt.current_progress.as_ref(),
-                Some(run_detail_state.selected_step),
-                details_width,
-                prompt.spinner_tick,
-            );
-            run_detail_state.pane_cache = Some(RunDetailPaneCache {
-                fingerprint,
-                display: display.clone(),
-            });
-            display
-        };
-        run_detail_state.details_scroll = clamp_scroll_offset(
-            detail_display.lines.len(),
-            details_visible,
-            run_detail_state.details_scroll,
-        );
-        run_detail_state.selected_action
+        (
+            run_detail_state.selected_action,
+            run_detail_state.pane_cache.take(),
+        )
     };
+    let detail_lines = prompt.run_detail_lines(details_width);
+    let details_changed =
+        previous_pane.is_none_or(|previous| previous.display.lines != detail_lines);
+    let detail_line_count = detail_lines.len();
+    if let Some(state) = prompt.run_detail_state.as_mut() {
+        state.details_scroll =
+            clamp_scroll_offset(detail_line_count, details_visible, state.details_scroll);
+        state.details_cursor = state
+            .details_cursor
+            .min(detail_line_count.saturating_sub(1));
+    }
     if let Some(picker_state) = prompt.picker_state.as_mut() {
         picker_state.selected = selected_action;
     }
@@ -901,7 +905,7 @@ pub(super) fn apply_run_detail_loaded_data(
         details_width,
     );
     let previous_frame_fingerprint = prompt.last_drawn_run_detail_frame_fingerprint;
-    if previous_frame_fingerprint != Some(frame_fingerprint) {
+    if details_changed || previous_frame_fingerprint != Some(frame_fingerprint) {
         super::tui_debug::log(
             "apply.fingerprint",
             &format!(
@@ -1280,12 +1284,21 @@ pub(super) fn execute_run_detail_action(
 ) -> Result<RunDetailActionOutcome> {
     match &action.execution {
         SuggestedActionExecution::ExportGateRequest { run_id } => {
-            crate::execution::export_verified_gate(context, prompt, run_id)?;
+            crate::execution::export_verified_gate(
+                context,
+                prompt,
+                run_id,
+                crate::cli::CliUiMode::Tui,
+            )?;
             return Ok(RunDetailActionOutcome::Stay(None));
         }
         SuggestedActionExecution::SubmitGateDecision { run_id } => {
-            let Some((receipt, root)) =
-                crate::execution::accept_verified_gate(context, prompt, run_id)?
+            let Some((receipt, root)) = crate::execution::accept_verified_gate(
+                context,
+                prompt,
+                run_id,
+                crate::cli::CliUiMode::Tui,
+            )?
             else {
                 return Ok(RunDetailActionOutcome::Stay(None));
             };
@@ -1372,7 +1385,8 @@ pub(super) fn execute_run_detail_action(
             )));
         }
     }
-    let Some(resolved) = resolve_selected_action(prompt, &action)? else {
+    let Some(resolved) = resolve_selected_action(prompt, &action, crate::cli::CliUiMode::Tui)?
+    else {
         return Ok(RunDetailActionOutcome::Stay(Some(
             "Action canceled.".to_string(),
         )));
@@ -1749,6 +1763,7 @@ impl DetailLine {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_run_detail_history_lines(
     home_dir: Option<&Path>,
     run_detail: Option<&transist::InspectionRunDetail>,
@@ -1759,6 +1774,7 @@ pub(super) fn build_run_detail_history_lines(
     selected_step: Option<usize>,
     wrap_width: usize,
     spinner_tick: u64,
+    review_copies: Option<&ReviewCopies>,
 ) -> RunDetailDisplayData {
     if let Some(progress) = progress {
         let (lines, openables) = build_selected_step_detail_lines_with_openables(
@@ -1771,7 +1787,12 @@ pub(super) fn build_run_detail_history_lines(
         );
         if !lines.is_empty() {
             return RunDetailDisplayData {
-                lines: wrapped_detail_lines(&lines, &openables, wrap_width),
+                lines: wrapped_detail_lines_with_reviews(
+                    lines,
+                    openables,
+                    wrap_width,
+                    review_copies,
+                ),
             };
         }
     }
@@ -1784,11 +1805,63 @@ pub(super) fn build_run_detail_history_lines(
         );
         if !lines.is_empty() {
             return RunDetailDisplayData {
-                lines: wrapped_detail_lines(&lines, &openables, wrap_width),
+                lines: wrapped_detail_lines_with_reviews(
+                    lines,
+                    openables,
+                    wrap_width,
+                    review_copies,
+                ),
             };
         }
     }
     RunDetailDisplayData { lines: Vec::new() }
+}
+
+pub(super) fn wrapped_detail_lines_with_reviews(
+    lines: Vec<String>,
+    openables: Vec<Option<PathBuf>>,
+    width: usize,
+    copies: Option<&ReviewCopies>,
+) -> Vec<DetailLine> {
+    let Some(copies) = copies else {
+        return wrapped_detail_lines(&lines, &openables, width);
+    };
+    let mut local_lines = Vec::with_capacity(lines.len());
+    let mut local_paths = Vec::with_capacity(openables.len());
+    for (line, path) in lines.into_iter().zip(openables) {
+        let trimmed = line.trim_start();
+        let Some(link) = trimmed.strip_prefix("Content: ").filter(|link| {
+            link.starts_with("/api/v1/runs/")
+                && link.contains("/documents/")
+                && link.ends_with("/content")
+        }) else {
+            local_lines.push(line);
+            local_paths.push(path);
+            continue;
+        };
+        let indent = &line[..line.len() - trimmed.len()];
+        match copies.get(link) {
+            Some(copy) if copy.files.is_empty() => {
+                local_lines.push(format!("{indent}No files in this review revision."));
+                local_paths.push(None);
+            }
+            Some(copy) => {
+                for file in &copy.files {
+                    let label = file
+                        .member
+                        .as_ref()
+                        .map_or_else(|| "Review copy".to_owned(), |member| format!("{member:?}"));
+                    local_lines.push(format!("{indent}{label}: {:?}", file.path));
+                    local_paths.push(Some(file.path.clone()));
+                }
+            }
+            None => {
+                local_lines.push(format!("{indent}Local review copy unavailable."));
+                local_paths.push(None);
+            }
+        }
+    }
+    wrapped_detail_lines(&local_lines, &local_paths, width)
 }
 
 /// Returns a structural fingerprint for the rendered Details pane payload.
@@ -4439,7 +4512,7 @@ fn tui_action_label(execution: &SuggestedActionExecution) -> String {
         }
         Action::InspectFailedStepStderr { .. } => "Show failed step stderr".into(),
         Action::Approve { .. } => "Approve".into(),
-        Action::Reject { .. } => "Reject".into(),
+        Action::Reject { .. } => "Reject…".into(),
         Action::RequestChanges { .. } => "Request changes…".into(),
         Action::ExportGateRequest { .. } => "Export review request…".into(),
         Action::SubmitGateDecision { .. } => "Submit signed decision…".into(),
@@ -4480,7 +4553,7 @@ mod confirmation_copy_tests {
             reason: Some("Reviewed output and approved".to_string()),
         };
         let (title, message) = action
-            .confirmation_prompt()
+            .confirmation_prompt(crate::cli::CliUiMode::Tui)
             .expect("approve confirmation prompt");
 
         assert_eq!(title, "Approve and resume run?");
@@ -4676,6 +4749,45 @@ mod post_gate_decision_focus_tests {
 #[cfg(test)]
 mod wrap_detail_pane_tests {
     use super::wrap_detail_pane_line;
+
+    #[test]
+    fn navigating_large_details_reuses_wrapped_rows_and_keeps_file_targets() {
+        use super::{RunDetailDisplayData, default_run_detail_state, wrapped_detail_lines};
+        use std::{cell::Cell, path::PathBuf};
+
+        let files = (0..256)
+            .map(|index| PathBuf::from(format!("/tmp/review/long-directory/document-{index}.md")))
+            .collect::<Vec<_>>();
+        let labels = files
+            .iter()
+            .map(|file| format!("File: '{}'", file.display()))
+            .collect::<Vec<_>>();
+        let openables = files.iter().cloned().map(Some).collect::<Vec<_>>();
+        let builds = Cell::new(0);
+        let build = |width| {
+            builds.set(builds.get() + 1);
+            RunDetailDisplayData {
+                lines: wrapped_detail_lines(&labels, &openables, width),
+            }
+        };
+        let mut state = default_run_detail_state(&[], 0, 0, "blocked");
+        let rows = state.prepare_display(24, 0, |_| build(24)).lines.len();
+        let expected = wrapped_detail_lines(&labels, &openables, 24);
+        for _ in 0..100 {
+            assert!(state.move_details_cursor(1, rows, 8));
+            let cursor = state.details_cursor;
+            let row = &state.prepare_display(24, 0, |_| build(24)).lines[cursor];
+            assert_eq!(row.openable, expected[cursor].openable);
+            assert!((state.details_scroll..state.details_scroll + 8).contains(&cursor));
+        }
+        assert_eq!(builds.get(), 1);
+
+        state.prepare_display(32, 0, |_| build(32));
+        state.selected_step = 1;
+        state.prepare_display(32, 0, |_| build(32));
+        state.prepare_display(32, 1, |_| build(32));
+        assert_eq!(builds.get(), 4);
+    }
 
     #[test]
     fn short_line_returns_unchanged() {
@@ -5094,9 +5206,17 @@ mod terminal_fallback_detail_tests {
 
     #[test]
     fn detail_pane_falls_back_to_run_detail_when_progress_is_missing() {
-        let lines =
-            build_run_detail_history_lines(None, Some(&sample_detail()), None, None, None, 80, 0)
-                .lines;
+        let lines = build_run_detail_history_lines(
+            None,
+            Some(&sample_detail()),
+            None,
+            None,
+            None,
+            80,
+            0,
+            None,
+        )
+        .lines;
 
         assert!(
             lines.iter().any(|line| line.text.contains("── Failure ──")),
@@ -5135,7 +5255,8 @@ mod terminal_fallback_detail_tests {
             Some("FileNotFoundError: '/tmp/missing.py'".to_string());
 
         let lines =
-            build_run_detail_history_lines(None, Some(&detail), None, None, None, 80, 0).lines;
+            build_run_detail_history_lines(None, Some(&detail), None, None, None, 80, 0, None)
+                .lines;
 
         assert!(
             lines.iter().any(|line| line

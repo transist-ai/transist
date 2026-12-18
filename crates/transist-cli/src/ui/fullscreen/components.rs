@@ -147,6 +147,19 @@ pub(super) fn draw_base_frame(
     frame.render_widget(footer, layout[2]);
 }
 
+/// Returns the header, left column, right column, and footer of the run screen.
+pub(super) fn run_detail_frame_areas(area: Rect) -> [Rect; 4] {
+    let [header, body, footer] = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Min(10),
+        Constraint::Length(4),
+    ])
+    .areas(area);
+    let [left, right] =
+        Layout::horizontal([Constraint::Percentage(34), Constraint::Percentage(66)]).areas(body);
+    [header, left, right, footer]
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_run_detail_frame(
     frame: &mut ratatui::Frame<'_>,
@@ -161,7 +174,7 @@ pub(super) fn draw_run_detail_frame(
     run_detail_state: Option<&RunDetailState>,
     picker_state: Option<&ActionPickerState>,
 ) {
-    let run_detail_state = run_detail_state.cloned().unwrap_or(RunDetailState {
+    let default_state = RunDetailState {
         focused_section: RunDetailSection::Details,
         selected_step: progress.and_then(selected_step_index).unwrap_or(0),
         details_scroll: 0,
@@ -169,15 +182,9 @@ pub(super) fn draw_run_detail_frame(
         selected_action: 0,
         step_pinned_by_user: false,
         pane_cache: None,
-    });
-    let layout = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),
-            Constraint::Min(10),
-            Constraint::Length(4),
-        ])
-        .split(frame.area());
+    };
+    let run_detail_state = run_detail_state.unwrap_or(&default_state);
+    let [header_area, left_area, details_area, footer_area] = run_detail_frame_areas(frame.area());
     let header_lines = build_header_lines(metadata, progress);
     // Run-detail screen headers are titled with the run id rather than the
     // generic product name so an operator can see at a glance which run they
@@ -188,24 +195,28 @@ pub(super) fn draw_run_detail_frame(
         None => "Run".to_string(),
     };
     let header = Paragraph::new(header_lines).block(outer_frame_block(&header_title, Color::Cyan));
-    frame.render_widget(header, layout[0]);
+    frame.render_widget(header, header_area);
 
-    let body = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(34), Constraint::Percentage(66)])
-        .split(layout[1]);
+    // Clear old content when the Next panel appears or disappears.
+    frame.render_widget(Clear, left_area.union(details_area));
 
-    // Wipe stale buffer cells in the body region before redrawing the
-    // sub-panes. Without this, transitioning from `draw_base_frame` (3
-    // columns) or from a different sub-layout (e.g. picker showing/hiding)
-    // can leave fragments from the previous frame visible because ratatui's
-    // diff renderer only repaints cells that widgets actively write into,
-    // and the new layout's panes do not necessarily cover the same cells.
-    frame.render_widget(Clear, layout[1]);
-
+    let mut steps_area = left_area;
+    if let Some(picker) = picker_state.filter(|picker| !picker.items.is_empty()) {
+        let next_height = (picker.items.len() + 2).min(12) as u16;
+        let next_height = next_height.min(left_area.height.saturating_sub(3));
+        let [steps, next] = Layout::vertical([Constraint::Min(3), Constraint::Length(next_height)])
+            .areas(left_area);
+        steps_area = steps;
+        draw_run_detail_next_pane(
+            frame,
+            next,
+            picker,
+            run_detail_state.focused_section == RunDetailSection::Actions,
+        );
+    }
     draw_run_detail_steps_pane(
         frame,
-        body[0],
+        steps_area,
         progress,
         run_detail,
         &[],
@@ -214,13 +225,12 @@ pub(super) fn draw_run_detail_frame(
     );
     draw_run_detail_pane(
         frame,
-        body[1],
+        details_area,
         home_dir,
         run_detail,
         contained_run_details,
         progress,
-        picker_state,
-        &run_detail_state,
+        run_detail_state,
         spinner_tick,
     );
 
@@ -232,12 +242,12 @@ pub(super) fn draw_run_detail_frame(
             "Details: j/k moves the row cursor  o opens the highlighted file in pager  e opens it in editor (if configured)",
         ),
         style_hint_line(
-            "Actions: suggested commands are listed at the bottom of Details; read-only inspection opens a modal",
+            "Next: actions are below Steps; read-only inspection opens a modal",
         ),
     ])
     .block(outer_frame_block("Keys", Color::Yellow))
     .wrap(Wrap { trim: false });
-    frame.render_widget(footer, layout[2]);
+    frame.render_widget(footer, footer_area);
 }
 
 pub(super) fn draw_dashboard_frame(
@@ -617,7 +627,7 @@ pub(super) fn draw_details_pane(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn draw_run_detail_pane(
+fn draw_run_detail_pane(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
     home_dir: Option<&Path>,
@@ -626,49 +636,32 @@ pub(super) fn draw_run_detail_pane(
         &std::collections::BTreeMap<String, transist::InspectionRunDetail>,
     >,
     progress: Option<&LiveProgress>,
-    picker_state: Option<&ActionPickerState>,
     run_detail_state: &RunDetailState,
     spinner_tick: u64,
 ) {
-    let has_commands = picker_state
-        .map(|state| !state.items.is_empty())
-        .unwrap_or(false);
-
-    // Wipe the right-pane area before splitting into Details + Commands so
-    // shrinking/growing the commands sub-rect (when picker_state appears or
-    // disappears, or its item count changes) does not leave stale cells
-    // from the prior frame visible.
-    frame.render_widget(Clear, area);
-
-    let (body_area, commands_area) = if has_commands {
-        let commands_height = picker_state
-            .map(|state| (state.items.len() as u16).saturating_add(2).clamp(3, 12))
-            .unwrap_or(0);
-        let split = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(3), Constraint::Length(commands_height)])
-            .split(area);
-        (split[0], Some(split[1]))
-    } else {
-        (area, None)
-    };
-
     let body_focused = matches!(run_detail_state.focused_section, RunDetailSection::Details);
-    let body_lines = build_run_detail_history_lines(
-        home_dir,
-        run_detail,
-        contained_run_details,
-        progress,
-        Some(run_detail_state.selected_step),
-        body_area.width.saturating_sub(2) as usize,
-        spinner_tick,
-    )
-    .lines;
+    let width = area.width.saturating_sub(2) as usize;
+    let fallback;
+    let body_lines = if let Some(display) = run_detail_state.cached_display(width, spinner_tick) {
+        &display.lines
+    } else {
+        fallback = build_run_detail_history_lines(
+            home_dir,
+            run_detail,
+            contained_run_details,
+            progress,
+            Some(run_detail_state.selected_step),
+            width,
+            spinner_tick,
+            None,
+        );
+        &fallback.lines
+    };
     // Slice to the visible window driven by the scroll offset, then build a
     // styled `Line` per visible row. The cursor row (only meaningful when
     // Details has focus) is rendered with reverse-video so the operator
     // sees which line `o` will open.
-    let visible_count = body_area.height.saturating_sub(2) as usize;
+    let visible_count = area.height.saturating_sub(2) as usize;
     let visible_count = visible_count.max(1);
     let max_offset = body_lines.len().saturating_sub(visible_count);
     let offset = run_detail_state.details_scroll.min(max_offset);
@@ -685,11 +678,11 @@ pub(super) fn draw_run_detail_pane(
                 // white foreground) so all focusable lists in the run-detail
                 // screen share a consistent highlight.
                 Line::from(Span::styled(
-                    detail_line.text.clone(),
+                    detail_line.text.as_str(),
                     Style::default().bg(Color::Blue).fg(Color::White),
                 ))
             } else {
-                Line::from(detail_line.text.clone())
+                Line::from(detail_line.text.as_str())
             }
         })
         .collect();
@@ -700,43 +693,41 @@ pub(super) fn draw_run_detail_pane(
     // already pre-wrapped to body width by `wrap_detail_pane_line`, which
     // breaks long single-quoted paths at `/` boundaries so they remain
     // scannable. Re-wrapping here would split paths mid-character.
-    frame.render_widget(paragraph, body_area);
+    frame.render_widget(paragraph, area);
+}
 
-    if let (Some(commands_area), Some(picker_state)) = (commands_area, picker_state) {
-        let commands_focused =
-            matches!(run_detail_state.focused_section, RunDetailSection::Actions);
-        let commands_disabled = !picker_state.actionable;
-        let items = picker_state
-            .items
-            .iter()
-            .map(|item| {
-                if commands_disabled {
-                    ListItem::new(Line::from(Span::styled(
-                        item.clone(),
-                        Style::default().fg(Color::DarkGray),
-                    )))
-                } else {
-                    ListItem::new(item.clone())
-                }
-            })
-            .collect::<Vec<_>>();
-        let mut state = ListState::default();
-        state.select(Some(picker_state.selected));
-        let title = if picker_state.title.is_empty() {
-            "Commands".to_string()
-        } else {
-            picker_state.title.clone()
-        };
-        let list = List::new(items)
-            .block(section_block(&title, commands_focused))
-            .style(if commands_disabled {
-                section_content_style(commands_focused).fg(Color::DarkGray)
-            } else {
-                section_content_style(commands_focused)
-            })
-            .highlight_style(section_highlight_style(commands_focused));
-        frame.render_stateful_widget(list, commands_area, &mut state);
+fn draw_run_detail_next_pane(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    picker: &ActionPickerState,
+    focused: bool,
+) {
+    let mut state = ListState::default();
+    state.select(Some(picker.selected));
+    let title = if picker.title.is_empty() {
+        "Next"
+    } else {
+        &picker.title
+    };
+    let mut content_style = section_content_style(focused);
+    if !picker.actionable {
+        content_style = content_style.fg(Color::DarkGray);
     }
+    let list = List::new(picker.items.iter().map(|item| {
+        // Keep disabled text dim even on the selected row.
+        if picker.actionable {
+            ListItem::new(item.as_str())
+        } else {
+            ListItem::new(Span::styled(
+                item.as_str(),
+                Style::default().fg(Color::DarkGray),
+            ))
+        }
+    }))
+    .block(section_block(title, focused))
+    .style(content_style)
+    .highlight_style(section_highlight_style(focused));
+    frame.render_stateful_widget(list, area, &mut state);
 }
 
 pub(super) fn draw_sidebar_pane(
@@ -909,18 +900,27 @@ pub(super) fn draw_picker_overlay(frame: &mut ratatui::Frame<'_>, state: &Action
 }
 
 pub(super) fn draw_text_input_overlay(frame: &mut ratatui::Frame<'_>, state: &TextInputState) {
-    let area = centered_rect(70, 50, frame.area());
+    let height = if state.help.contains('\n') { 75 } else { 50 };
+    let area = centered_rect(70, height, frame.area());
     frame.render_widget(Clear, area);
+    let help: Vec<String> = state.help.lines().map(str::to_owned).collect();
+    let help_lines = wrapped_ui_line_entries(&help, area.width.saturating_sub(2) as usize);
+    let footer_height = (help_lines.len() + 2).min(area.height.saturating_sub(4) as usize) as u16;
     let layout = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(4), Constraint::Length(3)])
+        .constraints([Constraint::Min(4), Constraint::Length(footer_height)])
         .split(area);
     // Render the live TextArea so its built-in cursor (reverse-video block at
     // the cursor position) appears on top of the text. The textarea owns its
     // own bordered block (with the prompt title), so we don't wrap it again.
     frame.render_widget(&state.textarea, layout[0]);
-    let footer = Paragraph::new(style_hint_line(&state.help))
-        .block(outer_frame_block("Keys", Color::Yellow));
+    let footer = Paragraph::new(
+        help_lines
+            .into_iter()
+            .map(|line| style_hint_line(&line.text))
+            .collect::<Vec<_>>(),
+    )
+    .block(outer_frame_block("Keys", Color::Yellow));
     frame.render_widget(footer, layout[1]);
 }
 

@@ -4,7 +4,8 @@
 use anyhow::{Context, Result};
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -12,6 +13,7 @@ use crossterm::terminal::{
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders};
@@ -40,6 +42,38 @@ thread_local! {
 /// alt-screen frame.
 pub(crate) fn fullscreen_prompt_active() -> bool {
     FULLSCREEN_PROMPT_DEPTH.with(|c| c.get() > 0)
+}
+
+fn draw_cached_text_input_background(
+    frame: &mut ratatui::Frame<'_>,
+    background: &mut Option<Buffer>,
+    render: impl FnOnce(&mut ratatui::Frame<'_>),
+) {
+    if let Some(cached) = background
+        .as_ref()
+        .filter(|cached| cached.area == frame.area())
+    {
+        frame.buffer_mut().clone_from(cached);
+    } else {
+        render(frame);
+        *background = Some(frame.buffer_mut().clone());
+    }
+}
+
+fn text_input_accepts_key(key: KeyEvent) -> bool {
+    key.kind == KeyEventKind::Press
+        || (key.kind == KeyEventKind::Repeat
+            && matches!(
+                key.code,
+                KeyCode::Backspace
+                    | KeyCode::Delete
+                    | KeyCode::Left
+                    | KeyCode::Right
+                    | KeyCode::Up
+                    | KeyCode::Down
+                    | KeyCode::Home
+                    | KeyCode::End
+            ))
 }
 
 fn fullscreen_prompt_depth_inc() -> usize {
@@ -243,6 +277,7 @@ pub(crate) struct FullscreenPrompt {
     /// workflow_files produced inside child runs.
     pub(super) current_contained_run_details:
         std::collections::BTreeMap<String, transist::InspectionRunDetail>,
+    pub(super) current_review_copies: super::review_copies::ReviewCopies,
     pub(super) spinner_tick: u64,
     pub(super) metadata: ScreenMetadata,
     pub(super) dashboard_state: Option<DashboardState>,
@@ -254,6 +289,7 @@ pub(crate) struct FullscreenPrompt {
     pub(super) problems_view_state: Option<ProblemsViewState>,
     pub(super) pager_state: Option<PagerState>,
     pub(super) text_input_state: Option<TextInputState>,
+    text_input_background: Option<Buffer>,
     pub(super) select_modal_state: Option<ActionPickerState>,
     pub(super) confirm_state: Option<ConfirmState>,
     pub(super) loading_state: Option<LoadingState>,
@@ -335,6 +371,7 @@ impl FullscreenPrompt {
             current_run_detail: None,
             current_actionable_run_detail: None,
             current_contained_run_details: std::collections::BTreeMap::new(),
+            current_review_copies: Default::default(),
             spinner_tick: 0,
             metadata: ScreenMetadata::default(),
             dashboard_state: None,
@@ -346,6 +383,7 @@ impl FullscreenPrompt {
             problems_view_state: None,
             pager_state: None,
             text_input_state: None,
+            text_input_background: None,
             select_modal_state: None,
             confirm_state: None,
             loading_state: None,
@@ -374,78 +412,75 @@ impl FullscreenPrompt {
                 .clear()
                 .context("clear fullscreen terminal on resize")?;
         }
-        let history_lines = self.history_lines.clone();
-        let progress = self.current_progress.clone();
-        let current_home_dir = self.current_home_dir.clone();
-        let current_run_detail = self.current_run_detail.clone();
-        let current_contained_run_details = self.current_contained_run_details.clone();
-        let metadata = self.metadata.clone();
-        let dashboard_state = self.dashboard_state.clone();
-        let config_screen_state = self.config_screen_state.clone();
-        let run_detail_state = self.run_detail_state.clone();
-        let picker_state = self.picker_state.clone();
-        let run_browser_state = self.run_browser_state.clone();
-        let problems_view_state = self.problems_view_state.clone();
-        let pager_state = self.pager_state.clone();
-        let run_detail_screen_active = self.run_detail_screen_active;
-        let confirm_state = self.confirm_state.clone();
-        let loading_state = self.loading_state.clone();
-        let select_modal_state = self.select_modal_state.clone();
-        let spinner_tick = self.spinner_tick;
-        // Live references kept alongside the &mut self.terminal borrow so the
-        // textarea widgets render with their built-in cursor.
-        let text_input_state = self.text_input_state.as_ref();
-        let workflow_inputs_state = self.workflow_inputs_state.as_ref();
-        self.terminal.draw(|frame| {
-            if let Some(dashboard_state) = dashboard_state.as_ref() {
+        if clear_first || self.text_input_state.is_none() {
+            self.text_input_background = None;
+        }
+        if self.text_input_background.is_none()
+            && (self.run_detail_screen_active || self.current_progress.is_some())
+            && self.run_detail_state.is_some()
+        {
+            let (width, _) = self.run_detail_viewport();
+            self.run_detail_lines(width);
+        }
+        let render_background = |frame: &mut ratatui::Frame<'_>| {
+            if let Some(dashboard_state) = self.dashboard_state.as_ref() {
                 components::draw_dashboard_frame(frame, dashboard_state);
-                if let Some(state) = picker_state.as_ref() {
+                if let Some(state) = self.picker_state.as_ref() {
                     components::draw_picker_overlay(frame, state);
                 }
-            } else if let Some(config_screen_state) = config_screen_state.as_ref() {
+            } else if let Some(config_screen_state) = self.config_screen_state.as_ref() {
                 components::draw_config_screen_frame(frame, config_screen_state);
-            } else if let Some(run_browser_state) = run_browser_state.as_ref() {
+            } else if let Some(run_browser_state) = self.run_browser_state.as_ref() {
                 components::draw_run_browser_frame(frame, run_browser_state);
-            } else if let Some(problems_view_state) = problems_view_state.as_ref() {
+            } else if let Some(problems_view_state) = self.problems_view_state.as_ref() {
                 components::draw_problems_frame(frame, problems_view_state);
-            } else if run_detail_screen_active || progress.is_some() {
+            } else if self.run_detail_screen_active || self.current_progress.is_some() {
                 components::draw_run_detail_frame(
                     frame,
-                    &metadata,
-                    current_home_dir.as_deref(),
-                    progress.as_ref(),
-                    current_run_detail.as_ref(),
-                    Some(&current_contained_run_details),
-                    spinner_tick,
-                    run_detail_state.as_ref(),
-                    picker_state.as_ref(),
+                    &self.metadata,
+                    self.current_home_dir.as_deref(),
+                    self.current_progress.as_ref(),
+                    self.current_run_detail.as_ref(),
+                    Some(&self.current_contained_run_details),
+                    self.spinner_tick,
+                    self.run_detail_state.as_ref(),
+                    self.picker_state.as_ref(),
                 );
             } else {
                 components::draw_base_frame(
                     frame,
-                    &metadata,
+                    &self.metadata,
                     None,
-                    progress.as_ref(),
-                    &history_lines,
-                    picker_state.as_ref(),
+                    self.current_progress.as_ref(),
+                    &self.history_lines,
+                    self.picker_state.as_ref(),
                 );
             }
-            if let Some(state) = pager_state.as_ref() {
+            if let Some(state) = self.pager_state.as_ref() {
                 components::draw_pager_overlay(frame, state);
             }
-            if let Some(state) = select_modal_state.as_ref() {
+            if let Some(state) = self.select_modal_state.as_ref() {
                 components::draw_picker_overlay(frame, state);
             }
-            if let Some(state) = text_input_state {
+        };
+        self.terminal.draw(|frame| {
+            if let Some(state) = self.text_input_state.as_ref() {
+                draw_cached_text_input_background(
+                    frame,
+                    &mut self.text_input_background,
+                    render_background,
+                );
                 components::draw_text_input_overlay(frame, state);
+            } else {
+                render_background(frame);
             }
-            if let Some(state) = workflow_inputs_state {
+            if let Some(state) = self.workflow_inputs_state.as_ref() {
                 components::draw_workflow_inputs_overlay(frame, state);
             }
-            if let Some(state) = confirm_state.as_ref() {
+            if let Some(state) = self.confirm_state.as_ref() {
                 components::draw_confirm_overlay(frame, state);
             }
-            if let Some(state) = loading_state.as_ref() {
+            if let Some(state) = self.loading_state.as_ref() {
                 components::draw_loading_overlay(frame, state);
             }
         })?;
@@ -493,6 +528,43 @@ impl FullscreenPrompt {
         self.draw()
     }
 
+    pub(super) fn run_detail_viewport(&self) -> (usize, usize) {
+        self.terminal
+            .size()
+            .map(super::run_detail::run_detail_dimensions)
+            .unwrap_or((40, 10))
+    }
+
+    /// Returns the same wrapped rows used for rendering and opening files.
+    pub(super) fn run_detail_lines(&mut self, width: usize) -> &[super::run_detail::DetailLine] {
+        let Some(state) = self.run_detail_state.as_mut() else {
+            return &[];
+        };
+        &state
+            .prepare_display(width, self.spinner_tick, |selected_step| {
+                super::run_detail::build_run_detail_history_lines(
+                    self.current_home_dir.as_deref(),
+                    self.current_run_detail.as_ref(),
+                    Some(&self.current_contained_run_details),
+                    self.current_progress.as_ref(),
+                    Some(selected_step),
+                    width,
+                    self.spinner_tick,
+                    Some(&self.current_review_copies),
+                )
+            })
+            .lines
+    }
+
+    /// Moves the Details cursor and scrolls the viewport only as needed.
+    pub(super) fn move_details_cursor(&mut self, delta: isize) -> bool {
+        let (width, visible) = self.run_detail_viewport();
+        let rows = self.run_detail_lines(width).len();
+        self.run_detail_state
+            .as_mut()
+            .is_some_and(|state| state.move_details_cursor(delta, rows, visible))
+    }
+
     /// Move the selected step / scroll the Details pane during a live run.
     /// `delta` is `1` for Down/j and `-1` for Up/k.
     pub(super) fn live_navigation_step(&mut self, delta: isize) -> bool {
@@ -529,23 +601,10 @@ impl FullscreenPrompt {
                 true
             }
             super::run_detail::RunDetailSection::Details => {
-                let (_, _, details_width, details_visible, _, _) = self
-                    .terminal
-                    .size()
-                    .map(super::run_detail::run_detail_section_metrics)
-                    .unwrap_or((30, 10, 40, 10, 20, 10));
-                let detail_line_count = super::run_detail::build_run_detail_history_lines(
-                    self.current_home_dir.as_deref(),
-                    self.current_run_detail.as_ref(),
-                    Some(&self.current_contained_run_details),
-                    self.current_progress.as_ref(),
-                    Some(state.selected_step),
-                    details_width,
-                    self.spinner_tick,
-                )
-                .lines
-                .len();
                 let previous = state.details_scroll;
+                let (details_width, details_visible) = self.run_detail_viewport();
+                let detail_line_count = self.run_detail_lines(details_width).len();
+                let state = self.run_detail_state.as_mut().expect("run detail state");
                 super::format::apply_scroll_delta(
                     &mut state.details_scroll,
                     detail_line_count,
@@ -673,7 +732,7 @@ impl FullscreenPrompt {
                     }
                     self.draw()?;
                 }
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                Event::Key(key) if text_input_accepts_key(key) => {
                     if matches!(remap_ctrl_c_to_esc(key.code, key.modifiers), KeyCode::Esc) {
                         self.text_input_state = None;
                         self.draw()?;
@@ -987,7 +1046,7 @@ impl FullscreenPrompt {
                     }
                     self.draw()?;
                 }
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                Event::Key(key) if text_input_accepts_key(key) => {
                     let is_ctrl_c = matches!(key.code, KeyCode::Char('c'))
                         && key.modifiers.contains(KeyModifiers::CONTROL);
                     if is_ctrl_c {
@@ -1481,6 +1540,26 @@ impl PromptUi for FullscreenPrompt {
         }
     }
 
+    fn prompt_file_path(
+        &mut self,
+        title: &str,
+        relative_to: &Path,
+        initial: &str,
+        error: Option<&str>,
+    ) -> Result<PromptInputOutcome> {
+        let error = error
+            .map(|message| format!("Error: {message}\n"))
+            .unwrap_or_default();
+        let help = format!(
+            "{error}Enter submit  Esc cancel\nRelative to: {relative_to:?}\nUse an absolute path, a relative path, or ~/."
+        );
+        self.run_text_input_modal(title, &help, initial, true)
+            .map(|result| match result {
+                Some(path) => PromptInputOutcome::Submitted(path),
+                None => PromptInputOutcome::Canceled,
+            })
+    }
+
     fn prompt_optional_reason(&mut self, prompt: &str) -> Result<PromptInputOutcome> {
         // Single-modal default: no draft keying. Esc cancels and discards
         // whatever was typed. The keyed variant
@@ -1575,6 +1654,9 @@ impl PromptUi for FullscreenPrompt {
         if let Some(progress) = progress {
             self.current_progress = Some(progress.clone());
             self.spinner_tick = 0;
+            if let Some(state) = self.run_detail_state.as_mut() {
+                state.pane_cache = None;
+            }
             self.metadata.run_id = Some(progress.state.root_run_id.clone());
             self.metadata.status = Some(progress.state.run_status.clone());
             self.metadata.actionable_run_id = Some(progress.state.actionable_run_id.clone());
@@ -2469,6 +2551,53 @@ pub(super) fn update_metadata_from_lines(metadata: &mut ScreenMetadata, lines: &
 
 #[cfg(test)]
 mod prompt_tests {
+    #[test]
+    fn text_input_reuses_background_until_resize_without_retaining_overlay_cells() {
+        use super::{Buffer, draw_cached_text_input_background};
+        use ratatui::{Terminal, backend::TestBackend, layout::Rect, widgets::Paragraph};
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        let mut background: Option<Buffer> = None;
+        let mut background_draws = 0;
+        let large_details = "run details ".repeat(10_000);
+        for width in [120, 100] {
+            terminal.backend_mut().resize(width, 40);
+            for text in ["path", "pat", "pa", "p", ""] {
+                terminal
+                    .draw(|frame| {
+                        draw_cached_text_input_background(frame, &mut background, |frame| {
+                            background_draws += 1;
+                            frame.render_widget(
+                                Paragraph::new(large_details.as_str()),
+                                frame.area(),
+                            );
+                        });
+                        frame.render_widget(Paragraph::new(text), Rect::new(0, 0, 4, 1));
+                    })
+                    .unwrap();
+                let expected = text.chars().next().unwrap_or('r').to_string();
+                assert_eq!(terminal.backend().buffer()[(0, 0)].symbol(), expected);
+            }
+        }
+        assert_eq!(background_draws, 2);
+    }
+
+    #[test]
+    fn text_input_accepts_repeated_edits_but_not_repeated_submission() {
+        use super::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, text_input_accepts_key};
+
+        let repeat = |code| KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Repeat);
+        for key in [
+            KeyCode::Backspace,
+            KeyCode::Delete,
+            KeyCode::Left,
+            KeyCode::Right,
+        ] {
+            assert!(text_input_accepts_key(repeat(key)));
+        }
+        assert!(!text_input_accepts_key(repeat(KeyCode::Enter)));
+    }
+
     use super::*;
 
     #[test]

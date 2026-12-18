@@ -27,6 +27,16 @@ pub(crate) trait PromptUi {
         selected_block_title: &str,
     ) -> Result<PickerSelection>;
     fn prompt_optional_reason(&mut self, prompt: &str) -> Result<PromptInputOutcome>;
+    /// Prompts for a path and shows the directory used for relative paths when supported.
+    fn prompt_file_path(
+        &mut self,
+        title: &str,
+        _relative_to: &std::path::Path,
+        _initial: &str,
+        _error: Option<&str>,
+    ) -> Result<PromptInputOutcome> {
+        self.prompt_optional_reason(title)
+    }
     /// Variant of [`Self::prompt_optional_reason`] that lets callers pass
     /// an opaque `key` identifying *which* multi-step flow this reason
     /// belongs to (for the gate flow: action kind + run + gate). Backends

@@ -40,6 +40,7 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 yaml_serde = { workspace = true }
 shell-words = { workspace = true }
+tempfile = { workspace = true }
 time = { workspace = true }
 transist = { workspace = true }
 uuid = { workspace = true }
@@ -47,7 +48,6 @@ uuid = { workspace = true }
 [dev-dependencies]
 transist-admin = { workspace = true }
 assert_cmd = { workspace = true }
-tempfile = { workspace = true }
 transist-core = { workspace = true }
 transist-protocol = { workspace = true }
 transist-storage-local = { workspace = true }

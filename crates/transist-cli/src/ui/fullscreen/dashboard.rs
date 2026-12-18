@@ -9,7 +9,9 @@ use std::sync::{Arc, atomic::AtomicBool};
 use transist::TransistInspectionContext;
 
 use crate::InspectionSyncSummary;
-use crate::commands::workflow_reports::{render_authorization_summary, render_check_summary};
+use crate::commands::workflow_reports::{
+    render_authorization_summary, render_check_summary, render_rechecked_authorization,
+};
 use crate::prompt::{PromptUi, run_with_loading_feedback};
 
 use super::diagnostics::{DiagnosticReport, DiagnosticSeverity, SessionDiagnostic};
@@ -2075,19 +2077,37 @@ mod tests {
     }
 
     #[test]
-    fn concise_reports_applied_receipt_precedes_recheck_and_failed_recheck_stops() {
-        for recheck_ready in [true, false] {
+    fn concise_reports_applied_receipt_shows_fresh_validation_and_blocks_on_failure() {
+        use transist::{ValidationStatus, WorkflowCheckFinding, WorkflowReadinessStatus};
+
+        let mut failed = readiness_summary(WorkflowReadinessStatus::NotReady);
+        failed.findings.push(WorkflowCheckFinding {
+            code: "plugin_prerequisite".into(),
+            status: ValidationStatus::Failed,
+            message: "plugin unavailable".into(),
+            remediation: None,
+            occurrences: 1,
+            example_step_paths: vec![],
+        });
+        for (recheck, expected_text, can_launch) in [
+            (
+                Ok(readiness_summary(WorkflowReadinessStatus::Ready)),
+                "Validation status: passed",
+                true,
+            ),
+            (Ok(failed), "Validation status: failed", false),
+            (
+                Err("could not load policy"),
+                "Could not revalidate: could not load policy",
+                false,
+            ),
+        ] {
             let plan = authorization_summary(transist::WorkflowAuthorizationStatus::Planned);
             let mut applied = plan.clone();
             applied.status = transist::WorkflowAuthorizationStatus::Applied;
             let mut prompt = scripted_prompt(true);
             let checks = std::cell::Cell::new(0);
             let applications = std::cell::Cell::new(0);
-            let rechecked = readiness_summary(if recheck_ready {
-                transist::WorkflowReadinessStatus::Ready
-            } else {
-                transist::WorkflowReadinessStatus::NotReady
-            });
             let result = super::review_launch_readiness(
                 &mut prompt,
                 |prompt| {
@@ -2095,8 +2115,9 @@ mod tests {
                     if checks.get() == 1 {
                         return Ok(plan.readiness.clone());
                     }
+                    assert_eq!(applications.get(), 1);
                     prompt.present_paged_text("Recheck started", "")?;
-                    Ok(rechecked.clone())
+                    recheck.clone().map_err(anyhow::Error::msg)
                 },
                 |_, apply, _| {
                     if apply {
@@ -2108,7 +2129,7 @@ mod tests {
                 },
             )
             .unwrap();
-            assert_eq!(result, recheck_ready);
+            assert_eq!(result, can_launch);
             assert_eq!(checks.get(), 2);
             assert_eq!(applications.get(), 1);
             assert!(
@@ -2119,25 +2140,22 @@ mod tests {
                 prompt.paged_text_presentations[0].1,
                 super::render_authorization_summary(&plan)
             );
+            assert_eq!(prompt.paged_text_presentations[1].0, "Recheck started");
+            let (title, receipt) = &prompt.paged_text_presentations[2];
+            assert_eq!(title, "Workflow authorization");
+            assert!(receipt.contains("Grants added"));
+            assert!(receipt.contains("Policy destination:"));
+            assert!(receipt.contains("\"demo@v1\""));
+            assert!(receipt.contains(expected_text));
+            assert!(!receipt.contains("Missing grants"));
             assert_eq!(
-                prompt.paged_text_presentations[1],
-                (
-                    "Workflow authorization".into(),
-                    super::render_authorization_summary(&applied)
-                )
+                receipt.matches("Validation status:").count(),
+                usize::from(recheck.is_ok())
             );
-            assert_eq!(prompt.paged_text_presentations[2].0, "Recheck started");
-            assert!(
-                !prompt.paged_text_presentations[1]
-                    .1
-                    .contains("Missing grants")
-            );
-            if !recheck_ready {
-                assert_eq!(
-                    prompt.paged_text_presentations[3].1,
-                    super::render_check_summary(&rechecked)
-                );
+            if recheck.is_ok() && !can_launch {
+                assert!(receipt.contains("plugin unavailable"));
             }
+            assert_eq!(prompt.paged_text_presentations.len(), 3);
         }
     }
 
@@ -2324,11 +2342,10 @@ mod tests {
                 usize::from(approve)
             );
             if approve {
-                assert!(
-                    prompt.paged_text_presentations[1]
-                        .1
-                        .contains("Grants added")
-                );
+                let receipt = &prompt.paged_text_presentations[1].1;
+                assert!(receipt.contains("Grants added"));
+                assert!(receipt.contains("Validation status: passed"));
+                assert!(!receipt.contains("Validation status: failed"));
                 assert!(
                     context
                         .workflow_readiness_summary("demo@v1", Default::default(), false, false)
@@ -2667,7 +2684,7 @@ fn confirm_launch_authorization(
 }
 
 /// Reviews summary-only validation and authority. Passing review still requires live preparation;
-/// displays the applied receipt before rechecking, and never creates a run itself.
+/// displays the applied receipt with fresh validation, and never creates a run itself.
 fn review_launch_readiness(
     prompt: &mut dyn PromptUi,
     mut readiness: impl FnMut(&mut dyn PromptUi) -> Result<transist::WorkflowCheckSummary>,
@@ -2689,17 +2706,23 @@ fn review_launch_readiness(
     let authorization = authorize(prompt, false, None)?;
     if confirm_launch_authorization(prompt, &authorization)? {
         let applied = authorize(prompt, true, Some(&authorization))?;
-        prompt.present_paged_text(
-            "Workflow authorization",
-            &render_authorization_summary(&applied),
-        )?;
         if !matches!(
             applied.status,
             transist::WorkflowAuthorizationStatus::Applied
                 | transist::WorkflowAuthorizationStatus::AlreadyAuthorized
         ) {
+            prompt.present_paged_text(
+                "Workflow authorization",
+                &render_authorization_summary(&applied),
+            )?;
             return Ok(false);
         }
+        let rechecked = readiness(prompt);
+        prompt.present_paged_text(
+            "Workflow authorization",
+            &render_rechecked_authorization(&applied, rechecked.as_ref()),
+        )?;
+        return Ok(rechecked.is_ok_and(|summary| summary.is_validation_passed()));
     } else if authorization.status != transist::WorkflowAuthorizationStatus::AlreadyAuthorized {
         return Ok(false);
     }

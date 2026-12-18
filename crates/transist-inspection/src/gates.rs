@@ -381,10 +381,13 @@ pub(crate) fn build_gates(
             request_summary.insert("review_id".into(), KernelValue::String(id.to_owned()));
         }
         let mut current_review = None;
-        if let Some(state) = step_state.filter(|_| document_gate) {
+        if let Some(state) = step_state.filter(|_| document_gate)
+            && let Some(projected) = &state.last_result
+            // The new execution can be committed before the running projection is updated.
+            && !(state.status == KernelStepStatus::Running && projected.execution < state.executions)
+        {
             let executions = store.list_step_executions(run_id, &step.id)?;
-            if state.last_result.is_some()
-                && let Some(committed) = executions.iter().find(|e| e.execution == state.executions)
+            if let Some(committed) = executions.iter().find(|e| e.execution == state.executions)
                 && let Some(result) = &committed.result
                 && let Some(value) = result.output.get("review_request")
             {

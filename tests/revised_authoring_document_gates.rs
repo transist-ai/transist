@@ -1497,6 +1497,34 @@ fn rejection_never_starts_the_consumer() {
 }
 
 #[test]
+fn inspection_handles_a_committed_rejection_before_the_running_projection_updates() {
+    let f = Fixture::new();
+    f.start("", &(GATE.to_string() + CONSUME));
+    let waiting = f.state()["steps"]["review"]["last_result"].clone();
+    f.decide(GateDecision::Rejected);
+    assert_eq!(f.resume(), "failed");
+    let settled = f.state();
+    let mut in_flight = settled.clone();
+    let review = &mut in_flight["steps"]["review"];
+    assert_eq!(review["executions"], 2);
+    review["status"] = json!("running");
+    review["finished_at_ms"] = Value::Null;
+    review["last_result"] = waiting;
+    let path = f.run_root().join("state.json");
+    write(&path, &in_flight);
+
+    let inspection = f.ctx.inspection();
+    let gates = inspection.list_gates("run").unwrap().unwrap();
+    assert_eq!(gates[0].status, "pending");
+    assert!(!gates[0].request_summary.contains_key("review_request"));
+
+    write(&path, &settled);
+    let gates = inspection.list_gates("run").unwrap().unwrap();
+    assert_eq!(gates[0].status, "rejected");
+    assert_eq!(gates[0].decision.as_ref().unwrap().state, "rejected");
+}
+
+#[test]
 fn decision_retry_reconciles_history_without_replacing_or_duplicating_the_review() {
     let f = Fixture::new();
     f.start("", &(GATE.to_string() + CONSUME));

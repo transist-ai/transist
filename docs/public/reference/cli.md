@@ -569,9 +569,11 @@ than only as a `workspace.path` or action-schema error. When only exact
 authority is missing, the TUI shows one authorization review with the exact
 grants and policy destination, using the same concise renderer as
 `workflows authorize`. Confirmation defaults to **No**; declining writes no
-grants. After application, the TUI shows the **Grants added** receipt before
-rerunning fast summary validation. Applying uses the exact reviewed fragment;
-changed inputs/resources/policy abort without writes and require another review.
+grants. After applying grants, the TUI reruns fast validation and shows the
+result with the **Grants added** receipt. If validation fails or cannot finish,
+the receipt shows the findings or error and the launch stops. Applying uses the
+exact reviewed fragment; changed inputs/resources/policy abort without writes
+and require another review.
 Already-authorized results recheck without another
 grant confirmation. Long authority values wrap into scrollable pager rows
 without ellipsis, including on small terminals. No run is created
@@ -883,10 +885,14 @@ If no actor resolves from any source, the TUI records feedback without an actor.
 
 The runtime does not use `TRANSIST_REASON` for feedback.
 
-In the fullscreen TUI and interactive terminal action picker, `approve` and
-`request-changes` ask for confirmation. Only `request-changes` prompts for a comment first.
-The confirmation defaults to **No**. Confirming records the decision and resumes
-the blocked run; requesting changes may rerun preceding work. Declining returns
+In the fullscreen TUI, **Approve**, **Reject**, and **Request changes** ask for
+confirmation. **Reject** prompts for an optional comment first. Blank input
+is treated as no comment. **Request changes** requires a nonblank comment.
+In the plain terminal action picker, **Approve** and **Request changes**
+ask for confirmation, and only **Request changes** requires a comment.
+The confirmation defaults to **No**. Approving or requesting changes resumes
+the blocked run. Requesting changes may rerun preceding work. Rejecting fails
+the gate and may trigger failure cleanup. Declining returns
 to the current screen or picker without recording a decision or resuming the run.
 In the TUI, **Esc** also declines. Direct `runs gate` CLI commands do not add this
 confirmation, so scripts retain their existing behavior.

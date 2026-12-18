@@ -95,7 +95,7 @@ pub(crate) fn emit_operator_summary(
                     let Some(action) = summary.suggested_actions.get(selected_index) else {
                         continue;
                     };
-                    let Some(resolved) = resolve_selected_action(prompt, action)? else {
+                    let Some(resolved) = resolve_selected_action(prompt, action, ui_mode)? else {
                         continue;
                     };
                     let selected_action_lines = format_suggested_action_list(
