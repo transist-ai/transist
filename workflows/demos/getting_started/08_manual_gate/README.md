@@ -14,7 +14,17 @@ Show a minimal workflow that blocks on a manual gate, then continues after appro
 
 ## Workflow
 
-Use [`workflow.yaml`](workflow.yaml).
+Install [`workflow.yaml`](workflow.yaml) and pass a dedicated workspace directory:
+
+```bash
+workspace="$(mktemp -d)"
+transist workflows install --path workflows/demos/getting_started/08_manual_gate/workflow.yaml --approve
+run_id=manual-gate-demo
+transist workflows run demo_08_manual_gate@0.1.0 --run-ref "$run_id" --input "repo_path=$workspace"
+```
+
+The workflow uses this directory with read-only access. You can submit feedback
+from another directory using the same runtime home.
 
 ## Expected Result
 

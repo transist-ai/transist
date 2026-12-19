@@ -107,7 +107,8 @@ bundled for you to run and modify.
 
 Use [demo 08](workflows/demos/getting_started/08_manual_gate/workflow.yaml) for direct
 feedback or [demo 12](workflows/demos/getting_started/12_signed_signoff/workflow.yaml)
-for signed sign-off in a governed home. Demo 12 is an unsigned workflow source.
+for signed sign-off in a governed home. Both demos require an absolute
+`repo_path` input for a read-only workspace. Demo 12 is an unsigned workflow source.
 The [release-matched sign-off walkthrough (online)](https://github.com/transist-ai/transist/blob/@TRANSIST_RELEASE_TAG@/docs/public/handbook/03-inspection-and-recovery/03-manual-gates.md#offline-review-on-two-machines)
 shows how to package it, grant a reviewer access, and verify a signed decision.
 

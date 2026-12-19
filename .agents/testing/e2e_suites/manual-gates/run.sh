@@ -67,7 +67,9 @@ $TRANSIST_BIN --home "$TRANSIST_HOME" plugins install --path "$staged_root/shell
 $TRANSIST_BIN --home "$TRANSIST_HOME" workflows check --path "$staged_root/manual-gates.workflow.yaml" >/dev/null
 $TRANSIST_BIN --home "$TRANSIST_HOME" workflows install --package "$workflow_package" --approve >/dev/null
 inputs_file="$work_root/inputs.json"
-printf '{}\n' > "$inputs_file"
+mkdir "$work_root/workspace" "$work_root/review"
+workspace="$(cd "$work_root/workspace" && pwd -P)"
+jq -n --arg repo_path "$workspace" '{repo_path: $repo_path}' > "$inputs_file"
 if $TRANSIST_BIN --home "$TRANSIST_HOME" workflows check \
   demo_08_manual_gate@0.1.0 --inputs-file "$inputs_file" --trusted-execution --local-only >/dev/null 2>&1; then
   echo "FAIL: manual-gates check unexpectedly passed before authorization"; exit 1
@@ -97,22 +99,23 @@ submit_decision() {
 
 [ -f "$TRANSIST_HOME/registry/recipes/demo_08_manual_gate-0.1.0.yaml" ] && echo "OK: manual gate compiled" || { echo "FAIL: missing manual gate recipe"; exit 1; }
 
-# Step 2 -- Approve path
+# Step 2 -- Start in the workspace and approve from a different directory.
+cd "$workspace"
 approve_run_id="gate-approve-$(now_ms)"
-$TRANSIST_BIN --home "$TRANSIST_HOME" workflows run demo_08_manual_gate@0.1.0 --run-ref "$approve_run_id" --trusted-execution --local-only
+$TRANSIST_BIN --home "$TRANSIST_HOME" workflows run demo_08_manual_gate@0.1.0 --inputs-file "$inputs_file" --run-ref "$approve_run_id" --trusted-execution --local-only
 wait_for_blocked "$approve_run_id"
 request_json_path="$TRANSIST_HOME/runs/run_${approve_run_id}/steps/review_gate.json"
 # Assert the active step's identity before approval lets the runner consume it.
 # gates/review-gate.json is a transient decision, not the pending request.
 [ -f "$request_json_path" ] && echo "OK: gate request captured" || { echo "FAIL: missing gate request"; exit 1; }
 jq -e '.last_result.output.gate_id == "review-gate"' "$request_json_path" >/dev/null && echo "OK: gate id pinned" || { echo "FAIL: gate id mismatch"; exit 1; }
-submit_decision "$approve_run_id" approved lgtm
+(cd "$work_root/review" && submit_decision "$approve_run_id" approved lgtm)
 python3 "$REPO_ROOT/.agents/testing/manual_gate_wait.py" \
   "$TRANSIST_HOME/runs/run_${approve_run_id}" approved lgtm --expected-status success
 
 # Step 3 -- Reject path
 reject_run_id="gate-reject-$(now_ms)"
-$TRANSIST_BIN --home "$TRANSIST_HOME" workflows run demo_08_manual_gate@0.1.0 --run-ref "$reject_run_id" --trusted-execution --local-only
+$TRANSIST_BIN --home "$TRANSIST_HOME" workflows run demo_08_manual_gate@0.1.0 --inputs-file "$inputs_file" --run-ref "$reject_run_id" --trusted-execution --local-only
 wait_for_blocked "$reject_run_id"
 set +e
 submit_decision "$reject_run_id" rejected no-go
@@ -125,7 +128,7 @@ python3 "$REPO_ROOT/.agents/testing/manual_gate_wait.py" \
 
 # Step 4 -- Request-changes path
 changes_run_id="gate-changes-$(now_ms)"
-$TRANSIST_BIN --home "$TRANSIST_HOME" workflows run demo_08_manual_gate@0.1.0 --run-ref "$changes_run_id" --trusted-execution --local-only
+$TRANSIST_BIN --home "$TRANSIST_HOME" workflows run demo_08_manual_gate@0.1.0 --inputs-file "$inputs_file" --run-ref "$changes_run_id" --trusted-execution --local-only
 wait_for_blocked "$changes_run_id"
 submit_decision "$changes_run_id" request_changes fixes
 
@@ -134,7 +137,7 @@ python3 "$REPO_ROOT/.agents/testing/manual_gate_wait.py" \
 
 # Step 5 -- Gate-id mismatch
 mismatch_run_id="gate-mismatch-$(now_ms)"
-$TRANSIST_BIN --home "$TRANSIST_HOME" workflows run demo_08_manual_gate@0.1.0 --run-ref "$mismatch_run_id" --trusted-execution --local-only
+$TRANSIST_BIN --home "$TRANSIST_HOME" workflows run demo_08_manual_gate@0.1.0 --inputs-file "$inputs_file" --run-ref "$mismatch_run_id" --trusted-execution --local-only
 wait_for_blocked "$mismatch_run_id"
 set +e
 mismatch_out="$($TRANSIST_BIN --home "$TRANSIST_HOME" runs gate approve "$mismatch_run_id" wrong-gate-id 2>&1)"

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- The feedback and signed sign-off demos now require `repo_path` for a read-only
+  workspace. You can submit decisions from another directory. Use a fresh demo
+  home to install the updated definitions.
 - Show fresh validation results in the fullscreen TUI after adding workflow grants.
 - Prompt for an optional comment and require confirmation when rejecting a manual gate in the fullscreen TUI.
 - Move **Next** below **Steps** so **Details** uses the full right side of the run screen.

@@ -51,7 +51,9 @@ now_ms() { python3 -c 'import time; print(int(time.time() * 1000))'; }
 $TRANSIST_BIN --home "$TRANSIST_HOME" home init --mode governed
 transist-admin workflow package workflows/demos/getting_started/08_manual_gate/workflow.yaml --version 0.1.0 --private-key-file "$KEY" --output "$PACKAGE"
 $TRANSIST_BIN --home "$TRANSIST_HOME" workflows install --package "$PACKAGE" --approve
-printf '{}\n' > "$SUITE_ROOT/inputs.json"
+mkdir -p "$SUITE_ROOT/workspace" "$SUITE_ROOT/review"
+workspace="$(cd "$SUITE_ROOT/workspace" && pwd -P)"
+jq -n --arg repo_path "$workspace" '{repo_path: $repo_path}' > "$SUITE_ROOT/inputs.json"
 $TRANSIST_BIN --home "$TRANSIST_HOME" workflows check demo_08_manual_gate@0.1.0 --inputs-file "$SUITE_ROOT/inputs.json" # blocked before authorization
 $TRANSIST_BIN --home "$TRANSIST_HOME" workflows authorize demo_08_manual_gate@0.1.0 --inputs-file "$SUITE_ROOT/inputs.json" --approve
 $TRANSIST_BIN --home "$TRANSIST_HOME" workflows check demo_08_manual_gate@0.1.0 --inputs-file "$SUITE_ROOT/inputs.json"
@@ -66,7 +68,7 @@ set -euo pipefail
 
 ```bash
 approve_run_id="gate-approve-$(now_ms)"
-$TRANSIST_BIN --home "$TRANSIST_HOME" workflows run demo_08_manual_gate@0.1.0 --run-ref "$approve_run_id"
+$TRANSIST_BIN --home "$TRANSIST_HOME" workflows run demo_08_manual_gate@0.1.0 --inputs-file "$SUITE_ROOT/inputs.json" --run-ref "$approve_run_id"
 for _ in $(seq 1 30); do
   status="$($TRANSIST_BIN --home "$TRANSIST_HOME" runs show "$approve_run_id" | jq -r '.status // ""')"
   [ "$status" = "blocked" ] && break
@@ -74,7 +76,7 @@ for _ in $(seq 1 30); do
 done
 request_json_path="$TRANSIST_HOME/runs/run_${approve_run_id}/steps/review_gate.json"
 review_id=$("$TRANSIST_BIN" --home "$TRANSIST_HOME" --format json runs gate review-id "$approve_run_id" | jq -er .review_id)
-$TRANSIST_BIN --home "$TRANSIST_HOME" runs gate approve "$approve_run_id" --review-id "$review_id" --reason "lgtm"
+(cd "$SUITE_ROOT/review" && $TRANSIST_BIN --home "$TRANSIST_HOME" runs gate approve "$approve_run_id" --review-id "$review_id" --reason "lgtm")
 ```
 
 ```bash
@@ -90,7 +92,7 @@ jq -e '.decision == "approved"' "$decision_json" >/dev/null && echo "OK: approva
 
 ```bash
 reject_run_id="gate-reject-$(now_ms)"
-$TRANSIST_BIN --home "$TRANSIST_HOME" workflows run demo_08_manual_gate@0.1.0 --run-ref "$reject_run_id"
+$TRANSIST_BIN --home "$TRANSIST_HOME" workflows run demo_08_manual_gate@0.1.0 --inputs-file "$SUITE_ROOT/inputs.json" --run-ref "$reject_run_id"
 for _ in $(seq 1 30); do
   status="$($TRANSIST_BIN --home "$TRANSIST_HOME" runs show "$reject_run_id" | jq -r '.status // ""')"
   [ "$status" = "blocked" ] && break
@@ -114,7 +116,7 @@ jq -e '.decision == "rejected" and .reason == "no-go"' "$reject_json" >/dev/null
 
 ```bash
 changes_run_id="gate-changes-$(now_ms)"
-$TRANSIST_BIN --home "$TRANSIST_HOME" workflows run demo_08_manual_gate@0.1.0 --run-ref "$changes_run_id"
+$TRANSIST_BIN --home "$TRANSIST_HOME" workflows run demo_08_manual_gate@0.1.0 --inputs-file "$SUITE_ROOT/inputs.json" --run-ref "$changes_run_id"
 for _ in $(seq 1 30); do
   status="$($TRANSIST_BIN --home "$TRANSIST_HOME" runs show "$changes_run_id" | jq -r '.status // ""')"
   [ "$status" = "blocked" ] && break
@@ -135,7 +137,7 @@ jq -e '.decision == "request_changes" and .reason == "fixes"' "$decision_json" >
 
 ```bash
 mismatch_run_id="gate-mismatch-$(now_ms)"
-$TRANSIST_BIN --home "$TRANSIST_HOME" workflows run demo_08_manual_gate@0.1.0 --run-ref "$mismatch_run_id"
+$TRANSIST_BIN --home "$TRANSIST_HOME" workflows run demo_08_manual_gate@0.1.0 --inputs-file "$SUITE_ROOT/inputs.json" --run-ref "$mismatch_run_id"
 for _ in $(seq 1 30); do
   status="$($TRANSIST_BIN --home "$TRANSIST_HOME" runs show "$mismatch_run_id" | jq -r '.status // ""')"
   [ "$status" = "blocked" ] && break
