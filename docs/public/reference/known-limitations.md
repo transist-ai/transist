@@ -1,42 +1,84 @@
 # Known Limitations
 
-This page tracks known constraints that matter to technical users, support teams, maintainers, and authorized collaborators.
+Use this page to check what the runtime can enforce before a run and what
+the recorded evidence can tell you afterward.
+
+## Network Policy
+
+**Destination allowlists are advisory for local `process` and `mcp` steps.**
+On Linux and macOS, the sandbox does not restrict those plugins to the hosts
+and ports in `policy.network.mode: allowlist`. The HTTP adapter enforces its
+allowlist and checks each redirect.
+
+For local plugins, use `none` to block outbound connections or `loopback` to
+limit them to loopback. `--local-only` rejects declared external providers
+before dispatch and caps HTTP, local process and local MCP steps at `loopback`.
+It preserves a stricter `none` policy. See [Network Policy](network-policy.md).
 
 ## Run Provenance and Evidence
 
-- **Provider locality is declaration-based**: `provider_kind` is taken from the plugin manifest (`provider_kind` or `default_provider_kind`), not inferred from adapter behavior. A misdeclared plugin can therefore misstate locality until signing/review processes catch it.
-- **External-transfer bytes are best effort**: `transist.external_transfer.v1` currently records `bytes_sent: null` because the runtime does not instrument every adapter transport at byte-count granularity.
-- **No DLP-grade redaction claim**: external-transfer evidence is additive audit data only. `redaction_applied` is fixed to `false` in v1 and must not be presented as a legal-compliance guarantee.
-- **Default-mode runs do not record transfer ledgers**: external-transfer evidence is written only when governance recording is active (`--trusted-execution` or `--local-only`). A plain default run therefore reports `external_transfer_summary.count = 0` and `external_transfers = []` even if the workflow called an external provider.
-- **Parent-run transfer summary is not tree-aggregated**: `external_transfer_summary` is run-local. Parent runs do not currently aggregate child subflow transfer counts into the root provenance record; inspect each child run's provenance separately when a workflow fans out into subflows.
-- **Approver identity is self-asserted**: `approval_summary[].actor` records the resolved operator identity, but the runtime does not verify it with OIDC, SAML, RBAC, or separation-of-duties controls. Treat `actor_source` on `transist.gate_decision.v1` as audit context, not authentication.
+**An empty transfer ledger does not prove that no data left the machine.**
+An entry records dispatch to a declared external provider. It does not confirm
+that a network transfer succeeded.
 
-## Governance and Export Scope
+- **Locality is declared.** The runtime uses the action's `provider_kind`,
+  then the manifest's `default_provider_kind`, then `external`. A plugin
+  incorrectly declared `local` can be missing from the ledger.
+- **Recording depends on the run mode.** Governed homes enable trusted
+  execution automatically. Standalone runs without `--trusted-execution` or
+  `--local-only` report zero entries even if they called an external provider.
+  Local-only runs block declared external calls before dispatch.
+- **Counts cover one run.** A parent can report `external_transfer_summary.count = 0`
+  while a child recorded external calls. Check each child run's `provenance.json`.
+- **Payload details are limited.** `content_hash` covers the serialized
+  invocation input, which can differ from the outbound payload. The runtime
+  omits `bytes_sent` because it does not measure transport bytes.
+  `redaction_applied` is always `false` in `transist.external_transfer.v1`.
+  The ledger provides no data loss prevention or compliance guarantee.
 
-- **Verified approvals are local:** An Ed25519 signature proves key control,
+## Approval Evidence
+
+- **Manual feedback** (`control.gate.manual`) accepts an optional, self-reported
+  reviewer name. The name alone does not authenticate the reviewer.
+- **Governed sign-off** (`control.gate.signoff`) requires a signed approval or
+  rejection. The runtime verifies the signature and the approver's current
+  grant for the workflow version, gate and outcome. Standalone and development
+  homes record a skip and continue. A skip is not approval, even with
+  `--trusted-execution`. See [Runtime Modes](runtime-modes.md).
+- **Verification is local.** An Ed25519 signature proves key control,
   not human presence or trusted signing time. The runtime trusts protected home
   state and local OS administration. Whole-home cloning or rollback is outside
   this guarantee. Independent homes need distinct installation IDs.
 
-- **Readiness is prospective, not durable run evidence**: `workflows check`
-  binds supplied inputs without persisting them and always reports
-  `run_created: false`. After `prepare` or `run` creates a run, use `runs show`,
-  `runs preflight`, and `runs capabilities` rather than recomputing historical
-  diagnostics from current source or policy.
-- **Authorization is deliberately explicit**: Transist never grants missing
-  workflow authority during installation or run creation. An operator must
-  review and apply the exact `workflows authorize` plan, then recheck before a
-  run can be born.
+## Design Boundaries
+
+- **Readiness describes current conditions.** `workflows check` creates no run.
+  For an existing run, use `runs show` for the latest saved state and the
+  [execution records and events](storage-layout.md) for history.
+  `runs preflight` repeats checks and saves the latest result.
+  `runs capabilities` compares recorded requirements with current policy.
+- **Authorization is explicit.** Installation and run creation grant no
+  permissions. Review missing grants with `workflows authorize` or the TUI,
+  then recheck after applying them.
 - **Trust-root removal is local lifecycle only**: `transist trust remove <key-id> --yes` affects future verification on that machine, but it is not historical revocation and does not rewrite prior run records.
-- **Plugin packaging remains directory-based in v1**: plugins install/sign/verify accept a plugin directory or `plugin.yaml` path only. Archive packaging is still out of scope.
 - **Snapshot export is local and read-only**: `transist runs snapshot export` builds a validated snapshot from local inspection and local metrics state only. It does not enable central sync, mutate runs, or expose a new HTTP API.
+
+## Plugin Packaging
+
+Plugin installation, signing and verification accept a plugin directory or
+`plugin.yaml` path. The v1 format does not support plugin archives.
 
 ## Filesystem Policy
 
 - **`workspace_access.mode: custom` is unsupported**: The `custom` mode and its workspace-relative `read_allow_paths` / `write_allow_paths` allow-lists were never enforced precisely by either sandbox backend. The runtime rejects `custom` before dispatch with `filesystem_custom_mode_unsupported` on both Linux and macOS. Use `read_only` for workspace write protection and the top-level `read_allow_paths` / `write_allow_paths` for external path grants.
 - **macOS is not complete same-user host read isolation**: The macOS `sandbox-exec` backend protects the Transist home, shared `.transist-staging` parent, and general temporary parent, reopening only the current plugin package, workspace, declared external paths, current invocation staging root, and exact runtime-temporary root. External grants cannot reopen a protected parent. Unrelated files readable by the same user remain readable because `allow default` is required for `fork` safety with `CoreServices.framework`. On Linux, both read and write boundaries are enforced by `bwrap`.
-- **Builtin default `full` has no external grants**: When no explicit filesystem policy is declared at any level, the runtime uses the builtin `full` workspace policy with no external grants. Local `process` and `mcp` invocations still use their platform sandbox; declare an explicit policy only when additional external paths or `read_only` workspace behavior is needed.
-- **Linux external write grants require existing paths**: `bwrap` can only bind-mount paths that exist on disk. A `write_allow_paths` (or `read_allow_paths`) entry for a file or directory that does not yet exist is rejected before dispatch rather than silently skipped, because a silently-omitted mount would let a grant claim coverage for a path bwrap never binds. macOS grants the path regardless.
+- **The built-in `full` policy grants no external paths.** Local `process` and
+  `mcp` steps still use the platform sandbox. A declared `workspace.access: read_only`
+  prevents workspace writes even if another policy specifies `full`.
+- **Linux external grants require existing paths.** `bwrap` must bind-mount
+  each target. The runtime rejects missing `read_allow_paths` and
+  `write_allow_paths` targets before dispatch. macOS can grant access to a
+  path before it exists.
 
 ## Platform Support
 
@@ -62,4 +104,5 @@ This page tracks known constraints that matter to technical users, support teams
 ## Support
 
 - Response times for support and non-critical issues are not guaranteed.
-- See `SUPPORT.md` for supported versions and reporting channels.
+- See [Support](../../../SUPPORT.md) for general inquiries and
+  [Security](../../../SECURITY.md) for supported versions and vulnerability reporting.
