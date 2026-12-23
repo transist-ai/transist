@@ -604,11 +604,14 @@ network:
 - Missing `network` falls back to the workflow-level policy, then the global `transist/settings.yaml` `network_policy`, then builtin `mode: any`.
 - For HTTP actions, the host adapter enforces `allow_hosts`, `allow_ports`,
   `tls_required`, and `max_redirects` before every request and redirect.
-  Other adapters continue to receive the policy as adapter/plugin metadata.
+  Process and MCP invokes reject resolved `allowlist` with
+  `network_allowlist_unsupported`, including inherited and empty allowlists.
+  In other local modes, host and port lists are metadata, not filters.
 - `tls_required` and `max_redirects` follow the most-specific policy source.
 - Duplicate hosts and ports are removed while preserving first-seen order.
 
-See [Network Policy](network-policy.md) for runtime forwarding, enforcement, and local-only behavior.
+See [Network Policy](network-policy.md) for enforcement, local-only behavior,
+and a [migration example](network-policy.md#migration-example).
 
 If an invoke step needs secrets, declare logical references under `with.secret_refs`. The runtime resolves and redacts raw values; the workflow should never contain the raw secret value. Secret references may be literals or immutable `{{inputs.name}}` placeholders. `{{vars.*}}`, `{{steps.*}}`, and indirect step-output values are rejected before the run becomes durable because they would change authority after run birth.
 

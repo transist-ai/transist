@@ -77,6 +77,16 @@ It is not validation, authorization, readiness, semantic equivalence, or executi
 consent. Optional omitted inputs bind as null (`unset_null`); opaque external
 output is never reinterpreted as executable workflow syntax.
 
+## Network policy adoption
+
+The next minor release rejects resolved process and MCP `allowlist` policies
+with `network_allowlist_unsupported`. This applies before local-only narrowing;
+HTTP allowlists remain supported. Existing run history stays inspectable, but
+affected pending work is denied and replay cannot create a new run from the
+unsupported recipe. Review a new definition and start a fresh run for changed
+pinned policy. Never edit stored recipes or widen to `any` as a fix. See the
+[network policy migration example](network-policy.md#migration-example).
+
 ## Gate Authorization Wire Formats
 
 Compiled recipes and run records pin `gate_contract_version: 1`. The runtime

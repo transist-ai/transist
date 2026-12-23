@@ -415,6 +415,16 @@ This contract protects the local runtime behavior that must not drift silently w
   declared temporary child or root after environment processing. Temporary roots
   are removed on ordinary unwind and stale owner-marked roots are reaped; their
   resolved host paths are never persisted.
+- **Local Network Policy Boundary**: The kernel checks the resolved process/MCP
+  network mode before local-only narrowing and request materialization. It rejects
+  `allowlist` with `network_allowlist_unsupported`; trust, locality and grants
+  cannot override the denial. Fresh, child and replay births reject recipes with
+  this violation, including embedded recipes and cleanup. Existing runs remain
+  inspectable; affected pending work is denied without dispatch. Historical
+  authority projection remains byte-compatible and is not dispatch authority.
+  HTTP destination filtering and local-only narrowing retain their own rules.
+  Static preflight verifies a plan, not native isolation; adapters enforce the
+  supported modes using the platform sandbox.
 - **Invocation Metadata Identity**: The private `TRANSIST_RUNTIME_METADATA_FILE`
   JSON includes additive `run: {id: ...}` copied exactly from the owning
   `ExecutionRequest.run_id`. Contained runs expose their current child identity;

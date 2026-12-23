@@ -21,7 +21,8 @@ Global home defaults live under `<home>/settings.yaml` as `network_policy:`.
 
 ## Resolution
 
-- `mode` uses whole-policy replacement: step -> workflow -> global -> builtin.
+- `mode` uses whole-policy replacement: step -> workflow/module -> global -> builtin.
+  Module policies may narrow inherited authority, not widen it.
 - `allow_hosts` and `allow_ports` merge additively across all levels with duplicates removed.
 - In HTTP allowlists, `allow_hosts` accepts normalized host names or explicit
   `scheme://host:port` origins; `allow_ports` must contain the effective port.
@@ -54,28 +55,69 @@ All HTTP modes retain normal TLS authenticity checks. An HTTP plugin's optional
 `ca_cert` only adds a custom trust root; it never disables certificate-chain,
 expiry, hostname, or signature validation.
 
+## Process and MCP enforcement
+
+| Resolved mode | Normal run | Local provider with `--local-only` |
+|---|---|---|
+| `allowlist` | Reject | Reject before narrowing |
+| `any` | Unrestricted outbound | Loopback only |
+| `loopback` | Loopback only | Loopback only |
+| `none` | No outbound connections | No outbound connections |
+
 Platform support:
 
 - macOS: enforced with `sandbox-exec`. `loopback` denies `network-outbound` while allowing loopback and `network-bind`; `none` denies `network-outbound` including loopback, while still allowing `network-bind`.
 - Linux: enforced with `bwrap --unshare-net`, which isolates the network namespace and blocks external egress. In both `none` and `loopback` modes the runtime requires `transist-sandbox-launcher` and runs it as the private namespace root. The launcher explicitly disables loopback for `none` or enables it for `loopback`, verifies the interface state, then drops all capabilities (including `CAP_NET_ADMIN`) before the plugin executes. Bubblewrap's initial loopback state is not relied upon. Missing launcher or interface-setup errors fail closed before plugin execution. `any` mode leaves the shared namespace unchanged.
 - Windows and other unsupported targets: no local sandbox backend; strict local network policy fails closed. See [Supported Platforms](supported-platforms.md).
 
-For local `process` and `mcp` steps, `mode: allowlist` is **cooperative
-destination metadata**, not enforcement at the network boundary. The sandbox
-does not filter by destination:
+For `process` and `mcp`, the resolved `mode: allowlist` is rejected with
+`network_allowlist_unsupported`, even when the host and port lists are empty.
+Neither local sandbox filters destinations. The check applies before local-only
+narrowing, regardless of provider declaration, trust, or capability grants.
+`policy.profile: allowlist` is a separate capability policy.
 
-- On macOS, `sandbox-exec` either permits or denies outbound networking
-  wholesale; it cannot restrict which hosts or ports a child process reaches.
-  An `allowlist` is therefore advisory for process and MCP steps on macOS.
-- On Linux, `bwrap --unshare-net` isolates the entire network namespace; the
-  runtime applies it only when the effective policy is `none` or `loopback`,
-  and uses an internal launcher to disable loopback for `none` or enable it
-  for `loopback` before dropping capabilities and executing the plugin.
-  For an effective `allowlist`, no network namespace is unshared, so the
-  allowlist constrains nothing at the sandbox boundary.
+For local `any`, `none`, and `loopback`, host and port lists are metadata;
+they do not filter destinations. Local sandboxes do not enforce `tls_required`
+or `max_redirects`.
 
-`none`, `loopback`, and `--local-only` enforcement are unaffected. HTTP steps
-remain enforced at the host boundary as described above.
+Static validation checks the resolved policy and sandbox plan; it does not prove
+native isolation. The network assurance tests execute process and MCP payloads
+on Linux glibc, Alpine musl, and macOS Apple Silicon. They check loopback and
+outbound denial using native sandbox backends. Missing isolation fails the check.
+These tests are part of platform smoke and security regression checks; a local
+or hosted result is evidence only for the host and revision tested.
+
+## Migration example
+
+If a local process or MCP action needs destination filtering, move that work to
+an HTTP plugin action. For example, apply this network block to that HTTP step:
+
+```yaml
+network:
+  mode: allowlist
+  allow_hosts:
+    - api.example.com
+  allow_ports:
+    - 443
+  tls_required: true
+  max_redirects: 5
+```
+
+Configure the HTTP plugin for the intended endpoint and action. Check its
+inputs, secret delivery policy, and grants separately. HTTP checks each request
+and redirect against the policy. Under `--local-only`, the loopback ceiling
+still applies; a remote destination remains blocked.
+
+If the work must remain local, explicitly choose `none` for no outbound
+connections or `loopback` for loopback only, as needed by the action. Review
+workflow, module, step, cleanup, and home defaults when finding the resolved
+mode. Do not select `any` as a fix or treat host/port metadata as enforcement.
+
+For a run with a pinned unsupported policy, review a new workflow definition and
+start a fresh run. Respect immutable installed identities: use new reviewed
+captures and signatures, and a fresh home if the same version conflicts. Do not
+edit stored recipes. Existing history remains inspectable; pending affected
+work is denied and replay cannot create a new run from the unsupported recipe.
 
 ## Local-Only Behavior
 
@@ -86,14 +128,18 @@ allowlist or `any` policy, preserves authored host/port narrowing inside the
 loopback ceiling, and prevents proxies and non-loopback DNS results.
 
 Local process and MCP steps whose effective `provider_kind` is `local` are
-also capped at `loopback` under `--local-only`. Authored `any` and
-`allowlist` modes are narrowed to `loopback`; authored `none` and `loopback`
-are preserved as-is. This ensures local plugin processes cannot make
+also capped at `loopback` under `--local-only`. Resolved `any` is narrowed
+to `loopback`; `none` and `loopback` are preserved. Resolved `allowlist` is
+rejected before this narrowing. This ensures local plugin processes cannot make
 non-loopback connections even when the workflow author declares a wider
 network policy. The effective `source` becomes `builtin` when the runtime
 narrows the policy.
 
-Invoke steps whose effective `provider_kind` is `external` are still denied before dispatch under `--local-only`.
+The action's `provider_kind` takes priority over the manifest's
+`default_provider_kind`. If both are missing, the provider is `external`.
+For otherwise supported modes, `--local-only` blocks external providers
+before dispatch with `local_only_denied_external`. The adapter does not
+determine locality.
 
 ## Related
 

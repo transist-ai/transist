@@ -407,7 +407,11 @@ validation are separate provisioning work. Setup never activates the pipeline or
 deletes old signing secrets.
 Sandbox-dependent
 tests must fail when the expected platform backend is unavailable; do not skip
-them to make a platform green.
+them to make a platform green. Platform smoke runs focused process and MCP
+network assurance on Linux glibc, Alpine musl, and macOS Apple Silicon. The
+security regression suite also runs network assurance on its host. Static plan
+validation is not native isolation evidence. Record the host, revision, test
+names and results; do not infer hosted results from local checks.
 
 All six archives are centrally packaged; ARM64 musl uses native Bookworm with
 `musl-tools` for build and archive smoke. See

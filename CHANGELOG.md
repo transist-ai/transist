@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- **Breaking, next minor:** Resolved `network.mode: allowlist` is rejected for
+  process and MCP with `network_allowlist_unsupported`, including under
+  `--local-only`. Previously local sandboxes did not enforce these destinations.
+  HTTP allowlists remain supported. Review a new definition and start a fresh
+  run for changed pinned policy; do not edit stored recipes or widen to `any`.
+  See the [migration example](docs/public/reference/network-policy.md#migration-example).
+
 - The feedback and signed sign-off demos now require `repo_path` for a read-only
   workspace. You can submit decisions from another directory. Use a fresh demo
   home to install the updated definitions.
