@@ -3068,24 +3068,41 @@ mod tests {
         }
     }
 
-    // Inspect the executed payload, not launcher state before exec. In addition
-    // to flags and connectivity, ensure the plugin cannot raise lo again.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     const NETWORK_PROBE_PY: &str = r#"
-import fcntl, json, os, socket, struct
-def observe_network():
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    flags = struct.unpack_from('H', fcntl.ioctl(sock, 0x8913, struct.pack('16sH22x', b'lo', 0)), 16)[0]
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.bind(('127.0.0.1', 0))
-    srv.listen(1)
-    connected, error = False, None
-    try:
-        with socket.create_connection(srv.getsockname(), timeout=2):
-            connected = True
-    except OSError as e:
-        error = e.errno
-    srv.close()
+import json, socket, sys
+
+def connect_errno(address):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client:
+        client.settimeout(2)
+        # Linux can retain a local route after lo goes down. Select lo for
+        # self-connect so a down interface fails immediately, not by timeout.
+        if sys.platform == 'linux' and address[0] == '127.0.0.1':
+            client.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b'lo')
+        try:
+            client.connect(address)
+        except OSError as error:
+            if error.errno is None:
+                raise
+            return error.errno
+    return 0
+
+def observe_network(probe_external=False):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(1)
+        address = listener.getsockname()
+        observed = {'loopback_port': address[1], 'loopback_errno': connect_errno(address)}
+    if probe_external:
+        observed['non_loopback_errno'] = connect_errno(('192.0.2.1', 80))
+    if sys.platform == 'linux':
+        observed.update(observe_linux_network())
+    return observed
+
+# Read the payload's state after exec and check that it cannot raise lo again.
+def observe_linux_network():
+    import fcntl, os, struct
+
     capabilities = {}
     with open('/proc/self/status') as status:
         for line in status:
@@ -3093,19 +3110,53 @@ def observe_network():
             if key in ('CapInh', 'CapPrm', 'CapEff', 'CapBnd', 'CapAmb', 'NoNewPrivs'):
                 capabilities[key] = int(value.strip(), 16)
     raise_errno = None
-    try:
-        fcntl.ioctl(sock, 0x8914, struct.pack('16sH22x', b'lo', flags | 1))
-    except OSError as e:
-        raise_errno = e.errno
-    sock.close()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        ifreq = fcntl.ioctl(sock, 0x8913, struct.pack('16sH22x', b'lo', 0))
+        flags = struct.unpack_from('H', ifreq, 16)[0]
+        try:
+            fcntl.ioctl(sock, 0x8914, struct.pack('16sH22x', b'lo', flags | 1))
+        except OSError as error:
+            raise_errno = error.errno
     return {'netns': os.readlink('/proc/self/ns/net'), 'lo_flags': flags,
-            'connected': connected, 'errno': error, 'capabilities': capabilities,
-            'raise_errno': raise_errno}
+            'capabilities': capabilities, 'raise_errno': raise_errno}
 "#;
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn assert_loopback_observation(observed: &serde_json::Value, mode: NetworkAccessMode) {
+        assert!(
+            observed["loopback_port"]
+                .as_u64()
+                .is_some_and(|port| (1..=65535).contains(&port)),
+            "{mode:?}: expected an ephemeral listener: {observed}"
+        );
+        if mode == NetworkAccessMode::None {
+            assert_network_denial(observed, "loopback_errno", mode);
+        } else {
+            assert_eq!(
+                observed["loopback_errno"].as_i64(),
+                Some(0),
+                "{mode:?}: {observed}"
+            );
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn assert_network_denial(observed: &serde_json::Value, key: &str, mode: NetworkAccessMode) {
+        #[cfg(target_os = "linux")]
+        let denied_errnos = [libc::ENETUNREACH];
+        #[cfg(target_os = "macos")]
+        let denied_errnos = [libc::EPERM, libc::EACCES];
+
+        assert!(
+            observed[key]
+                .as_i64()
+                .is_some_and(|errno| denied_errnos.map(i64::from).contains(&errno)),
+            "{mode:?}: expected a native network denial for {key} ({denied_errnos:?}): {observed}"
+        );
+    }
+
     #[cfg(target_os = "linux")]
-    fn assert_network_observation(observed: &serde_json::Value, mode: NetworkAccessMode) {
-        let expected_connected = mode != NetworkAccessMode::None;
+    fn assert_linux_network_observation(observed: &serde_json::Value, mode: NetworkAccessMode) {
         let host_netns = std::fs::read_link("/proc/self/ns/net").expect("host netns");
         let netns = observed["netns"].as_str().expect("plugin netns");
         if mode == NetworkAccessMode::Any {
@@ -3123,13 +3174,8 @@ def observe_network():
             assert_eq!(observed["raise_errno"].as_i64(), Some(libc::EPERM as i64));
         }
         assert_eq!(
-            observed["connected"].as_bool(),
-            Some(expected_connected),
-            "{mode:?}: {observed}"
-        );
-        assert_eq!(
             observed["lo_flags"].as_u64().expect("loopback flags") & libc::IFF_UP as u64 != 0,
-            expected_connected,
+            mode != NetworkAccessMode::None,
             "{mode:?}: {observed}"
         );
     }
@@ -3203,7 +3249,8 @@ def observe_network():
             let observed: serde_json::Value =
                 serde_json::from_slice(&out.stdout).expect("network probe output");
             eprintln!("{mode:?}: {cmd:?}; observed: {observed}");
-            assert_network_observation(&observed, mode);
+            assert_loopback_observation(&observed, mode);
+            assert_linux_network_observation(&observed, mode);
         }
     }
 
@@ -3283,9 +3330,9 @@ except OSError as e:
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn network_launcher_ioctl_failure_never_executes_plugin() {
+    fn network_assurance_launcher_failure() {
         let _launcher_lock = LAUNCHER_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        require_bwrap_backend("network_launcher_ioctl_failure_never_executes_plugin");
+        require_bwrap_backend("network_assurance_launcher_failure");
         let launcher = find_sandbox_launcher_for_test();
         for flag in ["--help", "--version"] {
             let output = Command::new(&launcher)
@@ -3347,11 +3394,10 @@ except OSError as e:
         }
     }
 
-    /// Exercises real APP and MCP dispatch with the same namespace/capability
-    /// observations as the direct wrapper probe. These checks always run in CI.
-    #[cfg(target_os = "linux")]
+    /// Checks network behavior in real APP and MCP payloads on each native backend.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn process_and_mcp_enforce_strict_network_modes_after_launcher_handoff() {
+    fn network_assurance_process_and_mcp() {
         use std::collections::BTreeMap;
         use std::os::unix::fs::PermissionsExt;
         use std::sync::Arc;
@@ -3359,17 +3405,26 @@ except OSError as e:
         use transist_plugins::install_plugin_file_in_home;
         use transist_storage_local::LocalActiveRecordStore;
 
-        let _launcher_lock = LAUNCHER_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        require_bwrap_backend(
-            "process_and_mcp_enforce_strict_network_modes_after_launcher_handoff",
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            find_backend(),
+            Some(Backend::SandboxExec),
+            "network assurance requires /usr/bin/sandbox-exec"
         );
-        let launcher = find_sandbox_launcher_for_test();
-        let _env_guard = EnvGuard {
-            key: "TRANSIST_SANDBOX_LAUNCHER",
-            old: std::env::var_os("TRANSIST_SANDBOX_LAUNCHER"),
+        #[cfg(target_os = "linux")]
+        let _launcher_lock = LAUNCHER_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(target_os = "linux")]
+        let _env_guard = {
+            require_bwrap_backend("network_assurance_process_and_mcp");
+            let launcher = find_sandbox_launcher_for_test();
+            let guard = EnvGuard {
+                key: "TRANSIST_SANDBOX_LAUNCHER",
+                old: std::env::var_os("TRANSIST_SANDBOX_LAUNCHER"),
+            };
+            // SAFETY: launcher tests share a lock and restore the environment.
+            unsafe { std::env::set_var("TRANSIST_SANDBOX_LAUNCHER", launcher) };
+            guard
         };
-        // SAFETY: launcher tests share a lock and restore the environment.
-        unsafe { std::env::set_var("TRANSIST_SANDBOX_LAUNCHER", launcher) };
         let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
         let home = tmp.path().join("home");
         let workspace = tmp.path().join("workspace");
@@ -3394,7 +3449,6 @@ except OSError as e:
         std::fs::create_dir_all(&mcp_source).expect("mcp source");
         let server = format!("#!/usr/bin/env python3\n{NETWORK_PROBE_PY}\n")
             + r#"
-import sys
 for line in sys.stdin:
     message = json.loads(line)
     method = message.get('method')
@@ -3404,7 +3458,8 @@ for line in sys.stdin:
     elif method == 'tools/list':
         result = {'tools': [{'name': 'probe'}]}
     elif method == 'tools/call':
-        result = {'content': [], 'structuredContent': observe_network()}
+        probe_external = message['params']['arguments']['probe_external']
+        result = {'content': [], 'structuredContent': observe_network(probe_external)}
     else:
         continue
     print(json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'result': result}), flush=True)
@@ -3447,7 +3502,15 @@ capabilities:
         install_plugin_file_in_home(&home, &mcp_source.join("plugin.yaml"))
             .expect("install mcp probe");
 
-        for mode in [NetworkAccessMode::None, NetworkAccessMode::Loopback] {
+        let process_probe = format!(
+            "{NETWORK_PROBE_PY}\nprint(json.dumps(observe_network(sys.argv[1] == 'true')), flush=True)\n"
+        );
+        for mode in [
+            NetworkAccessMode::Any,
+            NetworkAccessMode::Loopback,
+            NetworkAccessMode::None,
+        ] {
+            let probe_external = mode != NetworkAccessMode::Any;
             for adapter in [AdapterKind::Process, AdapterKind::Mcp] {
                 let mut request = request_with_policy(serde_json::json!({
                     "network": network_policy(mode),
@@ -3460,7 +3523,7 @@ capabilities:
                     evidence_dir: staging.join("evidence").display().to_string(),
                     workspace_dir: workspace.display().to_string(),
                 };
-                request.timeout_ms = Some(5_000);
+                request.timeout_ms = Some(10_000);
                 request.metadata = serde_json::json!({
                     "plugin_id": if adapter == AdapterKind::Process { "shell" } else { "mcp.network-probe" },
                     STAGING_ROOT_METADATA_KEY: staging,
@@ -3468,9 +3531,13 @@ capabilities:
                 });
                 if adapter == AdapterKind::Process {
                     request.action = "exec".to_string();
-                    request.input = serde_json::json!({"command": "/usr/bin/python3", "args": ["-c", format!("{NETWORK_PROBE_PY}\nprint(json.dumps(observe_network()), flush=True)")]});
+                    request.input = serde_json::json!({
+                        "command": "python3",
+                        "args": ["-c", process_probe, probe_external],
+                    });
                 } else {
                     request.action = "probe".to_string();
+                    request.input = serde_json::json!({"probe_external": probe_external});
                 }
                 let invocation = ExecutionInvocation {
                     request,
@@ -3492,7 +3559,12 @@ capabilities:
                     result.output
                 };
                 eprintln!("{adapter:?}/{mode:?}: {observed}");
-                assert_network_observation(&observed, mode);
+                assert_loopback_observation(&observed, mode);
+                if probe_external {
+                    assert_network_denial(&observed, "non_loopback_errno", mode);
+                }
+                #[cfg(target_os = "linux")]
+                assert_linux_network_observation(&observed, mode);
             }
         }
     }
