@@ -195,7 +195,13 @@ pub(crate) fn validate_step(
             workflow_filesystem_policy,
             step.filesystem_policy.as_ref(),
         );
-        let _ = NetworkPolicy::resolve(None, workflow_network_policy, step.network_policy.as_ref());
+        let (policy, _) =
+            NetworkPolicy::resolve(None, workflow_network_policy, step.network_policy.as_ref());
+        validate_local_network_policy(
+            step,
+            &policy,
+            &format!("flow.steps[{step_idx}] '{}'", step.id),
+        )?;
     }
 
     if let Some(if_block) = step.if_block.as_ref() {
@@ -221,6 +227,21 @@ pub(crate) fn validate_step(
         )?;
     }
 
+    Ok(())
+}
+
+/// Report unsupported local modes at the authored invoke location.
+pub(crate) fn validate_local_network_policy(
+    step: &FlowStep,
+    policy: &NetworkPolicy,
+    location: &str,
+) -> Result<()> {
+    let adapter = flow_step_adapter(step)?;
+    if matches!(adapter, AdapterKind::Process | AdapterKind::Mcp) {
+        if let Err(error) = policy.mode.validate_local() {
+            bail!("{location} adapter '{}': {error}", adapter.as_str());
+        }
+    }
     Ok(())
 }
 

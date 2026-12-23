@@ -12,10 +12,34 @@ pub enum NetworkAccessMode {
     Any,
     /// Deny non-loopback egress while preserving loopback access.
     Loopback,
-    /// Cooperative allow-list metadata for plugins that enforce their own egress rules.
+    /// Filter destinations using the HTTP adapter.
     Allowlist,
     /// Deny all egress.
     None,
+}
+
+/// Local process and MCP sandboxes cannot filter individual destinations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "{}: use HTTP for destination filtering, none for no outbound access, or loopback for loopback only",
+    Self::CODE
+)]
+pub struct UnsupportedNetworkAllowlist;
+
+impl UnsupportedNetworkAllowlist {
+    /// Stable diagnostic code shared by validation, preflight and dispatch.
+    pub const CODE: &'static str = "network_allowlist_unsupported";
+}
+
+impl NetworkAccessMode {
+    /// Reject modes that a process or MCP sandbox cannot enforce.
+    /// Call this before applying the local-only ceiling.
+    pub fn validate_local(self) -> Result<(), UnsupportedNetworkAllowlist> {
+        match self {
+            Self::Allowlist => Err(UnsupportedNetworkAllowlist),
+            Self::Any | Self::Loopback | Self::None => Ok(()),
+        }
+    }
 }
 
 /// Network policy attached to a workflow or step.
@@ -133,6 +157,22 @@ pub enum NetworkPolicySource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_policy_local_support_is_distinct_from_parsing() {
+        for name in ["none", "loopback", "any", "allowlist"] {
+            let mode: NetworkAccessMode = serde_json::from_value(name.into()).unwrap();
+            if name == "allowlist" {
+                let err = mode.validate_local().unwrap_err();
+                assert!(
+                    err.to_string()
+                        .starts_with("network_allowlist_unsupported:")
+                );
+            } else {
+                mode.validate_local().unwrap();
+            }
+        }
+    }
 
     fn policy(
         mode: NetworkAccessMode,

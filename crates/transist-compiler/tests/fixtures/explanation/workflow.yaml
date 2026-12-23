@@ -17,7 +17,7 @@ profiles:
     with: {approval_count: '{{inputs.approvals}}'}
     prompt: 'Review {{inputs.ticket}} and {{steps.produce.out.answer}}'
 workspace: {path: '{{inputs.repo}}', access: read_only}
-network: {mode: allowlist, allow_hosts: ['{{inputs.host}}'], allow_ports: [443]}
+network: {mode: loopback, allow_hosts: ['{{inputs.host}}'], allow_ports: [443]}
 documents:
   issue: {kind: file, max_bytes: 4096}
   notes: {kind: file, max_bytes: 4096, initial: draft}

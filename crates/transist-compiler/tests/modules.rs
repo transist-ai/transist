@@ -120,6 +120,44 @@ fn package_local_module_inherits_root_declarations() {
 }
 
 #[test]
+fn network_policy_rejects_inherited_and_module_allowlists() {
+    for adapter in ["process", "mcp"] {
+        for root_policy in [false, true] {
+            let root = tempfile::tempdir().expect("tempdir");
+            let workflow = root.path().join("workflow.yaml");
+            let root_network = if root_policy {
+                "network:\n  mode: allowlist\n"
+            } else {
+                ""
+            };
+            let module_network = if root_policy {
+                ""
+            } else {
+                "network:\n  mode: allowlist\n"
+            };
+            write(
+                &workflow,
+                &format!(
+                    "schema: transist.flow.v1\nid: root\nversion: v1\n{root_network}modules:\n  run:\n    path: modules/run.yaml\nsteps:\n  - id: run\n    module: run\n"
+                ),
+            );
+            write(
+                &root.path().join("modules/run.yaml"),
+                &format!(
+                    "schema: transist.module.v1\nid: run\nversion: v1\n{module_network}steps:\n  - id: invoke\n    uses: {adapter}:shell/echo\n"
+                ),
+            );
+            let snapshot = capture_workflow_definition(&workflow).expect("capture workflow");
+            let error = compile_workflow_snapshot(&snapshot).expect_err("local allowlist rejected");
+            let message = format!("{error:#}");
+            for expected in ["network_allowlist_unsupported", adapter, "invoke"] {
+                assert!(message.contains(expected), "{message}");
+            }
+        }
+    }
+}
+
+#[test]
 fn module_source_and_assets_are_included_in_the_definition_digest() {
     let root = tempfile::tempdir().expect("tempdir");
     let workflow = root.path().join("workflow.yaml");
