@@ -53,6 +53,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
+use transist_protocol::network_policy::UnsupportedNetworkAllowlist;
 use transist_protocol::{
     CanonicalErrorCode, CleanupTrigger, ExecutionRequest, ExecutionResult, FileRef, KernelValue,
     ProtocolError, Recipe, RunInputsRecord, RuntimeEvent, StepExecutionDescriptor,
@@ -61,7 +62,8 @@ use transist_protocol::{
 
 pub(crate) use self::failure_mapping::{
     execution_failed_result, failed_step_result, filesystem_policy_denied_result,
-    policy_denied_result, policy_denied_result_with_code, secret_resolution_failed_result,
+    network_policy_denied_result, policy_denied_result, policy_denied_result_with_code,
+    secret_resolution_failed_result,
 };
 pub(crate) use self::gates::{
     consume_gate_decision_record, load_latest_gate_decision_history_record,
@@ -96,8 +98,9 @@ pub(crate) use self::asset_locks::{
     build_asset_locks, collect_asset_lock_checks, verify_asset_locks,
 };
 pub use self::inputs::{
-    BoundWorkflow, PartialChildInputs, bind_and_materialize_recipe, bind_deferred_subflow_inputs,
-    bind_deferred_subflow_inputs_in_scope, persisted_capabilities_for_step,
+    BoundWorkflow, NetworkPolicyViolation, PartialChildInputs, bind_and_materialize_recipe,
+    bind_deferred_subflow_inputs, bind_deferred_subflow_inputs_in_scope, network_policy_violations,
+    persisted_capabilities_for_step,
 };
 pub(crate) use self::inputs::{
     persisted_workspace_or_legacy, populate_recipe_capabilities, recipe_network_origins,

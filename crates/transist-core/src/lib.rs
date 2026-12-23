@@ -61,10 +61,11 @@ pub use invocation_paths::{runtime_temp_parent, validate_runtime_temp_parent};
 pub use kernel::bind_deferred_subflow_inputs;
 pub use kernel::collect_approval_provenance;
 pub use kernel::{
-    BoundWorkflow, GATE_MODE_SKIP, GateDisposition, RuntimeKernel, RuntimeServiceParts,
-    RuntimeServices, bind_and_materialize_recipe, build_gate_policy_descriptor,
-    build_gate_policy_descriptor_for_workflow, build_step_policy_descriptor,
-    persisted_capabilities_for_step, subflow_provided_inputs,
+    BoundWorkflow, GATE_MODE_SKIP, GateDisposition, NetworkPolicyViolation, RuntimeKernel,
+    RuntimeServiceParts, RuntimeServices, bind_and_materialize_recipe,
+    build_gate_policy_descriptor, build_gate_policy_descriptor_for_workflow,
+    build_step_policy_descriptor, network_policy_violations, persisted_capabilities_for_step,
+    subflow_provided_inputs,
 };
 pub use kernel::{PartialChildInputs, bind_deferred_subflow_inputs_in_scope};
 pub use ports::{

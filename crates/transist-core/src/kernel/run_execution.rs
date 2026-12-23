@@ -2130,6 +2130,18 @@ impl RuntimeKernel {
             self.services.home_settings.as_ref(),
             self.services.plugin_metadata.as_ref(),
         )?;
+        super::inputs::resolve_unbound_subflow_network_policies(
+            home_dir,
+            self.services.home_settings.as_ref(),
+            &mut recipe,
+        )?;
+        if let Some(violation) = network_policy_violations(&recipe).into_iter().next() {
+            let message = format!(
+                "step '{}' ({}): {}",
+                violation.step_path, violation.adapter, violation.error
+            );
+            return Err(anyhow::Error::new(violation.error).context(message));
+        }
         // Every authored and persisted manual-gate id must satisfy the
         // identifier rule before the run record is created. Invalid gate ids
         // (traversal, leading punctuation, whitespace, non-ASCII) fail closed
@@ -3775,10 +3787,23 @@ impl RuntimeKernel {
         &self,
         snapshot: &KernelRunSnapshot,
         step: &transist_protocol::RecipeStep,
-        step_state: &KernelStepState,
+        step_state: &mut KernelStepState,
         error: anyhow::Error,
     ) -> (ExecutionResult, DispatchOutcome) {
-        if let Some(denial) = error.downcast_ref::<crate::filesystem_policy::FilesystemDenial>() {
+        if let Some(denial) = error.downcast_ref::<UnsupportedNetworkAllowlist>() {
+            step_state.last_request = None;
+            (
+                network_policy_denied_result(
+                    &snapshot.run_id,
+                    &step.id,
+                    step_state.executions,
+                    denial,
+                ),
+                DispatchOutcome::NotDispatched,
+            )
+        } else if let Some(denial) =
+            error.downcast_ref::<crate::filesystem_policy::FilesystemDenial>()
+        {
             let _ = self.publish_filesystem_policy_denial(&snapshot.run_id, denial);
             (
                 filesystem_policy_denied_result(

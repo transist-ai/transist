@@ -115,6 +115,23 @@ pub(crate) fn failed_step_result(
     }
 }
 
+/// Records a network policy denial before an invocation request exists.
+pub(crate) fn network_policy_denied_result(
+    run_id: &str,
+    step_id: &str,
+    execution: u32,
+    denial: &UnsupportedNetworkAllowlist,
+) -> ExecutionResult {
+    let message = denial.to_string();
+    let mut result = failed_step_result(run_id, step_id, execution, message.clone());
+    result.exit_code = Some(2);
+    result.error = Some(ProtocolError::new(
+        CanonicalErrorCode::PolicyDenied,
+        message,
+    ));
+    result
+}
+
 pub(crate) fn secret_resolution_failed_result(
     request: &transist_protocol::ExecutionRequest,
     error: ProtocolError,

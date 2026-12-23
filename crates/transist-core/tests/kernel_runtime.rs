@@ -30,6 +30,7 @@ use transist_protocol::{
 };
 
 mod loop_cap_routing;
+mod network_policy_birth;
 
 struct AllowPluginVerification;
 

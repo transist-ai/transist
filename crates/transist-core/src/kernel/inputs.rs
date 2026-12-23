@@ -4,11 +4,62 @@
 use super::*;
 use crate::{ChildAuthorityPreparationError, bind_recipe_inputs};
 use std::path::{Path, PathBuf};
-use transist_protocol::NetworkPolicySource;
 use transist_protocol::{
-    CapabilityName, CapabilityProjection, CapabilityRequest, CapabilitySource,
-    CapabilitySourceDependency,
+    AdapterKind, CapabilityName, CapabilityProjection, CapabilityRequest, CapabilitySource,
+    CapabilitySourceDependency, NetworkAccessMode, NetworkPolicySource,
 };
+
+/// An unsupported network mode on an invoke in a resolved recipe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkPolicyViolation {
+    /// Step IDs joined by `/` from the root recipe to the invoke.
+    pub step_path: String,
+    /// Adapter selected by the invoke.
+    pub adapter: AdapterKind,
+    /// Source of the resolved network mode before local-only narrowing.
+    pub source: NetworkPolicySource,
+    /// Stable diagnostic and guidance for the unsupported mode.
+    pub error: UnsupportedNetworkAllowlist,
+}
+
+/// Finds unsupported network modes in a resolved recipe without reading settings or changing it.
+///
+/// Visits all invokes in declaration order, descending into each embedded recipe
+/// in place and visiting each recipe's cleanup after its main steps.
+pub fn network_policy_violations(recipe: &Recipe) -> Vec<NetworkPolicyViolation> {
+    fn collect(recipe: &Recipe, prefix: &str, violations: &mut Vec<NetworkPolicyViolation>) {
+        for step in recipe
+            .steps
+            .iter()
+            .chain(recipe.cleanup.iter().map(|cleanup| &cleanup.step))
+        {
+            match &step.execution {
+                StepExecutionDescriptor::Invoke { adapter, .. }
+                    if matches!(adapter, AdapterKind::Process | AdapterKind::Mcp) =>
+                {
+                    if let Err(error) = step.effective_network_policy.mode.validate_local() {
+                        violations.push(NetworkPolicyViolation {
+                            step_path: format!("{prefix}{}", step.id),
+                            adapter: *adapter,
+                            source: step
+                                .effective_network_policy_source
+                                .unwrap_or(NetworkPolicySource::Builtin),
+                            error,
+                        });
+                    }
+                }
+                StepExecutionDescriptor::Subflow { recipe: child } => {
+                    collect(child, &format!("{prefix}{}/", step.id), violations);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut violations = Vec::new();
+    collect(recipe, "", &mut violations);
+    violations
+}
 
 /// Read-only materialization of a workflow before runtime preparation.
 ///
@@ -55,6 +106,7 @@ pub fn bind_and_materialize_recipe(
         settings_port,
         plugin_metadata,
     )?;
+    resolve_unbound_subflow_network_policies(home_dir, settings_port, &mut recipe)?;
     Ok(BoundWorkflow {
         recipe,
         inputs,
@@ -273,18 +325,42 @@ pub(crate) fn resolve_recipe_network_policies(
     settings_port: &dyn crate::ports::HomeSettingsPort,
     recipe: &mut Recipe,
 ) -> Result<()> {
-    let needs_resolution = recipe
+    resolve_network_policies(home_dir, settings_port, recipe, false)
+}
+
+fn resolve_network_policies(
+    home_dir: &Path,
+    settings_port: &dyn crate::ports::HomeSettingsPort,
+    recipe: &mut Recipe,
+    report_unbound_subflow: bool,
+) -> Result<()> {
+    let needs_resolution = |step: &transist_protocol::RecipeStep| {
+        step.effective_network_policy_source.is_none()
+            && (!report_unbound_subflow
+                || matches!(
+                    step.execution,
+                    StepExecutionDescriptor::Invoke {
+                        adapter: AdapterKind::Process | AdapterKind::Mcp,
+                        ..
+                    }
+                ))
+    };
+    if !recipe
         .steps
         .iter()
         .chain(recipe.cleanup.iter().map(|c| &c.step))
-        .any(|step| step.effective_network_policy_source.is_none());
-    if !needs_resolution {
+        .any(needs_resolution)
+    {
         return Ok(());
     }
     let global = settings_port.load_settings(home_dir)?.network_policy;
     let workflow = recipe.network_policy.as_ref();
-    for step in &mut recipe.steps {
-        if step.effective_network_policy_source.is_some() {
+    for step in recipe
+        .steps
+        .iter_mut()
+        .chain(recipe.cleanup.iter_mut().map(|cleanup| &mut cleanup.step))
+    {
+        if !needs_resolution(step) {
             continue;
         }
         let (effective, source) = transist_protocol::NetworkPolicy::resolve(
@@ -292,21 +368,31 @@ pub(crate) fn resolve_recipe_network_policies(
             workflow,
             step.network_policy.as_ref(),
         );
-        step.effective_network_policy = effective;
-        step.effective_network_policy_source = Some(source);
+        // Ordinary bindings may still resolve later. Only mark an unbound
+        // invoke when its static mode is already known to block run birth.
+        if !report_unbound_subflow || effective.mode.validate_local().is_err() {
+            step.effective_network_policy = effective;
+            step.effective_network_policy_source = Some(source);
+        }
     }
-    for cleanup in &mut recipe.cleanup {
-        let step = &mut cleanup.step;
-        if step.effective_network_policy_source.is_some() {
-            continue;
+    Ok(())
+}
+
+/// Records unsupported modes in children skipped during authority materialization.
+pub(crate) fn resolve_unbound_subflow_network_policies(
+    home_dir: &Path,
+    settings_port: &dyn crate::ports::HomeSettingsPort,
+    recipe: &mut Recipe,
+) -> Result<()> {
+    resolve_network_policies(home_dir, settings_port, recipe, true)?;
+    for step in recipe
+        .steps
+        .iter_mut()
+        .chain(recipe.cleanup.iter_mut().map(|cleanup| &mut cleanup.step))
+    {
+        if let StepExecutionDescriptor::Subflow { recipe: child } = &mut step.execution {
+            resolve_unbound_subflow_network_policies(home_dir, settings_port, child)?;
         }
-        let (effective, source) = transist_protocol::NetworkPolicy::resolve(
-            global.as_ref(),
-            workflow,
-            step.network_policy.as_ref(),
-        );
-        step.effective_network_policy = effective;
-        step.effective_network_policy_source = Some(source);
     }
     Ok(())
 }
@@ -677,10 +763,20 @@ fn authority_projection_for_recipe_step(
                 plugin_version.as_deref(),
                 action,
             );
+            let mut network_policy = step.effective_network_policy.clone();
+            // Preserve the authority previously projected for local-only runs.
+            // Dispatch validates the original mode and never uses this policy.
+            if local_only_mode
+                && provider.is_local()
+                && matches!(adapter, AdapterKind::Process | AdapterKind::Mcp)
+                && network_policy.mode == NetworkAccessMode::Allowlist
+            {
+                network_policy.mode = NetworkAccessMode::Loopback;
+            }
             let (network_policy, _) = crate::dispatch::effective_network_policy_for_dispatch(
                 *adapter,
                 &provider,
-                step.effective_network_policy.clone(),
+                network_policy,
                 step.effective_network_policy_source
                     .unwrap_or(NetworkPolicySource::Builtin),
                 local_only_mode,
