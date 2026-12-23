@@ -31,6 +31,7 @@ use transist_protocol::{
 
 mod loop_cap_routing;
 mod network_policy_birth;
+mod network_policy_recovery;
 
 struct AllowPluginVerification;
 

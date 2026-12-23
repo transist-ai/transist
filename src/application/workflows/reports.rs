@@ -569,6 +569,22 @@ pub(super) fn validate_bound_workflow_in_home_inner(
     let mut required = BTreeSet::new();
     let mut granted = BTreeSet::new();
     let mut descriptor_missing = BTreeSet::new();
+    let mut blocked_network_paths = BTreeSet::new();
+    for violation in transist_core::network_policy_violations(&bound.recipe) {
+        use transist_protocol::network_policy::UnsupportedNetworkAllowlist;
+        checks.push(validation_check(
+            UnsupportedNetworkAllowlist::CODE,
+            ValidationStatus::Failed,
+            Some(violation.step_path.clone()),
+            format!(
+                "{} ({:?}): {UnsupportedNetworkAllowlist}",
+                violation.adapter.as_str(),
+                violation.source
+            ),
+            None,
+        ));
+        blocked_network_paths.insert(violation.step_path);
+    }
     collect_static_recipe_validation(
         &bound.recipe,
         &bound.inputs,
@@ -588,6 +604,7 @@ pub(super) fn validate_bound_workflow_in_home_inner(
         &mut required,
         &mut granted,
         &mut descriptor_missing,
+        &blocked_network_paths,
         &mut vec![root_workflow_ref.clone()],
         secrets,
         preflight.is_some(),

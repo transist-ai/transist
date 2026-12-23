@@ -5,7 +5,8 @@ use std::fs;
 use std::path::Path;
 
 use transist::{
-    KernelValue, RuntimeOperatingMode, TransistContext, ValidationStatus, init_home_dir_with_mode,
+    KernelValue, PreflightMeasurement, RuntimeOperatingMode, TransistContext, ValidationStatus,
+    WorkflowReadinessStatus, capture_preflight_measurements, init_home_dir_with_mode,
 };
 
 fn write_allowlist_config(home: &Path) {
@@ -794,4 +795,227 @@ fn bound_validation_limits_subflow_depth_like_runtime_preflight() {
         check.code == "subflow_preflight.depth_exceeded"
             && check.status == ValidationStatus::Warning
     }));
+}
+
+#[test]
+fn network_policy_drift_blocks_bound_and_live_reports_before_probes() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    init_home_dir_with_mode(&home, RuntimeOperatingMode::Standalone).unwrap();
+    let context = TransistContext::with_home(&workspace, &home);
+    context
+        .install_plugin_file(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/shell/plugin.yaml"),
+        )
+        .unwrap();
+
+    let plugin_dir = temp.path().join("mcp");
+    fs::create_dir(&plugin_dir).unwrap();
+    fs::write(plugin_dir.join("schema.json"), r#"{"type":"object"}"#).unwrap();
+    fs::write(plugin_dir.join("probe.sh"), "#!/bin/sh\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            plugin_dir.join("probe.sh"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    let manifest = plugin_dir.join("plugin.yaml");
+    fs::write(
+        &manifest,
+        "\
+schema: transist.plugin.v1
+id: network.mcp
+version: 0.1.0
+adapter: mcp
+default_provider_kind: local
+entrypoint: {type: mcp, command: probe.sh}
+package: {files: [probe.sh, schema.json]}
+actions:
+  - name: echo
+    input_schema: schema.json
+    output_schema: schema.json
+    secret_inputs: []
+    bindings: {tool_name: echo}
+capabilities:
+  supports_cancel: false
+  supports_health: false
+  supports_artifact_hints: false
+  supports_evidence_hints: false
+",
+    )
+    .unwrap();
+    context.install_plugin_file(&manifest).unwrap();
+    fs::write(
+        temp.path().join("child.yaml"),
+        "\
+schema: transist.module.v1
+id: child
+version: v1
+steps:
+  - id: nested_echo
+    uses: mcp:network.mcp/echo
+",
+    )
+    .unwrap();
+    let workflow = temp.path().join("network.workflow.yaml");
+    fs::write(
+        &workflow,
+        format!(
+            "\
+schema: transist.flow.v1
+id: network.report
+version: v1
+plugins: {{shell: 0.1.0, network.mcp: 0.1.0}}
+modules: {{child: {{path: child.yaml}}}}
+workspace: {{path: {}, access: read_only}}
+prerequisites:
+  paths:
+    - {{path: optional-marker, kind: file, required: false}}
+steps:
+  - id: sibling
+    uses: process:shell/echo
+    network: {{mode: any}}
+    with: {{args: [seed]}}
+    set:
+      dynamic: '{{{{steps.sibling.out.stdout}}}}'
+  - id: consume
+    uses: process:shell/echo
+    with: {{args: ['{{{{vars.dynamic}}}}']}}
+  - id: nested
+    module: child
+cleanup:
+  - id: clean
+    when: [success]
+    uses: process:shell/echo
+    with: {{args: [clean]}}
+",
+            workspace.display()
+        ),
+    )
+    .unwrap();
+    let marker = workspace.join("optional-marker");
+    fs::write(&marker, "").unwrap();
+    context
+        .install_flow_file_with_trust(&workflow, false)
+        .unwrap();
+
+    let workflow_ref = "network.report@v1";
+    let before = context
+        .workflow_validation_report(workflow_ref, BTreeMap::new(), false, false)
+        .unwrap();
+    assert!(before.is_validation_passed(), "{before:#?}");
+    assert!(before.checks.iter().any(|check| {
+        check.step_path.as_deref() == Some("consume")
+            && check.status == ValidationStatus::DeferredToDispatch
+    }));
+
+    fs::write(
+        home.join("settings.yaml"),
+        "network_policy: {mode: allowlist}\n",
+    )
+    .unwrap();
+    fs::remove_file(marker).unwrap();
+    let code = "network_allowlist_unsupported";
+    let expected = ["consume", "nested/nested_echo", "clean"];
+    let bound = context
+        .validate_bound_workflow(workflow_ref, BTreeMap::new(), false, false)
+        .unwrap();
+    assert_eq!(bound.status, ValidationStatus::Failed);
+    assert_eq!(
+        bound
+            .checks
+            .iter()
+            .filter(|check| check.code == code && check.status == ValidationStatus::Failed)
+            .filter_map(|check| check.step_path.as_deref())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    for live in [false, true] {
+        let ((report, summary, summary_only), measurements) =
+            capture_preflight_measurements(|| {
+                let inputs = BTreeMap::new();
+                let (report, summary) = if live {
+                    context.workflow_readiness_report_with_summary(
+                        workflow_ref,
+                        inputs.clone(),
+                        false,
+                        false,
+                    )
+                } else {
+                    context.workflow_validation_report_with_summary(
+                        workflow_ref,
+                        inputs.clone(),
+                        false,
+                        false,
+                    )
+                }
+                .unwrap();
+                let summary_only = if live {
+                    context.workflow_readiness_summary(workflow_ref, inputs, false, false)
+                } else {
+                    context.workflow_validation_summary(workflow_ref, inputs, false, false)
+                }
+                .unwrap();
+                (report, summary, summary_only)
+            });
+        assert_eq!(report.validation_status, ValidationStatus::Failed);
+        assert_eq!(report.status, WorkflowReadinessStatus::NotDeliverable);
+        assert!(!report.run_created);
+        assert_eq!(summary, summary_only);
+        assert_eq!(summary.validation_status, report.validation_status);
+        assert_eq!(summary.readiness_status, Some(report.status));
+        assert!(!summary.authorization_eligible);
+
+        let blocked: Vec<_> = report
+            .checks
+            .iter()
+            .filter(|check| {
+                expected.contains(&check.step_path.as_deref().unwrap_or_default())
+                    && check.status == ValidationStatus::Failed
+            })
+            .map(|check| (check.code.as_str(), check.step_path.as_deref().unwrap()))
+            .collect();
+        assert_eq!(blocked, expected.map(|path| (code, path)), "{report:#?}");
+        let findings: Vec<_> = summary
+            .findings
+            .iter()
+            .filter(|finding| finding.code == code)
+            .collect();
+        assert_eq!(
+            findings
+                .iter()
+                .map(|finding| finding.occurrences)
+                .sum::<usize>(),
+            expected.len()
+        );
+        for path in expected {
+            assert!(findings.iter().any(|finding| {
+                finding.status == ValidationStatus::Failed
+                    && finding
+                        .example_step_paths
+                        .iter()
+                        .any(|example| example == path)
+            }));
+        }
+        assert!(report.checks.iter().any(|check| {
+            check.code == "input_schema"
+                && check.status == ValidationStatus::Passed
+                && check.step_path.as_deref() == Some("sibling")
+        }));
+        assert!(report.checks.iter().any(|check| {
+            check.code == "workflow_prerequisite.path" && check.status == ValidationStatus::Warning
+        }));
+        assert!(
+            !measurements
+                .iter()
+                .any(|record| matches!(record, PreflightMeasurement::ProbeBatch { .. })),
+            "{measurements:?}"
+        );
+    }
+    assert!(context.runs_list().unwrap().is_empty());
 }
