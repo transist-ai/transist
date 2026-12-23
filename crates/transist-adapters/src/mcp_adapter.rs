@@ -15,6 +15,18 @@ impl ExecutionPort for McpAdapter {
     fn execute_step(&self, invocation: &ExecutionInvocation) -> Result<ExecutionResult> {
         let timer = InvocationTimer::new();
         let request = &invocation.request;
+        if let Ok(Some(policy)) = network_policy_from_request(request)
+            && let Err(error) = policy.mode.validate_local()
+        {
+            return Ok(failure_result(
+                request,
+                CanonicalErrorCode::PolicyDenied,
+                &error.to_string(),
+                String::new(),
+                Some(2),
+                timer.snapshot(),
+            ));
+        }
         if !invocation.secret_values.is_empty()
             && !invocation
                 .remote_secret_policy

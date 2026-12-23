@@ -283,6 +283,10 @@ fn build_sandbox_plan_with_mount_policy(
     context: &SandboxContext,
     runtime_mount_policy: RuntimeMountPolicy,
 ) -> Result<SandboxPlan, String> {
+    network_policy
+        .mode
+        .validate_local()
+        .map_err(|e| e.to_string())?;
     let backend = backend.ok_or_else(strict_local_sandbox_failure_message)?;
     if workspace_mode_unsupported(filesystem_policy) {
         return Err(format!(
@@ -593,7 +597,7 @@ fn build_sandbox_exec_plan(
     validate_runtime_temp_isolation(context, policy)?;
     let read_protection = build_macos_read_protection(context, policy)?;
     let write_allow_filters = build_macos_write_allow_filters(context, policy)?;
-    let network_policy_block = build_macos_network_policy_block(network_policy);
+    let network_policy_block = build_macos_network_policy_block(network_policy)?;
     // In read_only mode, add an explicit deny for the workspace after the
     // allow block. A more specific rule takes precedence in the sandbox policy
     // language.
@@ -702,9 +706,12 @@ fn macos_read_deny_except(protected_parent: &Path, allowed_filters: &[String]) -
     )
 }
 
-fn build_macos_network_policy_block(network_policy: &NetworkPolicy) -> String {
-    match network_policy.mode {
-        NetworkAccessMode::Any | NetworkAccessMode::Allowlist => String::new(),
+fn build_macos_network_policy_block(network_policy: &NetworkPolicy) -> Result<String, String> {
+    Ok(match network_policy.mode {
+        NetworkAccessMode::Any => String::new(),
+        NetworkAccessMode::Allowlist => {
+            return Err(transist_protocol::network_policy::UnsupportedNetworkAllowlist.to_string());
+        }
         NetworkAccessMode::Loopback => {
             "(deny network-outbound)\n(allow network-outbound (remote ip \"localhost:*\"))\n(allow network-bind)\n"
                 .to_string()
@@ -712,7 +719,7 @@ fn build_macos_network_policy_block(network_policy: &NetworkPolicy) -> String {
         NetworkAccessMode::None => {
             "(deny network-outbound)\n(allow network-bind)\n".to_string()
         }
-    }
+    })
 }
 
 /// Builds the set of `(subpath …)` and `(regex …)` filters that are explicitly
@@ -883,7 +890,10 @@ fn build_bwrap_plan(
     let launcher_network_mode = match network_policy.mode {
         NetworkAccessMode::None => Some(LinuxNetworkMode::None),
         NetworkAccessMode::Loopback => Some(LinuxNetworkMode::Loopback),
-        NetworkAccessMode::Any | NetworkAccessMode::Allowlist => None,
+        NetworkAccessMode::Any => None,
+        NetworkAccessMode::Allowlist => {
+            return Err(transist_protocol::network_policy::UnsupportedNetworkAllowlist.to_string());
+        }
     };
     if launcher_network_mode.is_some() {
         bwrap_args.push("--unshare-net".to_string());
@@ -2987,7 +2997,33 @@ mod tests {
     }
 
     #[test]
-    fn unrestricted_modes_do_not_configure_network_or_require_launcher() {
+    fn network_policy_backend_plans_reject_allowlist_before_mount_creation() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (mut context, filesystem, mut network) =
+            bwrap_context(tmp.path(), NetworkAccessMode::Allowlist);
+        context.artifacts_dir = tmp.path().join("missing-artifacts");
+        context.evidence_dir = tmp.path().join("missing-evidence");
+        for backend in [Backend::Bwrap, Backend::SandboxExec] {
+            let error =
+                build_sandbox_plan_for_backend(Some(backend), &filesystem, &network, &context)
+                    .expect_err("allowlists must be rejected");
+            assert!(
+                error
+                    .contains(transist_protocol::network_policy::UnsupportedNetworkAllowlist::CODE)
+            );
+            assert!(!context.artifacts_dir.exists());
+            assert!(!context.evidence_dir.exists());
+        }
+        network.allow_hosts.push("example.test".to_string());
+        network.mode = NetworkAccessMode::Any;
+        for backend in [Backend::Bwrap, Backend::SandboxExec] {
+            build_sandbox_plan_for_backend(Some(backend), &filesystem, &network, &context)
+                .expect("metadata does not make any mode an allowlist");
+        }
+    }
+
+    #[test]
+    fn network_policy_unrestricted_modes_do_not_configure_network_or_require_launcher() {
         let _launcher_lock = LAUNCHER_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
         let _env_guard = EnvGuard {
@@ -2998,7 +3034,6 @@ mod tests {
         unsafe { std::env::set_var("TRANSIST_SANDBOX_LAUNCHER", tmp.path().join("missing")) };
         for mode in [
             NetworkAccessMode::Any,
-            NetworkAccessMode::Allowlist,
             NetworkAccessMode::None,
             NetworkAccessMode::Loopback,
         ] {

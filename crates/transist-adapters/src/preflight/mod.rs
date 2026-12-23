@@ -931,6 +931,17 @@ fn validate_static_preflight_target_with_catalog(
             ),
         )));
     }
+    if matches!(expected_adapter, AdapterKind::Process | AdapterKind::Mcp)
+        && let Ok(Some(policy)) = network_policy_from_request(&invocation.request)
+        && let Err(error) = policy.mode.validate_local()
+    {
+        return Err(Box::new(preflight_check_for_request(
+            &invocation.request,
+            transist_protocol::network_policy::UnsupportedNetworkAllowlist::CODE,
+            PreflightStatus::Failed,
+            error.to_string(),
+        )));
+    }
     let target = validate_preflight_target_with_catalog(
         invocation,
         expected_adapter,
@@ -1322,8 +1333,16 @@ pub(crate) fn network_policy_static_check(group: &PreflightProbeGroup) -> Option
             "network_egress_boundary",
             PreflightStatus::Passed,
             format!(
-                "local sandbox backend '{}' can enforce strict network policy",
-                strict_local_sandbox_backend_label()
+                "local sandbox backend '{}' can construct network plan for mode '{}'",
+                strict_local_sandbox_backend_label(),
+                match network_policy.mode {
+                    transist_protocol::network_policy::NetworkAccessMode::Any => {
+                        "any (unrestricted)"
+                    }
+                    transist_protocol::network_policy::NetworkAccessMode::None => "none",
+                    transist_protocol::network_policy::NetworkAccessMode::Loopback => "loopback",
+                    transist_protocol::network_policy::NetworkAccessMode::Allowlist => "allowlist",
+                }
             ),
         )),
         Err(error) => Some(preflight_group_check(
