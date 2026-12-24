@@ -519,22 +519,43 @@ fn stale_entry_removed(result: std::io::Result<()>) -> std::io::Result<bool> {
 
 fn create_runtime_temp_root() -> Result<RuntimeTempRoot> {
     let parent = runtime_temp_parent();
-    let mut unpublished_owner = Builder::new()
-        .prefix(RUNTIME_TEMP_OWNER_INIT_PREFIX)
-        .tempfile_in(&parent)?;
-    set_private_file_mode(unpublished_owner.path())?;
-    lock_runtime_temp_owner(unpublished_owner.as_file())?;
-    unpublished_owner.write_all(std::process::id().to_string().as_bytes())?;
-    unpublished_owner.as_file().sync_all()?;
-    let token = unpublished_owner
-        .path()
-        .file_name()
-        .and_then(|value| value.to_str())
-        .and_then(|value| value.strip_prefix(RUNTIME_TEMP_OWNER_INIT_PREFIX))
-        .context("unpublished runtime temporary owner lock has an invalid name")?;
-    let root = parent.join(format!("{RUNTIME_TEMP_PREFIX}{token}"));
-    let owner_path = runtime_temp_owner_path(&root)?;
-    let owner_lock = unpublished_owner.persist_noclobber(&owner_path)?;
+    create_runtime_temp_root_with(&parent, || {
+        Builder::new()
+            .prefix(RUNTIME_TEMP_OWNER_INIT_PREFIX)
+            .tempfile_in(&parent)
+    })
+}
+
+fn create_runtime_temp_root_with(
+    parent: &std::path::Path,
+    mut new_owner: impl FnMut() -> std::io::Result<tempfile::NamedTempFile>,
+) -> Result<RuntimeTempRoot> {
+    // A unique staging name does not reserve the final owner name.
+    let mut retries = 3;
+    let (root, owner_path, owner_lock) = loop {
+        let mut unpublished_owner = new_owner()?;
+        set_private_file_mode(unpublished_owner.path())?;
+        lock_runtime_temp_owner(unpublished_owner.as_file())?;
+        unpublished_owner.write_all(std::process::id().to_string().as_bytes())?;
+        unpublished_owner.as_file().sync_all()?;
+        let token = unpublished_owner
+            .path()
+            .file_name()
+            .and_then(|value| value.to_str())
+            .and_then(|value| value.strip_prefix(RUNTIME_TEMP_OWNER_INIT_PREFIX))
+            .context("unpublished runtime temporary owner lock has an invalid name")?;
+        let root = parent.join(format!("{RUNTIME_TEMP_PREFIX}{token}"));
+        let owner_path = runtime_temp_owner_path(&root)?;
+        match unpublished_owner.persist_noclobber(&owner_path) {
+            Ok(lock) => break (root, owner_path, lock),
+            Err(error)
+                if error.error.kind() == std::io::ErrorKind::AlreadyExists && retries > 0 =>
+            {
+                retries -= 1;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
     if let Err(error) = fs::create_dir(&root) {
         drop(owner_lock);
         let _ = fs::remove_file(&owner_path);
@@ -1625,6 +1646,28 @@ mod tests {
             !runtime_temp_owner.exists(),
             "private runtime temp owner lock leaked"
         );
+    }
+
+    #[test]
+    fn preflight_runtime_temp_retries_without_replacing_an_existing_owner() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join(format!("{RUNTIME_TEMP_PREFIX}busy"));
+        let owner = runtime_temp_owner_path(&root).unwrap();
+        fs::write(&owner, b"existing owner").unwrap();
+        let mut tokens = ["busy", "free"].into_iter();
+        let private = create_runtime_temp_root_with(parent.path(), || {
+            Builder::new()
+                .prefix(RUNTIME_TEMP_OWNER_INIT_PREFIX)
+                .rand_bytes(0)
+                .suffix(tokens.next().unwrap())
+                .tempfile_in(parent.path())
+        })
+        .unwrap();
+        assert!(private.path().is_dir());
+        assert!(!root.exists());
+        drop(private);
+        assert_eq!(fs::read(owner).unwrap(), b"existing owner");
+        assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 1);
     }
 
     #[test]
