@@ -335,22 +335,21 @@ fn read_executions(
                     .filter(|ordinal| *ordinal <= lifetime_count)
             }))
             .collect::<std::collections::BTreeSet<_>>();
-        let first_missing = present
-            .iter()
-            .copied()
-            .zip(1..=lifetime_count)
-            .find_map(|(observed, expected)| (observed != expected).then_some(expected))
-            .or_else(|| {
-                (present.len() < lifetime_count as usize).then(|| present.len() as u32 + 1)
-            });
-        if let Some(execution) = first_missing {
-            issues.push(ExecutionReadIssue {
-                step_id: validate_identifier(IdentifierKind::StepId, step_id)
-                    .is_ok()
-                    .then(|| step_id.to_string()),
-                execution: Some(execution),
-                code: EvidenceReadCode::MissingRecord,
-            });
+        // Mark the start of each missing range, without allocating from the
+        // saved execution count alone.
+        let mut next = 1;
+        let end = u64::from(lifetime_count) + 1;
+        for observed in present.into_iter().map(u64::from).chain([end]) {
+            if next < observed {
+                issues.push(ExecutionReadIssue {
+                    step_id: validate_identifier(IdentifierKind::StepId, step_id)
+                        .is_ok()
+                        .then(|| step_id.to_string()),
+                    execution: Some(next as u32),
+                    code: EvidenceReadCode::MissingRecord,
+                });
+            }
+            next = observed + 1;
         }
     }
     (records, issues)

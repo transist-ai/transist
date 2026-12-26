@@ -31,7 +31,7 @@ confirm delivery or measure network traffic.
   Runtime-managed cleanup does not write external-transfer records.
 - **The ledger covers one run.** A parent's `external_transfer_summary.count`
   can be zero while a child records two dispatches. Use
-  [`runs show --transfers`](cli.md#runs-show-run-id---transfers) or
+  [`runs show --transfers`](cli.md#run-tree-transfer-report) or
   [`runs evidence export`](cli.md#runs-evidence-export-run-id) for the tree report.
   The report counts valid files, including files written before the ledger
   catches up at finalization.

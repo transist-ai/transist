@@ -88,6 +88,14 @@ fn run(home: &Path, id: &str, parent: Option<&Path>) -> PathBuf {
 }
 
 fn transfer(root: &Path, n: u32) {
+    write_json(
+        &root.join(format!("step_executions/step/execution_{n:03}.json")),
+        &json!({"run_id":"child", "step_id":"step", "execution":n, "status":"success"}),
+    );
+    edit_json(&root.join("state.json"), |state| {
+        state["steps"]["step"]["executions"] = json!(n);
+        state["executions"]["step"] = json!(n);
+    });
     let relative =
         format!("artifacts/step/execution_{n:03}/evidence/transist_external_transfer_{n}.json");
     write_json(

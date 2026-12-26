@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+//! Synthetic storage fixtures for run-tree transfer inspection.
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -104,6 +105,16 @@ fn transfer(root: &Path, id: &str, n: u32) {
             "policy_decision":{"allowed":true,"mode":"trusted_execution"}
         }),
     );
+    write_json(
+        &root.join(format!("step_executions/step/execution_{n:03}.json")),
+        &json!({
+            "run_id":id, "step_id":"step", "execution":n, "status":"success"
+        }),
+    );
+    edit_json(&root.join("state.json"), |state| {
+        state["executions"]["step"] = json!(n);
+        state["steps"]["step"]["executions"] = json!(n);
+    });
     edit_json(&root.join("provenance.json"), |provenance| {
         let ledger = &mut provenance["external_transfer_summary"];
         ledger["external_transfers"]
@@ -115,6 +126,29 @@ fn transfer(root: &Path, id: &str, n: u32) {
             }));
         ledger["count"] = json!(ledger["external_transfers"].as_array().unwrap().len());
     });
+}
+
+#[test]
+fn transfer_tree_missing_immutable_execution_keeps_transfer_but_is_partial() {
+    let home = tempfile::tempdir().unwrap();
+    let root = run(home.path(), "root", None);
+    transfer(&root, "root", 1);
+    fs::remove_file(root.join("step_executions/step/execution_001.json")).unwrap();
+    // A transfer can precede the projected execution count.
+    edit_json(&root.join("state.json"), |state| {
+        state["executions"]["step"] = json!(0);
+        state["steps"]["step"]["executions"] = json!(0);
+    });
+    let summary = report(home.path(), "root");
+    assert_eq!(summary["total_count"], 1);
+    assert_eq!(summary["completeness"], "partial");
+    assert!(summary["gaps"].as_array().unwrap().iter().any(|gap| {
+        gap["run_id"] == "root"
+            && gap["step_id"] == "step"
+            && gap["execution"] == 1
+            && gap["source"] == "execution"
+            && gap["code"] == "missing_record"
+    }));
 }
 
 fn child_execution(root: &Path, id: &str, n: u32, child: &str) {
@@ -249,6 +283,29 @@ fn transfer_tree_bad_child_does_not_hide_healthy_sibling() {
             .unwrap()
             .iter()
             .any(|row| row["run_id"] == "bad" && row["recording_mode"] == "unknown")
+    );
+}
+
+#[test]
+fn transfer_tree_unreadable_provisional_child_does_not_claim_a_later_edge() {
+    let home = tempfile::tempdir().unwrap();
+    let root = run(home.path(), "root", None);
+    let parent = run(home.path(), "parent", Some(("root", &root)));
+    child_execution(&root, "root", 1, "missing");
+    child_execution(&parent, "parent", 1, "missing");
+
+    let summary = report(home.path(), "root");
+    assert_eq!(summary["completeness"], "partial");
+    assert!(has_gap(&summary, "missing", "missing_record"));
+    assert!(!has_gap(&summary, "parent", "link_conflict"));
+    assert_eq!(
+        summary["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["run_id"] == "missing")
+            .count(),
+        1
     );
 }
 

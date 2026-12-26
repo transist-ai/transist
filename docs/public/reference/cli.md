@@ -508,7 +508,7 @@ Exports read-only evidence for the selected run and its validated descendants.
   report, reconstructed approvals, and recorded sign-off skips.
 - `--format json` returns the selected run's `provenance`, the rendered
   `markdown`, and `run_tree_transfer_summary`. The latter matches
-  [`runs show --transfers`](#runs-show-run-id---transfers) exactly.
+  [`runs show --transfers`](#run-tree-transfer-report) exactly.
 - An unreadable child can yield a partial export. The Markdown marks its gate
   evidence as unavailable. An unusable selected run or selected provenance
   fails the export. Failure to verify a required signed receipt also fails
@@ -708,10 +708,11 @@ context is unavailable, details show `path unavailable` and do not offer a
 relative path for opening. Companion HTTP responses retain host-independent
 relative locators and content links.
 
-### `runs show <run-id> --transfers`
+### Run-tree transfer report
 
-Reports recorded external-provider dispatches for the selected run and its
-descendants. Selecting a child limits the report to that subtree. JSON is the
+`runs show <run-id> --transfers` reports recorded external-provider dispatches
+for the selected run and its descendants. Selecting a child limits the report
+to that subtree. JSON is the
 default; `--format plain` renders the same report as Markdown. YAML is not
 supported. Do not combine `--transfers` with `--failed`, `--success`, `--all`,
 or `--tui`.

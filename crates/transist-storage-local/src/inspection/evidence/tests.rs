@@ -161,15 +161,17 @@ fn evidence_read_bad_execution_does_not_hide_valid_sibling() {
     let state_path = root.join("state.json");
     let mut state: PersistedRunRecord =
         serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
-    state.executions.insert("step".into(), 3);
+    state.executions.insert("step".into(), 5);
     fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
     write_execution(&root, 1, 1);
     write_execution(&root, 2, 99);
+    write_execution(&root, 4, 4);
     let before = snapshot(temp.path());
     let evidence = LocalInspectionStore::new(temp.path())
         .read_run_evidence("run-1")
         .unwrap();
     assert_eq!(evidence.executions["step"][&1].execution, 1);
+    assert_eq!(evidence.executions["step"][&4].execution, 4);
     assert!(!evidence.executions["step"].contains_key(&2));
     assert_eq!(
         evidence.issues,
@@ -182,6 +184,11 @@ fn evidence_read_bad_execution_does_not_hide_valid_sibling() {
             ExecutionReadIssue {
                 step_id: Some("step".into()),
                 execution: Some(3),
+                code: EvidenceReadCode::MissingRecord,
+            },
+            ExecutionReadIssue {
+                step_id: Some("step".into()),
+                execution: Some(5),
                 code: EvidenceReadCode::MissingRecord,
             },
         ]

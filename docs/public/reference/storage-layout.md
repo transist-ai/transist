@@ -495,7 +495,7 @@ duplicate or conflicting ledger entries can also make the ledger differ from the
 file scan. Inspection reports these differences; it does not repair the ledger,
 rewrite historical files or recover pending writes.
 
-Use [`runs show <run-id> --transfers`](cli.md#runs-show-run-id---transfers) or
+Use [`runs show <run-id> --transfers`](cli.md#run-tree-transfer-report) or
 `runs evidence export <run-id>` for the on-demand report. Export JSON includes it
 as `run_tree_transfer_summary`. For example, a parent with no direct files and
 two valid child files has `direct_count: 0`, `descendant_count: 2` and

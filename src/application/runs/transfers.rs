@@ -204,9 +204,11 @@ pub(super) fn read_run_tree(home: &Path, run_id: &str) -> Result<RunTreeEvidence
                         .as_ref()
                         .is_ok_and(|locator| !direct_child(&run.locator, locator))
                         || (locator.is_err() && candidates.links.is_empty())
-                        || !discovered.insert(child_id.clone())
                     {
                         tree.reject_edges(&current_id, &candidates, None);
+                        continue;
+                    }
+                    if discovered.contains(&child_id) {
                         continue;
                     }
                     tree.gaps.insert(RunTransferGap::new(
@@ -216,13 +218,15 @@ pub(super) fn read_run_tree(home: &Path, run_id: &str) -> Result<RunTreeEvidence
                         error.source.into(),
                         error.code.into(),
                     ));
-                    tree.nodes.insert(
-                        child_id,
-                        RunTreeNode {
-                            parent_run_id: Some(current_id.clone()),
-                            records: None,
-                        },
-                    );
+                    let placeholder = RunTreeNode {
+                        parent_run_id: Some(current_id.clone()),
+                        records: None,
+                    };
+                    if locator.is_ok() {
+                        tree.nodes.insert(child_id, placeholder);
+                    } else {
+                        tree.nodes.entry(child_id).or_insert(placeholder);
+                    }
                 }
             }
         }
@@ -487,6 +491,23 @@ fn summarize_run(
         RunTransferGap::new(id, issue.step_id.as_deref(), issue.execution, source, code)
     }));
     for dispatch in scan.dispatches {
+        if !run
+            .executions
+            .get(&dispatch.step_id)
+            .is_some_and(|records| records.contains_key(&dispatch.execution))
+            && !run.issues.iter().any(|issue| {
+                issue.step_id.as_deref() == Some(dispatch.step_id.as_str())
+                    && (issue.execution.is_none() || issue.execution == Some(dispatch.execution))
+            })
+        {
+            gaps.insert(RunTransferGap::new(
+                id,
+                Some(&dispatch.step_id),
+                Some(dispatch.execution),
+                Execution,
+                MissingRecord,
+            ));
+        }
         if mode == TransferRecordingMode::Disabled || local_only {
             gaps.insert(RunTransferGap::new(
                 id,
@@ -598,4 +619,5 @@ impl From<EvidenceReadSource> for TransferGapSource {
 }
 
 #[cfg(test)]
+#[path = "../run_transfer_tests.rs"]
 pub(super) mod tests;
