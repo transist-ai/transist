@@ -62,7 +62,7 @@ fn wait_for_entered_workers(entered_path: &Path, expected_workers: usize) {
         }
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for {expected_workers} workers to enter blocking fixture"
+            "timed out waiting for {expected_workers} workers to enter blocking fixture; observed {entered_workers}"
         );
         thread::sleep(Duration::from_millis(20));
     }
@@ -572,6 +572,7 @@ steps:
     }));
 
     wait_for_step_status(repo.path(), "source-active", "wait_step", "running");
+    wait_for_entered_workers(&entered_path, 1);
 
     // Start a replay of the still-running source. The replay reuses the
     // source's persisted inputs and recipe but owns an independent root run
@@ -690,6 +691,7 @@ steps:
     }));
 
     wait_for_step_status(repo.path(), "source-unaffected", "wait_step", "running");
+    wait_for_entered_workers(&entered_path, 1);
 
     // Start a replay of the still-running source so both runs hold an active
     // wait_step invocation at the moment the replay root is canceled.

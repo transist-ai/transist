@@ -14,6 +14,13 @@ Locality is a separate dimension from adapter policy:
 - HTTP network policy is enforced by the host adapter for every request phase;
   local-only HTTP has a non-widenable loopback ceiling
 
+Process and MCP reject resolved `network.mode: allowlist` with
+`network_allowlist_unsupported`, before local-only narrowing. A grant or provider
+declaration cannot fix it. Use HTTP for destination filtering, or choose `none`
+or `loopback` for local work. For a changed pinned policy, review a new
+definition and start a fresh run; never edit a stored recipe or widen to `any`.
+The repository's `docs/public/reference/network-policy.md` includes a migration example.
+
 Current secret-binding families by adapter:
 
 - `process`: `env` or `temp_file`

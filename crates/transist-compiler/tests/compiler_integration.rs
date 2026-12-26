@@ -3131,6 +3131,7 @@ fn compiler_round_trips_regular_invoke_network_policy() {
         filesystem_policy: None,
         network_policy: None,
         steps: vec![FlowStep {
+            adapter: Some("http".to_string()),
             network_policy: Some(custom_network_policy(
                 NetworkAccessMode::Allowlist,
                 &["api.example.com", "auth.example.com"],
@@ -3155,6 +3156,132 @@ fn compiler_round_trips_regular_invoke_network_policy() {
     assert_eq!(policy.allow_ports, vec![443, 8443]);
     assert!(policy.tls_required);
     assert_eq!(policy.max_redirects, 5);
+}
+
+fn network_policy_test_flow(adapter: &str) -> Flow {
+    Flow {
+        schema: FLOW_SCHEMA_V1.to_string(),
+        id: "network-policy-validation".to_string(),
+        version: "v1".to_string(),
+        plugins: BTreeMap::new(),
+        prerequisites: Default::default(),
+        inputs: BTreeMap::new(),
+        workspace: None,
+        context: BTreeMap::new(),
+        outputs: BTreeMap::new(),
+        artifacts: BTreeMap::new(),
+        documents: Default::default(),
+        profiles: BTreeMap::new(),
+        filesystem_policy: None,
+        network_policy: None,
+        steps: vec![FlowStep {
+            adapter: Some(adapter.to_string()),
+            ..flow_step("invoke", "shell", "echo")
+        }],
+        cleanup: Vec::new(),
+        source_path: None,
+    }
+}
+
+#[test]
+fn network_policy_rejects_local_step_and_workflow_allowlists() {
+    for adapter in ["process", "mcp"] {
+        for workflow_level in [false, true] {
+            let mut flow = network_policy_test_flow(adapter);
+            let policy = custom_network_policy(NetworkAccessMode::Allowlist, &[], &[]);
+            if workflow_level {
+                flow.network_policy = Some(policy);
+            } else {
+                flow.steps[0].network_policy = Some(policy);
+            }
+            let error = validate_flow(&flow).expect_err("local allowlist must fail");
+            let message = format!("{error:#}").to_lowercase();
+            for expected in [
+                "network_allowlist_unsupported",
+                adapter,
+                "flow.steps[0]",
+                "invoke",
+                "http",
+                "none",
+                "loopback",
+            ] {
+                assert!(message.contains(expected), "{message}");
+            }
+        }
+    }
+}
+
+#[test]
+fn network_policy_allows_none_override_and_http_allowlist() {
+    for adapter in ["process", "mcp", "http"] {
+        let mut flow = network_policy_test_flow(adapter);
+        flow.network_policy = Some(custom_network_policy(
+            NetworkAccessMode::Allowlist,
+            &["example.com"],
+            &[443],
+        ));
+        if adapter != "http" {
+            flow.steps[0].network_policy =
+                Some(custom_network_policy(NetworkAccessMode::None, &[], &[]));
+        }
+        compile_flow(&flow).expect("supported resolved network policy");
+    }
+    let mut flow = network_policy_test_flow("process");
+    flow.network_policy = Some(custom_network_policy(
+        NetworkAccessMode::Allowlist,
+        &[],
+        &[],
+    ));
+    flow.steps[0] = FlowStep {
+        adapter: None,
+        plugin: None,
+        action: None,
+        execution_kind: None,
+        control: Some("control.finish".to_string()),
+        ..flow_step("finish", "shell", "echo")
+    };
+    compile_flow(&flow).expect("control does not dispatch a local adapter");
+}
+
+#[test]
+fn network_policy_cleanup_resolves_workflow_and_step_policies() {
+    for adapter in ["process", "mcp"] {
+        for workflow_level in [false, true] {
+            let mut flow = network_policy_test_flow("http");
+            let policy = custom_network_policy(NetworkAccessMode::Allowlist, &[], &[]);
+            if workflow_level {
+                flow.network_policy = Some(policy.clone());
+            }
+            flow.cleanup.push(FlowCleanupStep {
+                id: "cleanup".to_string(),
+                when: vec![FlowCleanupWhen::Failed],
+                adapter: adapter.to_string(),
+                plugin: "shell".to_string(),
+                action: "echo".to_string(),
+                execution_kind: "external".to_string(),
+                plugin_version: None,
+                prompt: None,
+                prompt_file: None,
+                skills: None,
+                with: BTreeMap::new(),
+                filesystem_policy: None,
+                network_policy: if workflow_level { None } else { Some(policy) },
+            });
+            let error = validate_flow(&flow).expect_err("local cleanup allowlist must fail");
+            let message = format!("{error:#}");
+            for expected in [
+                "network_allowlist_unsupported",
+                adapter,
+                "flow.cleanup[0]",
+                "cleanup",
+            ] {
+                assert!(message.contains(expected), "{message}");
+            }
+            flow.cleanup[0].network_policy =
+                Some(custom_network_policy(NetworkAccessMode::None, &[], &[]));
+            compile_flow(&flow).expect("cleanup none override");
+        }
+    }
 }
 
 #[test]

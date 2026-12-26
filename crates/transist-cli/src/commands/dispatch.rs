@@ -2716,7 +2716,9 @@ fn readiness_check_category(code: &str) -> &'static str {
         "trust" | "signature" | "workflow_trust" | "plugin_trust" => "trust",
         "plugin_contract" | "plugin_prerequisite" | "adapter_handshake" => "dependencies",
         "secret_value" | "secret_availability" | "secret_delivery" => "secrets",
-        "network_egress_boundary" | "filesystem_workspace_boundary" => "external",
+        "network_allowlist_unsupported"
+        | "network_egress_boundary"
+        | "filesystem_workspace_boundary" => "external",
         _ => "other",
     }
 }

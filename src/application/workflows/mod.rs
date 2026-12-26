@@ -1195,6 +1195,7 @@ fn collect_static_recipe_validation(
     required: &mut BTreeSet<CapabilityRequest>,
     granted: &mut BTreeSet<CapabilityRequest>,
     descriptor_missing: &mut BTreeSet<CapabilityRequest>,
+    blocked_network_paths: &BTreeSet<String>,
     workflow_stack: &mut Vec<String>,
     secrets: Option<&dyn SecretProviderPort>,
     live_adapters: bool,
@@ -1259,6 +1260,9 @@ fn collect_static_recipe_validation(
         }
         match &step.execution {
             StepExecutionDescriptor::Invoke { .. } => {
+                if blocked_network_paths.contains(&step_path) {
+                    continue;
+                }
                 match transist_core::make_static_execution_request_in_scope(
                     ExecutionRequestContext {
                         repo_root: workspace_dir,
@@ -1512,6 +1516,7 @@ fn collect_static_recipe_validation(
                             required,
                             granted,
                             descriptor_missing,
+                            blocked_network_paths,
                             workflow_stack,
                             secrets,
                             live_adapters,

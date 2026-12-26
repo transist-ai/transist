@@ -4,9 +4,9 @@ use super::inputs::{
     validate_supported_binding_placeholders_in_yaml_map,
 };
 use super::steps::{
-    require_non_empty, validate_filesystem_policy, validate_network_policy,
-    validate_optional_non_empty, validate_optional_skills, validate_prompt_step,
-    validate_skills_step,
+    require_non_empty, validate_filesystem_policy, validate_local_network_policy,
+    validate_network_policy, validate_optional_non_empty, validate_optional_skills,
+    validate_prompt_step, validate_skills_step,
 };
 use super::{
     PromptValidationMode, ensure_step_action_installed, validate_step_secret_refs_declared,
@@ -122,10 +122,15 @@ pub(crate) fn validate_cleanup_step(
         workflow_filesystem_policy,
         step.filesystem_policy.as_ref(),
     );
-    let _ = transist_protocol::NetworkPolicy::resolve(
+    let (policy, _) = transist_protocol::NetworkPolicy::resolve(
         None,
         workflow_network_policy,
         step.network_policy.as_ref(),
     );
+    validate_local_network_policy(
+        &step_like,
+        &policy,
+        &format!("flow.cleanup[{step_idx}] '{}'", step.id),
+    )?;
     Ok(())
 }

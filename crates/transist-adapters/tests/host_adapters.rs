@@ -3609,3 +3609,97 @@ fn process_network_none_blocks_non_loopback_egress_on_linux() {
 
     assert_eq!(result.status, "success", "unexpected result: {result:?}");
 }
+
+#[test]
+fn network_assurance_rejects_local_allowlists() {
+    for kind in [AdapterKind::Process, AdapterKind::Mcp] {
+        let home = sandbox_tempdir("network-home-");
+        let workspace = sandbox_tempdir("network-workspace-");
+        let marker = workspace.path().join("started");
+        let source = home.path().join("source");
+        let (plugin, script) = if kind == AdapterKind::Process {
+            write_process_preflight_plugin(&source, "process.echo", "process.echo", "{}");
+            ("process.echo", "plugin.py")
+        } else {
+            write_mcp_plugin(&source);
+            ("mcp.echo", "server.py")
+        };
+        let script = source.join(script);
+        let body = fs::read_to_string(&script).unwrap();
+        fs::write(
+            &script,
+            body.replacen(
+                "import json",
+                "open('started', 'w').close()\nimport json",
+                1,
+            ),
+        )
+        .unwrap();
+        install_plugin_file(home.path(), &source.join("plugin.yaml")).unwrap();
+        let mut call = request(home.path(), kind, plugin, "echo", serde_json::json!({}));
+        call.request.paths.workspace_dir = workspace.path().display().to_string();
+        call.request.policy = local_network_policy_json(kind.as_str(), "any");
+        call.request.policy["workspace_declared"] = true.into();
+        let preflight = |call: &ExecutionInvocation| PreflightInvocation {
+            request: call.request.clone(),
+            available_secret_refs: vec![],
+            remote_secret_policy: call.remote_secret_policy,
+        };
+        let live = |probe: PreflightInvocation| {
+            if kind == AdapterKind::Process {
+                process_adapter().preflight_steps(&[probe]).unwrap()
+            } else {
+                mcp_adapter().preflight_steps(&[probe]).unwrap()
+            }
+        };
+        let allowed = live(preflight(&call));
+        assert_eq!(
+            find_check(&allowed, "adapter_handshake").status,
+            PreflightStatus::Passed
+        );
+        assert!(
+            find_check(&allowed, "network_egress_boundary")
+                .message
+                .contains("unrestricted")
+        );
+        fs::remove_file(&marker).expect("allowed probe must start in a writable workspace");
+
+        call.request.policy["network"]["mode"] = "allowlist".into();
+        let probe = preflight(&call);
+        for checks in [
+            validate_static_preflight_steps(std::slice::from_ref(&probe)).unwrap(),
+            transist_adapters::validate_deferred_preflight_input(&probe, &["/query".into()], None)
+                .unwrap(),
+            live(probe),
+        ] {
+            let failures: Vec<_> = checks
+                .iter()
+                .filter(|c| c.status == PreflightStatus::Failed)
+                .collect();
+            assert_eq!(failures.len(), 1, "{checks:?}");
+            assert_eq!(failures[0].kind, "network_allowlist_unsupported");
+            assert!(
+                failures[0]
+                    .message
+                    .contains("network_allowlist_unsupported"),
+                "{checks:?}"
+            );
+            assert!(
+                !checks
+                    .iter()
+                    .any(|c| c.kind == "filesystem_workspace_boundary"
+                        && c.status == PreflightStatus::Failed)
+            );
+        }
+        let result = if kind == AdapterKind::Process {
+            process_adapter().execute_step(&call)
+        } else {
+            mcp_adapter().execute_step(&call)
+        }
+        .unwrap();
+        let error = result.error.unwrap();
+        assert_eq!(error.code, CanonicalErrorCode::PolicyDenied);
+        assert!(error.message.contains("network_allowlist_unsupported"));
+        assert!(!marker.exists());
+    }
+}

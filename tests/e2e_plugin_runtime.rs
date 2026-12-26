@@ -121,7 +121,7 @@ steps:
   - id: invoke
     uses: process:local.echo/echo
     network:
-      mode: allowlist
+      mode: any
       allow_hosts: [api.example.com]
       allow_ports: [443]
       tls_required: true
@@ -147,7 +147,7 @@ steps:
     );
     assert_eq!(
         run_json["steps"]["invoke"]["last_request"]["policy"]["network"]["mode"],
-        "allowlist"
+        "any"
     );
     assert_eq!(
         run_json["steps"]["invoke"]["last_request"]["policy"]["network"]["allow_hosts"][0],

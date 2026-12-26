@@ -160,6 +160,11 @@ typed summaries agree on findings, scope, and predicates. In live mode,
 checks fail, or `invalid_definition` when the installed workflow cannot be
 loaded or bound. Readiness is evidence, not execution authority.
 
+Resolved `allowlist` network mode on process or MCP invokes fails validation
+with `network_allowlist_unsupported`, including inherited defaults and cleanup.
+It is not fixed by a grant. Live readiness does not probe when this blocker is
+present. See the [migration example](network-policy.md#migration-example).
+
 Declared output dependencies and managed document paths appear as
 `deferred_to_dispatch` findings in CLI,
 TUI, full reports, and summaries. They permit preparation when all static and
@@ -646,7 +651,7 @@ local pager, editor, gate-actor, and inspection-cache settings. Home setup,
 trust, packages, workflow/plugin lifecycle, runtime configuration, policy, and
 inspection-sync setup remain `transist` CLI or `transist-admin` operations.
 
-With `--local-only`, `prepare`, `workflows run`, and `runs start` deny any invoke step whose effective plugin-action `provider_kind` is `external` before dispatch. Locality is declared in the plugin manifest; it is not inferred from `adapter` or `execution_kind`. HTTP, local process, and local MCP steps are additionally capped at `policy.network.mode = loopback`; authored `any` and `allowlist` modes are narrowed to `loopback`, authored `none` is preserved. This ceiling cannot be widened by workflow policy, DNS, or proxies. Local-only runs persist `state.json.local_only_mode = true`, emit a `local_only` preflight check, and keep `provenance.json.external_transfer_summary.count = 0` because no external step is allowed to dispatch.
+With `--local-only`, `prepare`, `workflows run`, and `runs start` deny any invoke step whose effective plugin-action `provider_kind` is `external` before dispatch. Locality is declared in the plugin manifest; it is not inferred from `adapter` or `execution_kind`. HTTP, local process, and local MCP steps are additionally capped at `policy.network.mode = loopback`. HTTP `any` and `allowlist` are narrowed to `loopback`; local process and MCP `any` is narrowed to `loopback`, but `allowlist` is rejected before narrowing. `none` is preserved. This ceiling cannot be widened by workflow policy, DNS, or proxies. Local-only runs persist `state.json.local_only_mode = true`, emit a `local_only` preflight check, and keep `provenance.json.external_transfer_summary.count = 0` because no external step is allowed to dispatch.
 
 ---
 

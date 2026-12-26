@@ -1004,6 +1004,7 @@ class PlatformSmoke(unittest.TestCase):
         scripts.mkdir(parents=True)
         self.script = scripts / "run_platform_smoke.sh"
         shutil.copy2(ci.ROOT / "scripts/ci/run_platform_smoke.sh", self.script)
+        shutil.copy2(ci.ROOT / "scripts/ci/run_network_assurance.sh", scripts)
         (scripts / "run_quickstart_smoke.sh").write_text(
             '#!/bin/sh\nprintf "smoke %s\\n" "$*" >> "$TRACE"\n', encoding="utf-8"
         )
@@ -1022,6 +1023,19 @@ elif name == "bwrap":
 else:
     with open(os.environ["TRACE"], "a") as trace:
         trace.write(name + " " + " ".join(args) + " launcher=" + os.environ.get("TRANSIST_SANDBOX_LAUNCHER", "") + "\\n")
+    if "network_assurance_" in args:
+        failure = os.environ.get("TEST_ASSURANCE_FAILURE", "")
+        if failure == "command":
+            sys.exit(1)
+        if failure == "ignored":
+            print("test sandbox::network_assurance_process_and_mcp ... ignored")
+        if failure != "zero":
+            if "--lib" in args and failure != "ignored":
+                print("test sandbox::network_assurance_process_and_mcp ... ok")
+                if failure != "launcher":
+                    print("test sandbox::network_assurance_launcher_failure ... ok")
+            elif failure != "rejection":
+                print("test network_assurance_rejects_local_allowlists ... ok")
 """
         for name in ("cargo", "rustc", "bwrap"):
             stub = bin_dir / name
@@ -1033,6 +1047,7 @@ else:
             PATH=str(bin_dir) + os.pathsep + os.defpath,
             TRACE=str(self.trace),
         )
+        self.env.pop("TRANSIST_SANDBOX_LAUNCHER", None)
 
     def smoke(
         self, profile: str, **overrides: str
@@ -1087,6 +1102,57 @@ else:
             "smoke --require-isolation --transist-bin target/x86_64-unknown-linux-musl/release/transist",
             trace,
         )
+
+    def test_assurance_runs_before_smoke_on_all_profiles(self) -> None:
+        """Both selectors use the correct launcher and target before quickstart."""
+        for profile in ("linux", "macos", "alpine"):
+            with self.subTest(profile=profile):
+                result, trace = self.smoke(profile)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lines = trace.splitlines()
+                tests = [line for line in lines if "network_assurance_" in line]
+                self.assertEqual(len(tests), 2)
+                self.assertIn("--lib network_assurance_", tests[0])
+                self.assertIn("--test host_adapters network_assurance_", tests[1])
+                self.assertLess(lines.index(tests[1]), next(
+                    i for i, line in enumerate(lines) if line.startswith("smoke ")
+                ))
+                launcher = {
+                    "linux": str(self.root / "target/release/transist-sandbox-launcher"),
+                    "macos": "",
+                    "alpine": str(self.root / "target/x86_64-unknown-linux-musl/release/transist-sandbox-launcher"),
+                }[profile]
+                for line in tests:
+                    self.assertIn("launcher=" + launcher, line)
+                    self.assertEqual("--target x86_64-unknown-linux-musl" in line, profile == "alpine")
+
+    def test_assurance_failures_prevent_smoke(self) -> None:
+        """Failures, zero matches and missing required cases never reach quickstart."""
+        for profile in ("linux", "macos", "alpine"):
+            failures = ["command", "zero", "ignored", "rejection"]
+            if profile != "macos":
+                failures.append("launcher")
+            for failure in failures:
+                with self.subTest(profile=profile, failure=failure):
+                    result, trace = self.smoke(profile, TEST_ASSURANCE_FAILURE=failure)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn("smoke --require-isolation", trace)
+
+    def test_probe_only_never_runs_assurance(self) -> None:
+        """Probe mode checks the backend without building or running tests."""
+        for profile, host in (
+            ("linux", "x86_64-unknown-linux-gnu"),
+            ("macos", "aarch64-apple-darwin"),
+            ("alpine", "x86_64-unknown-linux-musl"),
+        ):
+            with self.subTest(profile=profile):
+                result = subprocess.run(
+                    ["bash", str(self.script), profile, "--probe-only"],
+                    env=dict(self.env, TEST_HOST=host), text=True, capture_output=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(self.trace.exists())
 
     def test_unavailable_isolation_prevents_build(self) -> None:
         """Sandbox failure cannot turn into a skip or reach Cargo."""

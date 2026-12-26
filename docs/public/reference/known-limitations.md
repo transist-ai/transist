@@ -5,10 +5,10 @@ the recorded evidence can tell you afterward.
 
 ## Network Policy
 
-**Destination allowlists are advisory for local `process` and `mcp` steps.**
-On Linux and macOS, the sandbox does not restrict those plugins to the hosts
-and ports in `policy.network.mode: allowlist`. The HTTP adapter enforces its
-allowlist and checks each redirect.
+**Local sandboxes do not filter destinations.** Resolved `allowlist` policies
+for `process` and `mcp` are rejected with `network_allowlist_unsupported`,
+including under `--local-only`. The HTTP adapter enforces its allowlist and
+checks each redirect. See the [migration example](network-policy.md#migration-example).
 
 For local plugins, use `none` to block outbound connections or `loopback` to
 limit them to loopback. `--local-only` rejects declared external providers
@@ -86,8 +86,9 @@ Plugin installation, signing and verification accept a plugin directory or
 - Required workspace tests run on the Linux glibc PR gate and are repeated by
   the local/default- and all-feature release readiness gates on Linux
   release-staging hosts. Mainline validation builds and smokes Linux glibc,
-  Alpine/musl, and macOS Apple Silicon release targets, but does not run the
-  workspace test suite on the macOS or Alpine mainline smoke hosts.
+  Alpine/musl, and macOS Apple Silicon release targets. Platform smoke runs
+  focused native network assurance tests on all three hosts, not the full
+  workspace test suite on macOS or Alpine.
 - Windows remains unsupported and is not part of the release matrix. No Windows binary, installer, or signing path is published.
 
 ## Release Validation

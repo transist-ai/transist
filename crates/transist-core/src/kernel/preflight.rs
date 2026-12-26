@@ -445,7 +445,9 @@ impl RuntimeKernel {
                         }
                         Ok(None) => continue,
                         Err(error) => {
-                            let kind = if error
+                            let kind = if error.is::<UnsupportedNetworkAllowlist>() {
+                                UnsupportedNetworkAllowlist::CODE
+                            } else if error
                                 .downcast_ref::<crate::filesystem_policy::FilesystemDenial>()
                                 .is_some()
                             {
@@ -1034,6 +1036,27 @@ impl RuntimeKernel {
             self.services.plugin_metadata.as_ref(),
             &deferred_names,
         )?;
+        // A new child must pass the same whole-recipe check as run birth.
+        // Existing children above only check work selected for recovery.
+        super::inputs::resolve_unbound_subflow_network_policies(
+            paths.home_dir,
+            self.services.home_settings.as_ref(),
+            &mut child_recipe,
+        )?;
+        if let Some(violation) = network_policy_violations(&child_recipe).into_iter().next() {
+            return Ok(ChildPreflightContext::Blocked(preflight_check(
+                UnsupportedNetworkAllowlist::CODE,
+                PreflightStatus::Failed,
+                vec![prefix_preflight_step_id(
+                    &parent_step.id,
+                    &violation.step_path,
+                )],
+                Some(violation.adapter.as_str().to_string()),
+                None,
+                None,
+                violation.error.to_string(),
+            )));
+        }
         let child_step_ids: Vec<String> = child_recipe
             .steps
             .iter()

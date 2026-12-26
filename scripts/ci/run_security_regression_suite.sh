@@ -9,6 +9,8 @@ cd "$ROOT_DIR"
 # candidates: trust verification and lifecycle, plugin package hardening,
 # reserved test-version refusal in release builds, local-only and policy
 # enforcement, secret scoping, schema contract, and snapshot export.
+bash scripts/ci/run_network_assurance.sh
+
 cargo test --locked \
   --test admin_round_trip \
   --test trust_lifecycle \

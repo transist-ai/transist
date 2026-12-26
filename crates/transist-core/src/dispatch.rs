@@ -399,6 +399,9 @@ fn make_execution_request_unchecked(
     else {
         return Ok(None);
     };
+    if matches!(adapter, AdapterKind::Process | AdapterKind::Mcp) {
+        step.effective_network_policy.mode.validate_local()?;
+    }
     validate_home_workspace_boundary(context.home_dir, context.repo_root)?;
 
     // Compiler-owned metadata is not action input and must never participate in
@@ -700,11 +703,7 @@ pub(crate) fn effective_network_policy_for_dispatch(
         && ((adapter == AdapterKind::Http
             && network_policy.mode != transist_protocol::NetworkAccessMode::None)
             || (provider_kind.is_local()
-                && matches!(
-                    network_policy.mode,
-                    transist_protocol::NetworkAccessMode::Any
-                        | transist_protocol::NetworkAccessMode::Allowlist
-                )))
+                && network_policy.mode == transist_protocol::NetworkAccessMode::Any))
     {
         network_policy.mode = transist_protocol::NetworkAccessMode::Loopback;
         source = NetworkPolicySource::Builtin;
@@ -1796,10 +1795,10 @@ mod tests {
         let step = RecipeStep {
             id: "invoke".to_string(),
             execution: StepExecutionDescriptor::Invoke {
-                adapter: AdapterKind::Process,
-                plugin_id: Some("shell".to_string()),
-                plugin: "shell".to_string(),
-                action: "exec".to_string(),
+                adapter: AdapterKind::Http,
+                plugin_id: Some("http-fixture".to_string()),
+                plugin: "http-fixture".to_string(),
+                action: "fetch".to_string(),
                 execution_kind: "external".to_string(),
                 plugin_version: None,
                 plugin_sha256: None,
@@ -1922,90 +1921,99 @@ capabilities:
     }
 
     #[test]
-    fn make_execution_request_local_only_local_process_caps_authored_allowlist() {
+    fn make_execution_request_rejects_local_allowlist_before_materialization() {
+        use transist_protocol::network_policy::UnsupportedNetworkAllowlist;
+
         let (_temp, home_dir) = temp_home_dir();
-        let plugin_dir = home_dir.join("plugins").join("local.shell").join("1.0.0");
-        fs::create_dir_all(&plugin_dir).expect("plugin dir");
-        fs::write(
-            plugin_dir.join("plugin.yaml"),
-            r#"
-schema: transist.plugin.v1
-id: local.shell
-version: 1.0.0
-adapter: process
-default_provider_kind: local
-entrypoint:
-  type: process
-  command: plugin.sh
-actions:
-  - name: exec
-    input_schema: input.json
-    output_schema: output.json
-    secret_inputs: []
-    bindings: {}
-capabilities:
-  supports_cancel: true
-  supports_health: false
-  supports_artifact_hints: false
-  supports_evidence_hints: false
-"#,
-        )
-        .expect("manifest");
-        seed_run_locator(&home_dir, "run_local_only_allowlist");
-        let network_policy = transist_protocol::NetworkPolicy {
-            mode: transist_protocol::NetworkAccessMode::Allowlist,
-            allow_hosts: vec!["api.example.com".to_string()],
-            allow_ports: vec![443],
-            tls_required: true,
-            max_redirects: 5,
-        };
-        let step = RecipeStep {
-            id: "invoke".to_string(),
-            execution: StepExecutionDescriptor::Invoke {
-                adapter: AdapterKind::Process,
-                plugin_id: Some("local.shell".to_string()),
-                plugin: "local.shell".to_string(),
-                action: "exec".to_string(),
-                execution_kind: "external".to_string(),
-                plugin_version: Some("1.0.0".to_string()),
-                plugin_sha256: None,
-            },
-            with: BTreeMap::new(),
-            prompt_binding: None,
-            skills_binding: None,
-            vars: BTreeMap::new(),
-            filesystem_policy: Default::default(),
-            network_policy: Some(network_policy.clone()),
-            effective_filesystem_policy: Default::default(),
-            effective_filesystem_policy_source: Some(FilesystemPolicySource::Builtin),
-            effective_network_policy: network_policy,
-            effective_network_policy_source: Some(NetworkPolicySource::Step),
-        };
+        let values = BTreeMap::new();
+        for adapter in [AdapterKind::Process, AdapterKind::Mcp] {
+            for (plugin, version) in [
+                ("local.fixture", Some("1.0.0")),
+                ("external.fixture", Some("1.0.0")),
+                ("local.fixture", None),
+            ] {
+                for local_only_mode in [false, true] {
+                    let mut step = RecipeStep {
+                        id: "invoke".to_string(),
+                        execution: StepExecutionDescriptor::Invoke {
+                            adapter,
+                            plugin_id: None,
+                            plugin: plugin.to_string(),
+                            action: "exec".to_string(),
+                            execution_kind: "external".to_string(),
+                            plugin_version: version.map(str::to_string),
+                            plugin_sha256: None,
+                        },
+                        with: BTreeMap::from([(
+                            "input".to_string(),
+                            KernelValue::String("{{inputs.missing}}".to_string()),
+                        )]),
+                        prompt_binding: None,
+                        skills_binding: None,
+                        vars: BTreeMap::new(),
+                        filesystem_policy: None,
+                        network_policy: None,
+                        effective_filesystem_policy: Default::default(),
+                        effective_filesystem_policy_source: None,
+                        effective_network_policy: transist_protocol::NetworkPolicy {
+                            mode: transist_protocol::NetworkAccessMode::Allowlist,
+                            ..Default::default()
+                        },
+                        effective_network_policy_source: Some(NetworkPolicySource::Global),
+                    };
+                    let context = ExecutionRequestContext {
+                        repo_root: Path::new("/tmp/repo"),
+                        home_dir: &home_dir,
+                        recipe_source_dir: None,
+                        run_id: "run_network",
+                        workflow_id: "wf",
+                        workflow_inputs: &values,
+                        workflow_vars: &values,
+                        execution: 1,
+                        invoke_id: "invoke_network",
+                        local_only_mode,
+                    };
+                    for partial in [false, true] {
+                        let error = make_execution_request_unchecked(
+                            context,
+                            &step,
+                            false,
+                            0,
+                            false,
+                            &[],
+                            &|_, _, _, _| panic!("network denial must precede path resolution"),
+                            &DefaultTestPluginMetadata,
+                            &DefaultTestPromptFiles,
+                            None,
+                            None,
+                            partial,
+                            &BTreeSet::new(),
+                        )
+                        .unwrap_err();
+                        assert!(
+                            error.is::<UnsupportedNetworkAllowlist>(),
+                            "{adapter} {plugin} {version:?} {local_only_mode} {partial}: {error}"
+                        );
+                    }
 
-        let prepared = make_execution_request(
-            ExecutionRequestContext {
-                repo_root: Path::new("/tmp/repo"),
-                home_dir: &home_dir,
-                recipe_source_dir: None,
-                run_id: "run_local_only_allowlist",
-                workflow_id: "wf",
-                workflow_inputs: &BTreeMap::new(),
-                workflow_vars: &BTreeMap::new(),
-                execution: 1,
-                invoke_id: "invoke_local_only_allowlist",
-                local_only_mode: true,
-            },
-            &step,
-        )
-        .expect("invoke request")
-        .expect("invoke");
-
-        assert_eq!(prepared.request.policy["network"]["mode"], "loopback");
-        assert_eq!(prepared.request.policy["network"]["source"], "builtin");
-        assert_eq!(
-            prepared.request.policy["network"]["allow_hosts"][0],
-            "api.example.com"
-        );
+                    step.with.clear();
+                    step.effective_network_policy.mode = transist_protocol::NetworkAccessMode::Any;
+                    let prepared = make_execution_request(context, &step).unwrap().unwrap();
+                    let local = plugin == "local.fixture" && version.is_some();
+                    let (mode, source) = if local_only_mode && local {
+                        ("loopback", "builtin")
+                    } else {
+                        ("any", "global")
+                    };
+                    assert_eq!(prepared.request.policy["network"]["mode"], mode);
+                    assert_eq!(prepared.request.policy["network"]["source"], source);
+                    assert_eq!(
+                        prepared.request.metadata["provider_kind"],
+                        if local { "local" } else { "external" }
+                    );
+                }
+            }
+        }
     }
 
     #[test]

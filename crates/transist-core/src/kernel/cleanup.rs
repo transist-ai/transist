@@ -986,7 +986,21 @@ impl RuntimeKernel {
                         step.id
                     ),
                     Err(error) => {
-                        if let Some(denial) =
+                        if let Some(denial) = error.downcast_ref::<UnsupportedNetworkAllowlist>() {
+                            if let Some(step_state) = record
+                                .cleanup
+                                .as_mut()
+                                .and_then(|cleanup| cleanup.steps.get_mut(&step.id))
+                            {
+                                step_state.last_request = None;
+                            }
+                            network_policy_denied_result(
+                                &record.run_id,
+                                &step.id,
+                                execution,
+                                denial,
+                            )
+                        } else if let Some(denial) =
                             error.downcast_ref::<crate::filesystem_policy::FilesystemDenial>()
                         {
                             let _ = self.publish_filesystem_policy_denial(&record.run_id, denial);

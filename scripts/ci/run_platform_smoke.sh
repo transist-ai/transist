@@ -53,9 +53,17 @@ PY
   cargo build --locked --release --target x86_64-unknown-linux-musl "${packages[@]}"
   TRANSIST_SANDBOX_LAUNCHER=target/x86_64-unknown-linux-musl/release/transist-sandbox-launcher \
     cargo test --locked --target x86_64-unknown-linux-musl --test e2e_plugin_runtime runtime_temp_
+  TRANSIST_SANDBOX_LAUNCHER="$ROOT_DIR/target/x86_64-unknown-linux-musl/release/transist-sandbox-launcher" \
+    bash scripts/ci/run_network_assurance.sh --target x86_64-unknown-linux-musl
   binary=target/x86_64-unknown-linux-musl/release/transist
 else
   cargo build --locked --release "${packages[@]}"
+  if [[ "$profile" == linux ]]; then
+    TRANSIST_SANDBOX_LAUNCHER="$ROOT_DIR/target/release/transist-sandbox-launcher" \
+      bash scripts/ci/run_network_assurance.sh
+  else
+    bash scripts/ci/run_network_assurance.sh
+  fi
   binary=target/release/transist
 fi
 bash scripts/ci/run_quickstart_smoke.sh --require-isolation --transist-bin "$binary"

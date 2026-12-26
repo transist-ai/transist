@@ -290,3 +290,308 @@ fn redirected_check_and_authorization_receipt_stay_concise() {
     assert!(!text.contains("Missing grants:"));
     assert!(serde_json::from_str::<Value>(&text).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn network_policy_drift_blocks_checks_authorization_and_launch_without_probes() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    const WORKFLOW: &str = "network.report@v1";
+    const CODE: &str = "network_allowlist_unsupported";
+    const BLOCKED: [&str; 3] = ["consume", "nested/nested_echo", "clean"];
+
+    let repo = TestRepo::new();
+    let workspace = repo.repo_root.join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let context = transist::TransistContext::with_home(&workspace, &repo.home_dir);
+    let plugin_dir = repo.repo_root.join("plugin");
+    fs::create_dir(&plugin_dir).unwrap();
+    fs::write(
+        plugin_dir.join("schema.json"),
+        r#"{"type":"object","properties":{"message":{"type":"string"}}}"#,
+    )
+    .unwrap();
+    let probe_path = plugin_dir.join("probe.sh");
+    fs::write(
+        &probe_path,
+        r#"#!/bin/sh
+set -eu
+printf 'started\n' >> "$TRANSIST_WORKSPACE_DIR/probe-started"
+IFS= read -r request
+printf '%s\n' '{"type":"app.handshake.response.v1","protocol_version":"app.v1","plugin":{"id":"network.probe","version":"0.1.0"},"adapter_kind":"process","capabilities":{"actions":["echo"],"supports_cancel":false,"supports_health":false,"supports_artifact_hints":false,"supports_evidence_hints":false}}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(probe_path, fs::Permissions::from_mode(0o755)).unwrap();
+    let manifest = plugin_dir.join("plugin.yaml");
+    fs::write(
+        &manifest,
+        "\
+schema: transist.plugin.v1
+id: network.probe
+version: 0.1.0
+adapter: process
+default_provider_kind: local
+entrypoint: {type: process, command: probe.sh}
+package: {files: [probe.sh, schema.json]}
+actions:
+  - name: echo
+    input_schema: schema.json
+    output_schema: schema.json
+    secret_inputs: []
+    bindings: {}
+capabilities:
+  supports_cancel: false
+  supports_health: false
+  supports_artifact_hints: false
+  supports_evidence_hints: false
+",
+    )
+    .unwrap();
+    context.install_plugin_file(&manifest).unwrap();
+    repo.write_flow(
+        "child.yaml",
+        "\
+schema: transist.module.v1
+id: child
+version: v1
+steps:
+  - id: nested_echo
+    uses: process:network.probe/echo
+",
+    );
+    let workflow_path = repo.write_flow(
+        "network.workflow.yaml",
+        &format!(
+            "\
+schema: transist.flow.v1
+id: network.report
+version: v1
+plugins: {{network.probe: 0.1.0}}
+modules: {{child: {{path: child.yaml}}}}
+workspace: {{path: {}, access: full}}
+steps:
+  - id: sibling
+    uses: process:network.probe/echo
+    network: {{mode: any}}
+    set:
+      dynamic: '{{{{steps.sibling.out.message}}}}'
+  - id: consume
+    uses: process:network.probe/echo
+    with: {{message: '{{{{vars.dynamic}}}}'}}
+  - id: nested
+    module: child
+cleanup:
+  - id: clean
+    when: [success]
+    uses: process:network.probe/echo
+",
+            workspace.display()
+        ),
+    );
+    context
+        .install_flow_file_with_trust(&workflow_path, false)
+        .unwrap();
+    let command = |subcommand: &str| {
+        let mut cmd = repo.cli();
+        cmd.current_dir(&workspace)
+            .args(["workflows", subcommand, WORKFLOW]);
+        cmd
+    };
+    let failed_json = |output: Output| {
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).expect("JSON failure report")
+    };
+    let check_paths = |report: &Value| {
+        assert_eq!(report["status"], "not_deliverable", "{report}");
+        assert_eq!(report["validation_status"], "failed");
+        assert_eq!(report["run_created"], false);
+        let checks = report["checks"].as_array().unwrap();
+        let denials: Vec<_> = checks
+            .iter()
+            .filter(|check| check["code"] == CODE)
+            .collect();
+        assert_eq!(denials.len(), BLOCKED.len(), "{report}");
+        for (check, path) in denials.iter().zip(BLOCKED) {
+            assert_eq!(check["status"], "failed");
+            assert_eq!(check["step_path"], path);
+        }
+        assert!(checks.iter().any(|check| {
+            check["step_path"] == "sibling"
+                && check["code"] == "input_schema"
+                && check["status"] == "passed"
+        }));
+        assert!(
+            !checks
+                .iter()
+                .any(|check| check["code"] == "adapter_handshake")
+        );
+    };
+    let external_blocker = |report: &Value| {
+        let checks = report["checks"].as_array().unwrap();
+        let external = &report["diagnostics"]["groups"]["external"];
+        assert_eq!(external["failed"], 3);
+        let indices = external["check_indices"].as_array().unwrap();
+        for (index, check) in checks.iter().enumerate() {
+            if check["code"] == CODE {
+                assert!(indices.contains(&Value::from(index)));
+            }
+        }
+        let authorization = &report["diagnostics"]["authorization"];
+        assert_eq!(authorization["eligible"], false);
+        assert!(
+            authorization["blocking_codes"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from(CODE))
+        );
+    };
+
+    let witness = workspace.join("probe-started");
+    let stale_path = repo.repo_root.join("ready-before-drift.json");
+    let baseline = command("check")
+        .args(["--format", "json", "--output"])
+        .arg(&stale_path)
+        .output()
+        .unwrap();
+    assert!(
+        baseline.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&baseline.stdout),
+        String::from_utf8_lossy(&baseline.stderr)
+    );
+    let stale_bytes = fs::read(&stale_path).unwrap();
+    let baseline: Value = serde_json::from_slice(&stale_bytes).unwrap();
+    assert_eq!(baseline["status"], "ready");
+    assert_eq!(baseline["run_created"], false);
+    assert!(baseline["checks"].as_array().unwrap().iter().any(|check| {
+        check["step_path"] == "consume" && check["status"] == "deferred_to_dispatch"
+    }));
+    assert!(fs::read_to_string(&witness).unwrap().contains("started\n"));
+    fs::remove_file(&witness).unwrap();
+    fs::write(
+        repo.home_dir.join("settings.yaml"),
+        "network_policy: {mode: allowlist}\n",
+    )
+    .unwrap();
+
+    for (flags, mode) in [(&[][..], "validation"), (&["--live"][..], "live_readiness")] {
+        for format in [&[][..], &["--format", "plain"][..]] {
+            let output = command("check").args(flags).args(format).output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(text.contains("Status: not_deliverable"), "{text}");
+            assert!(text.contains(&format!("Evaluation mode: {mode}")), "{text}");
+            assert!(text.contains("Validation status: failed"), "{text}");
+            assert!(text.contains(CODE), "{text}");
+            for path in BLOCKED {
+                assert!(text.contains(path), "{text}");
+            }
+            assert!(
+                !text.contains("review exact grants with workflows authorize"),
+                "{text}"
+            );
+            assert!(serde_json::from_slice::<Value>(&output.stdout).is_err());
+        }
+        let report = failed_json(
+            command("check")
+                .args(flags)
+                .args(["--format", "json"])
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(report["evaluation_mode"], mode);
+        check_paths(&report);
+        external_blocker(&report);
+    }
+
+    for full in [false, true] {
+        let output_path = repo.repo_root.join(format!("blocked-{full}.json"));
+        let mut cmd = command("check");
+        cmd.arg("--output").arg(&output_path);
+        if full {
+            cmd.args(["--format", "json"]);
+        }
+        let output = cmd.output().unwrap();
+        let bytes = fs::read(&output_path).unwrap();
+        let report: Value = serde_json::from_slice(&bytes).unwrap();
+        if full {
+            assert_eq!(failed_json(output), report);
+        } else {
+            assert_eq!(output.status.code(), Some(1));
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(text.contains("Status: not_deliverable"), "{text}");
+            assert!(text.contains(CODE), "{text}");
+        }
+        assert_eq!(bytes, serde_json::to_vec(&report).unwrap());
+        assert!(report["fingerprint"].is_string());
+        assert_eq!(report["evaluation_mode"], "live_readiness");
+        check_paths(&report);
+        external_blocker(&report);
+    }
+
+    for (subcommand, run_ref) in [("prepare", "blocked-prepare"), ("run", "blocked-run")] {
+        let report = failed_json(
+            command(subcommand)
+                .args(["--format", "json", "--run-ref", run_ref])
+                .output()
+                .unwrap(),
+        );
+        check_paths(&report);
+        let stale_rejection = failed_json(
+            command(subcommand)
+                .args(["--format", "json", "--run-ref", run_ref, "--readiness-file"])
+                .arg(&stale_path)
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(stale_rejection["status"], "not_deliverable");
+        assert_eq!(stale_rejection["run_created"], false);
+        assert_eq!(stale_rejection["checks"][0]["code"], "readiness_drift");
+        assert_eq!(stale_rejection["checks"][0]["status"], "failed");
+    }
+    assert_eq!(fs::read(&stale_path).unwrap(), stale_bytes);
+
+    let grants = repo.home_dir.join("policy/workflow-authorizations");
+    fs::create_dir_all(&grants).unwrap();
+    let config = repo.home_dir.join("config.yaml");
+    let policy = "version: v1\nruntime:\n  mode: standalone\npolicy:\n  profile: allowlist\n  sources: [workflow-authorizations]\n";
+    fs::write(&config, policy).unwrap();
+    let report = failed_json(
+        command("authorize")
+            .args(["--approve", "--format", "json"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(report["status"], "blocked");
+    assert_eq!(report["run_created"], false);
+    assert!(
+        report["diagnostics"]["authorization"]["missing_capabilities"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(report["readiness"]["status"], "not_deliverable");
+    assert_eq!(report["readiness"]["validation_status"], "failed");
+    assert_eq!(report["readiness"]["run_created"], false);
+    external_blocker(&report["readiness"]);
+    assert_eq!(
+        report["diagnostics"]["authorization"]["blocking_codes"],
+        report["readiness"]["diagnostics"]["authorization"]["blocking_codes"]
+    );
+    let output = command("authorize").arg("--approve").output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("No grants written"), "{text}");
+    assert!(text.contains(CODE), "{text}");
+    assert_eq!(fs::read_to_string(config).unwrap(), policy);
+    assert_eq!(fs::read_dir(grants).unwrap().count(), 0);
+    assert!(context.runs_list().unwrap().is_empty());
+    assert!(!witness.exists(), "a blocked command started a plugin");
+}
