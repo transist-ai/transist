@@ -502,10 +502,17 @@ This is a local trust-store lifecycle operation, not historical revocation. It a
 
 ### `runs evidence export <run-id>`
 
-Reads the run's persisted `state.json` and `provenance.json` and renders a read-only evidence summary.
+Exports read-only evidence for the selected run and its validated descendants.
 
-- Plain output is markdown for operator review or attachment.
-- `--format json` returns the same summary as structured JSON plus the rendered markdown body.
+- Plain output includes the run-local transfer ledger, the run-tree transfer
+  report, reconstructed approvals, and recorded sign-off skips.
+- `--format json` returns the selected run's `provenance`, the rendered
+  `markdown`, and `run_tree_transfer_summary`. The latter matches
+  [`runs show --transfers`](#runs-show-run-id---transfers) exactly.
+- An unreadable child can yield a partial export. The Markdown marks its gate
+  evidence as unavailable. An unusable selected run or selected provenance
+  fails the export. Failure to verify a required signed receipt also fails
+  the export, including for a descendant.
 
 ### `runs snapshot export <run-id>`
 
@@ -700,6 +707,65 @@ directory. The TUI `o` action opens the displayed absolute path. When local path
 context is unavailable, details show `path unavailable` and do not offer a
 relative path for opening. Companion HTTP responses retain host-independent
 relative locators and content links.
+
+### `runs show <run-id> --transfers`
+
+Reports recorded external-provider dispatches for the selected run and its
+descendants. Selecting a child limits the report to that subtree. JSON is the
+default; `--format plain` renders the same report as Markdown. YAML is not
+supported. Do not combine `--transfers` with `--failed`, `--success`, `--all`,
+or `--tui`.
+
+```bash
+transist runs show root --transfers
+transist --format plain runs show root --transfers
+transist --format json runs evidence export root
+```
+
+The report contains:
+
+| Field | Meaning |
+| --- | --- |
+| `run_id` | The selected run. |
+| `direct_count`, `descendant_count`, `total_count` | Valid transfer files for the selected run, its descendants, and both combined. Each valid retry file counts separately. |
+| `completeness` | `complete` if recording was enabled for every included run and the report found no gaps; otherwise `partial`. |
+| `runs[]` | `run_id`, `parent_run_id`, `recording_mode`, and `recorded_count`. The selected run comes first with a `null` parent. |
+| `dispatches[]` | `run_id`, `step_id`, `execution`, `plugin_id`, `action`, and run-relative `evidence_path`. Plugin and action come from the matching saved execution request when available. |
+| `gaps[]` | `run_id`, `step_id`, `execution`, `source`, and `code`. Rejected links are reported against the parent. |
+
+Unavailable fields are `null`; lists are always arrays. `recording_mode` comes
+from saved trusted-execution and local-only flags in state and provenance.
+If state and provenance disagree on either flag, the mode is `unknown`.
+Otherwise it is `enabled` if either flag is true, `disabled` if both are
+explicitly false, and `unknown` if neither condition holds. The flags
+describe saved run mode, not mode changes during individual attempts.
+
+| Gap codes | Meaning |
+| --- | --- |
+| `recording_disabled`, `recording_unknown`, `mode_conflict` | Recording was disabled or unknown, saved flags disagree, or a valid file conflicts with disabled or local-only mode. |
+| `missing_record`, `unreadable_record`, `invalid_record`, `pending_sync` | A record is absent, unreadable, invalid, or blocked by pending recipe synchronization. |
+| `link_conflict` | A reported child link cannot be used. |
+| `not_finalized` | The run is not terminal or its provenance has no finalization timestamp. |
+| `missing_file`, `invalid_file`, `ledger_mismatch` | A referenced transfer file is missing, a file or path is invalid, or the run-local ledger differs from the observed files. |
+
+The `source` is `locator`, `state`, `recipe`, `execution`, `child_link`,
+`provenance`, `transfer_file`, or `recording`. A partial report exits zero.
+An unusable selected locator or state, or pending recipe synchronization
+for the selected run, exits nonzero. Missing or invalid selected provenance
+is a gap in `runs show --transfers`.
+
+For example:
+
+| Saved evidence | Direct / descendant / total | Report |
+| --- | --- | --- |
+| `root` has no dispatches; `child` recorded two | 0 / 2 / 2 | `complete` when both have recording enabled and no gaps. |
+| A zero-count `sibling` has recording disabled | 0 / 2 / 2 | `partial`; the sibling has `recording_disabled`. |
+| The two-dispatch `child` becomes unreadable | 0 / 0 / 0 | `partial`; the child is listed with `unknown` recording. |
+| A finalized local-only run has no dispatches | 0 / 0 / 0 | `complete` when it has no gaps; recording was enabled. |
+
+The report checks saved evidence. It does not measure delivery, transport
+bytes, or other network traffic. See
+[Run Provenance and Evidence](known-limitations.md#run-provenance-and-evidence).
 
 ### `runs tail <run-id>`
 
