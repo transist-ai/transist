@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 use transist_core::FailureRecord;
 use transist_core::PersistedRunRecord;
 use transist_core::ports::{
@@ -63,12 +64,59 @@ impl LocalStorageConfig {
 #[derive(Debug)]
 pub struct LocalRunStore {
     pub(crate) config: LocalStorageConfig,
+    inspection: Option<InspectionAnchor>,
+}
+
+#[derive(Debug)]
+struct InspectionAnchor {
+    run_id: String,
+    anchor: Arc<AnchoredDir>,
 }
 
 impl LocalRunStore {
     /// Creates a local run store.
     pub fn new(config: LocalStorageConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            inspection: None,
+        }
+    }
+
+    /// Rebuilds approval evidence from this run's anchored, read-only records.
+    ///
+    /// Rejects pending recipe synchronization and propagates validation errors.
+    pub fn inspect_approval_provenance(
+        &self,
+        evidence: &crate::inspection::RunEvidenceRead,
+    ) -> Result<Vec<transist_core::RunApprovalProvenance>> {
+        anyhow::ensure!(
+            self.config.root == evidence.home,
+            "inspection home mismatch"
+        );
+        evidence.ensure_sync_complete()?;
+        let inspection = Self {
+            config: self.config.clone(),
+            inspection: Some(InspectionAnchor {
+                run_id: evidence.state.run_id.clone(),
+                anchor: Arc::clone(&evidence.anchor),
+            }),
+        };
+        let result = transist_core::collect_approval_provenance(&inspection, &evidence.state);
+        evidence.ensure_sync_complete()?;
+        result
+    }
+
+    fn inspection_anchor(&self, run_id: &str) -> Result<Option<&AnchoredDir>> {
+        match &self.inspection {
+            Some(inspection) => {
+                anyhow::ensure!(
+                    inspection.run_id == run_id,
+                    "inspection run identity mismatch"
+                );
+                Ok(Some(&inspection.anchor))
+            }
+            None => Ok(None),
+        }
     }
 
     fn run_root(&self, run_id: &str) -> Result<PathBuf> {
@@ -398,6 +446,26 @@ impl RunStorePort for LocalRunStore {
         run_id: &str,
         request_id: &str,
     ) -> Result<Option<Vec<u8>>> {
+        if let Some(anchor) = self.inspection_anchor(run_id)? {
+            transist_protocol::validate_identifier(
+                transist_protocol::IdentifierKind::RunRef,
+                request_id,
+            )?;
+            let path = std::path::Path::new("gates")
+                .join("accepted")
+                .join(format!("{request_id}.json"));
+            return match anchor.read_regular(&path) {
+                Ok(raw) => Ok(Some(raw)),
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    Ok(None)
+                }
+                Err(error) => Err(error),
+            };
+        }
         let path = accepted_gate_decision_path(&self.config.root, run_id, request_id)?;
         match read_regular_file_no_follow(&path) {
             Ok(raw) => Ok(Some(raw)),
@@ -1002,6 +1070,36 @@ impl RunStorePort for LocalRunStore {
         step_id: &str,
         execution: u32,
     ) -> Result<Option<transist_core::StepExecutionRecord>> {
+        if let Some(anchor) = self.inspection_anchor(run_id)? {
+            transist_protocol::validate_identifier(
+                transist_protocol::IdentifierKind::StepId,
+                step_id,
+            )?;
+            anyhow::ensure!(execution > 0, "execution ordinal must be positive");
+            let path = std::path::Path::new(STEP_EXECUTIONS_DIR)
+                .join(step_id)
+                .join(format!("execution_{execution:03}.json"));
+            let raw = match anchor.read_regular(&path) {
+                Ok(raw) => raw,
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            };
+            let record: transist_core::StepExecutionRecord = serde_json::from_slice(&raw)?;
+            anyhow::ensure!(
+                record.run_id == run_id
+                    && record.step_id == step_id
+                    && record.execution == execution,
+                "execution record identity mismatch"
+            );
+            self.validate_loaded_document_execution(&record)?;
+            return Ok(Some(record));
+        }
         self.recover_recipe_sync(run_id)?;
         let path = self.step_execution_path(run_id, step_id, execution)?;
         if !path.exists() {
@@ -1079,6 +1177,11 @@ impl RunStorePort for LocalRunStore {
     }
 
     fn load_recipe_snapshot(&self, run_id: &str) -> Result<String> {
+        if let Some(anchor) = self.inspection_anchor(run_id)? {
+            return Ok(String::from_utf8(
+                anchor.read_regular(std::path::Path::new("recipe.yaml"))?,
+            )?);
+        }
         self.recover_recipe_sync(run_id)?;
         let path = self.recipe_path(run_id)?;
         std::fs::read_to_string(&path)

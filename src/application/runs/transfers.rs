@@ -15,6 +15,8 @@ use transist_storage_local::run_paths::{
     CONTAINED_RUNS_DIR_NAME, RUN_DIR_PREFIX, RunLocator, load_run_locator, run_dir_name,
 };
 
+pub(super) mod markdown;
+
 /// Recorded external dispatches and evidence gaps for one selected run tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunTreeTransferSummary {
@@ -596,4 +598,4 @@ impl From<EvidenceReadSource> for TransferGapSource {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

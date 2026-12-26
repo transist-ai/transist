@@ -20,7 +20,11 @@ fn edit_json(path: &Path, edit: impl FnOnce(&mut Value)) {
 
 // Each run has a published locator, a digest-pinned synthetic recipe and v1
 // provenance. Children are physically nested and carry explicit lineage.
-fn run(home: &Path, id: &str, parent: Option<(&str, &Path)>) -> PathBuf {
+pub(in crate::application::runs) fn run(
+    home: &Path,
+    id: &str,
+    parent: Option<(&str, &Path)>,
+) -> PathBuf {
     let relative = match parent {
         Some((_, root)) => root
             .strip_prefix(home.join("runs"))

@@ -14,7 +14,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use transist_core::{PersistedRunRecord, RunProvenanceRecord, StepExecutionRecord};
 use transist_protocol::{IdentifierKind, Recipe, validate_identifier};
 
@@ -107,7 +108,8 @@ pub struct ExecutionReadIssue {
 /// siblings available for inspection.
 #[derive(Debug)]
 pub struct RunEvidenceRead {
-    anchor: AnchoredDir,
+    pub(crate) anchor: Arc<AnchoredDir>,
+    pub(crate) home: PathBuf,
     /// Validated published locator.
     pub locator: RunLocator,
     /// Validated run state.
@@ -126,6 +128,12 @@ pub struct RunEvidenceRead {
     pub issues: Vec<ExecutionReadIssue>,
 }
 
+impl RunEvidenceRead {
+    pub(crate) fn ensure_sync_complete(&self) -> Result<(), EvidenceReadError> {
+        ensure_sync_complete(&self.anchor)
+    }
+}
+
 impl LocalInspectionStore {
     /// Reads one published run without recovery or changes to its files.
     pub fn read_run_evidence(&self, run_id: &str) -> Result<RunEvidenceRead, EvidenceReadError> {
@@ -140,7 +148,7 @@ impl LocalInspectionStore {
                 code: EvidenceReadCode::InvalidRecord,
             }
         })?);
-        let anchor = AnchoredDir::open(&path).map_err(locator_error)?;
+        let anchor = Arc::new(AnchoredDir::open(&path).map_err(locator_error)?);
         ensure_sync_complete(&anchor)?;
 
         let state_path = Path::new(STATE_JSON);
@@ -169,6 +177,7 @@ impl LocalInspectionStore {
         ensure_sync_complete(&anchor)?;
         Ok(RunEvidenceRead {
             anchor,
+            home: self.root.clone(),
             locator,
             state,
             state_mode,

@@ -300,6 +300,7 @@ fn gate_evidence_export_reverifies_receipt_on_each_read() {
     let signed = sign_gate(&f, &raw, transist::GateOutcome::Approved);
     f.ctx.record_signed_gate_decision(&signed).unwrap();
     assert_eq!(f.resume(), "success");
+    let before = gate_split_version_snapshot(&f.home);
     assert!(
         f.ctx
             .run_evidence_export("run")
@@ -307,6 +308,7 @@ fn gate_evidence_export_reverifies_receipt_on_each_read() {
             .markdown
             .contains("verified sign-off")
     );
+    assert_eq!(gate_split_version_snapshot(&f.home), before);
     let path = fs::read_dir(f.run_root().join("gates/accepted"))
         .unwrap()
         .next()
@@ -314,17 +316,130 @@ fn gate_evidence_export_reverifies_receipt_on_each_read() {
         .unwrap()
         .path();
     fs::remove_file(&path).unwrap();
+    let before = gate_split_version_snapshot(&f.home);
     let error = f.ctx.run_evidence_export("run").unwrap_err();
     assert!(
         format!("{error:#}").contains("missing receipt"),
         "{error:#}"
     );
+    assert_eq!(gate_split_version_snapshot(&f.home), before);
     fs::write(&path, b"{}").unwrap();
+    let before = gate_split_version_snapshot(&f.home);
     let error = f.ctx.run_evidence_export("run").unwrap_err();
     assert!(
         format!("{error:#}").contains("invalid signed gate receipt"),
         "{error:#}"
     );
+    assert_eq!(gate_split_version_snapshot(&f.home), before);
+}
+
+fn gate_evidence_export_signed_child() -> (Fixture, String) {
+    let f = Fixture::governed();
+    let steps =
+        "  - id: review\n    control: control.gate.signoff\n    with: {gate_id: operator-review}\n";
+    fs::write(
+        f.root.join("child.yaml"),
+        format!("schema: transist.module.v1\nid: child\nversion: 0.1.0\nsteps:\n{steps}"),
+    )
+    .unwrap();
+    f.start(
+        "modules: {child: {path: child.yaml}}\n",
+        &("  - id: child\n    module: child\n".to_owned()
+            + &CONSUME.replace(", reviewed_by: review", "")),
+    );
+    let raw = f.ctx.gate_authorization_request("run", None).unwrap();
+    let request: Value = serde_json::from_slice(&raw).unwrap();
+    let child_id = request["run_id"].as_str().unwrap().to_owned();
+    assert_ne!(child_id, "run");
+    let signed = sign_gate(&f, &raw, transist::GateOutcome::Approved);
+    f.ctx.record_signed_gate_decision(&signed).unwrap();
+    assert_eq!(f.resume(), "success");
+    (f, child_id)
+}
+
+#[test]
+fn gate_evidence_export_nested_signed_receipt_is_always_verified() {
+    let (f, child_id) = gate_evidence_export_signed_child();
+    let child = f.ctx.run_root(&child_id).unwrap();
+    let before = gate_split_version_snapshot(&f.home);
+    let export = f.ctx.run_evidence_export("run").unwrap();
+    assert!(export.markdown.contains("verified sign-off"));
+    let json = serde_json::to_value(&export).unwrap();
+    assert_eq!(json["run_tree_transfer_summary"]["run_id"], "run");
+    assert_eq!(gate_split_version_snapshot(&f.home), before);
+
+    let receipt = fs::read_dir(child.join("gates/accepted"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::remove_file(&receipt).unwrap();
+    let before = gate_split_version_snapshot(&f.home);
+    let error = f.ctx.run_evidence_export("run").unwrap_err();
+    assert!(
+        format!("{error:#}").contains("missing receipt"),
+        "{error:#}"
+    );
+    assert_eq!(gate_split_version_snapshot(&f.home), before);
+
+    fs::write(&receipt, b"{}").unwrap();
+    let before = gate_split_version_snapshot(&f.home);
+    let error = f.ctx.run_evidence_export("run").unwrap_err();
+    assert!(
+        format!("{error:#}").contains("invalid signed gate receipt"),
+        "{error:#}"
+    );
+    assert_eq!(gate_split_version_snapshot(&f.home), before);
+}
+
+#[test]
+fn gate_evidence_export_rebuilds_child_approval_without_provenance() {
+    let (f, child_id) = gate_evidence_export_signed_child();
+    let child = f.ctx.run_root(&child_id).unwrap();
+    fs::remove_file(child.join("provenance.json")).unwrap();
+    let before = gate_split_version_snapshot(&f.home);
+    let export = f.ctx.run_evidence_export("run").unwrap();
+    assert!(export.markdown.contains("verified sign-off"));
+    let json = serde_json::to_value(&export).unwrap();
+    let summary = &json["run_tree_transfer_summary"];
+    assert_eq!(summary["completeness"], "partial");
+    assert!(
+        summary["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|gap| { gap["run_id"] == child_id && gap["source"] == "provenance" })
+    );
+    assert_eq!(gate_split_version_snapshot(&f.home), before);
+}
+
+#[test]
+fn gate_evidence_export_marks_unreadable_child_gate_evidence() {
+    let (f, child_id) = gate_evidence_export_signed_child();
+    let child = f.ctx.run_root(&child_id).unwrap();
+    fs::write(child.join("state.json"), b"{").unwrap();
+    let before = gate_split_version_snapshot(&f.home);
+    let export = f.ctx.run_evidence_export("run").unwrap();
+    assert!(export.markdown.contains("Gate evidence unavailable"));
+    let json = serde_json::to_value(&export).unwrap();
+    let summary = &json["run_tree_transfer_summary"];
+    assert_eq!(summary["completeness"], "partial");
+    assert!(
+        summary["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|run| { run["run_id"] == child_id && run["recording_mode"] == "unknown" })
+    );
+    assert!(
+        summary["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|gap| { gap["run_id"] == child_id && gap["source"] == "state" })
+    );
+    assert_eq!(gate_split_version_snapshot(&f.home), before);
 }
 
 #[test]
