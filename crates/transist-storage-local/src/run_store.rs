@@ -1618,7 +1618,7 @@ fn collect_external_transfer_evidence(
     Ok(())
 }
 
-fn bytes_digest(bytes: &[u8]) -> String {
+pub(crate) fn bytes_digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
