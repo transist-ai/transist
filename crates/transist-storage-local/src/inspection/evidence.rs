@@ -18,6 +18,11 @@ use std::path::Path;
 use transist_core::{PersistedRunRecord, RunProvenanceRecord, StepExecutionRecord};
 use transist_protocol::{IdentifierKind, Recipe, validate_identifier};
 
+mod transfers;
+pub use transfers::{
+    RecordedTransferDispatch, TransferFileIssue, TransferFileIssueCode, TransferFileScan,
+};
+
 const RECIPE: &str = "recipe.yaml";
 const SYNC_INTENT: &str = ".recipe-sync.intent.json";
 
@@ -102,6 +107,7 @@ pub struct ExecutionReadIssue {
 /// siblings available for inspection.
 #[derive(Debug)]
 pub struct RunEvidenceRead {
+    anchor: AnchoredDir,
     /// Validated published locator.
     pub locator: RunLocator,
     /// Validated run state.
@@ -162,6 +168,7 @@ impl LocalInspectionStore {
         let (executions, issues) = read_executions(&anchor, &state);
         ensure_sync_complete(&anchor)?;
         Ok(RunEvidenceRead {
+            anchor,
             locator,
             state,
             state_mode,
@@ -409,3 +416,5 @@ fn read_step_executions(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transfer_tests;
