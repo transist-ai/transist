@@ -110,8 +110,10 @@ pub use application::plugins::PluginUninstallError;
 pub use application::runs::{
     ActiveRunCancellation, CapabilityPolicyHint, GateDecision, GateDecisionInput, PrepareReport,
     RunCancellationRequest, RunCancellationTarget, RunCapabilityReport, RunEvidenceExport,
-    RunRecipeSyncReport, RunReport, StepReport, resolve_cancellation_target_in_home,
-    resolve_gate_actor_identity_in_home,
+    RunRecipeSyncReport, RunReport, RunTransferDispatch, RunTransferGap, RunTransferRow,
+    RunTreeTransferSummary, StepReport, TransferCompleteness, TransferGapCode, TransferGapSource,
+    TransferRecordingMode, resolve_cancellation_target_in_home,
+    resolve_gate_actor_identity_in_home, run_tree_transfer_summary,
 };
 pub use application::workflows::{
     AuthoredWorkflowValidation, BoundWorkflowValidation, InstalledWorkflow, ValidationCheck,

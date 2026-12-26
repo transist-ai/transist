@@ -8,7 +8,8 @@ use transist_protocol::{KernelValue, RuntimeEvent};
 use super::{
     ActiveRunCancellation, GateDecision, GateDecisionInput, GateDecisionReport,
     RunCancellationRequest, RunCapabilityReport, RunEvidenceExport, RunRecipeSyncReport, RunReport,
-    RunTreeLeaseRecord, decide_gate_in_home_with_cache, record_gate_decision_in_home_with_cache,
+    RunTreeLeaseRecord, RunTreeTransferSummary, decide_gate_in_home_with_cache,
+    record_gate_decision_in_home_with_cache,
 };
 
 /// Run lifecycle, gate decision, and cancellation operations.
@@ -384,6 +385,11 @@ impl RunService {
     /// Loads stored run state for a single run.
     pub fn runs_show(&self, run_id: &str) -> Result<KernelValue> {
         super::runs_show_in_home(&self.home_dir, run_id)
+    }
+
+    /// Inspects recorded external transfers for one run and its descendants.
+    pub fn run_tree_transfer_summary(&self, run_id: &str) -> Result<RunTreeTransferSummary> {
+        super::run_tree_transfer_summary(&self.home_dir, run_id)
     }
 
     /// Returns up to `limit` latest runtime events for a run.

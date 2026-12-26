@@ -13,7 +13,7 @@ use transist_storage_local::{
 use crate::application;
 use crate::application::runs::{
     GateDecisionInput, PrepareReport, RunCancellationRequest, RunEvidenceExport, RunReport,
-    RunTreeLeaseRecord,
+    RunTreeLeaseRecord, RunTreeTransferSummary,
 };
 use crate::{
     InstalledPlugin, InstalledWorkflow, PluginInstallReport, PluginManifest, PreflightReport,
@@ -977,6 +977,10 @@ impl TransistContext {
     /// Loads stored run state for a single run.
     pub fn runs_show(&self, run_id: &str) -> Result<transist_protocol::KernelValue> {
         self.runs.runs_show(run_id)
+    }
+    /// Inspects recorded external transfers for one run and its descendants.
+    pub fn run_tree_transfer_summary(&self, run_id: &str) -> Result<RunTreeTransferSummary> {
+        self.runs.run_tree_transfer_summary(run_id)
     }
     /// Returns up to `limit` latest runtime events for a run.
     pub fn runs_tail(
