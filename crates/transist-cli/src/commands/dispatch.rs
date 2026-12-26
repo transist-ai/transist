@@ -1404,8 +1404,17 @@ pub(crate) fn dispatch(
                     success,
                     all,
                     tui,
+                    transfers,
                 } => {
-                    if tui {
+                    if transfers {
+                        let summary = context.run_tree_transfer_summary(&run_id)?;
+                        let command = format!("transist runs show {run_id} --transfers");
+                        if matches!(output_format, Some(CliOutputFormat::Plain)) {
+                            emit_text_output(prompt, &command, &summary.render_markdown())?;
+                        } else {
+                            emit_json_output(prompt, &command, &summary)?;
+                        }
+                    } else if tui {
                         crate::ui::watch::run_runs_watch(&context, &run_id)?;
                     } else {
                         let filter = resolve_runs_show_step_filter(failed, success);

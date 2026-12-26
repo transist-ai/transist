@@ -112,6 +112,26 @@ jq -e '.last_result.output.gate_id == "review-gate"' "$request_json_path" >/dev/
 (cd "$work_root/review" && submit_decision "$approve_run_id" approved lgtm)
 python3 "$REPO_ROOT/.agents/testing/manual_gate_wait.py" \
   "$TRANSIST_HOME/runs/run_${approve_run_id}" approved lgtm --expected-status success
+# Provenance finalization can commit just after terminal state.
+approval_provenance="$TRANSIST_HOME/runs/run_${approve_run_id}/provenance.json"
+for (( attempt = 0; attempt < 300; attempt++ )); do
+  if jq -e '.finalized_at_ms != null' "$approval_provenance" >/dev/null; then
+    break
+  fi
+  sleep 0.1
+done
+jq -e '.finalized_at_ms != null' "$approval_provenance" >/dev/null
+transfer_report="$("$TRANSIST_BIN" --home "$TRANSIST_HOME" runs show "$approve_run_id" --transfers)"
+evidence_report="$("$TRANSIST_BIN" --home "$TRANSIST_HOME" --format json runs evidence export "$approve_run_id")"
+jq -e --arg run_id "$approve_run_id" --argjson report "$transfer_report" '
+  .run_tree_transfer_summary == $report
+  and $report.completeness == "complete"
+  and $report.runs == [{run_id: $run_id, parent_run_id: null, recording_mode: "enabled", recorded_count: 0}]
+  and $report.direct_count == 0 and $report.descendant_count == 0 and $report.total_count == 0
+  and $report.dispatches == []
+  and .provenance.local_only_mode == true
+  and any(.provenance.approval_summary[]; .gate_id == "review-gate" and .decision == "approved")
+' <<< "$evidence_report" >/dev/null
 
 # Step 3 -- Reject path
 reject_run_id="gate-reject-$(now_ms)"

@@ -470,7 +470,8 @@ pub enum RunsSubcommand {
     /// Show persisted run details.
     ///
     /// Emits JSON by default. Use `--tui` for the fullscreen inspector or
-    /// `--failed` / `--success` to filter step results.
+    /// `--failed` / `--success` to filter step results. Use `--transfers`
+    /// for the run-tree transfer report.
     Show {
         /// Run id to inspect.
         run_id: String,
@@ -486,6 +487,9 @@ pub enum RunsSubcommand {
         /// Open the unified fullscreen run-inspection TUI instead of emitting JSON.
         #[arg(long, conflicts_with_all = ["failed", "success", "all"])]
         tui: bool,
+        /// Report recorded external dispatches for the run and its descendants.
+        #[arg(long, conflicts_with_all = ["failed", "success", "all", "tui"])]
+        transfers: bool,
     },
     /// Print recent or live event output for a run.
     Tail {
@@ -2305,6 +2309,7 @@ mod tests {
                     success: false,
                     all: false,
                     tui: false,
+                    transfers: false,
                 }
             }) if run_id == "run-1"
         ));
@@ -2323,6 +2328,7 @@ mod tests {
                     success: false,
                     all: false,
                     tui: false,
+                    transfers: false,
                 }
             }) if run_id == "run-1"
         ));
@@ -2341,6 +2347,7 @@ mod tests {
                     success: true,
                     all: false,
                     tui: false,
+                    transfers: false,
                 }
             }) if run_id == "run-1"
         ));
@@ -2359,6 +2366,7 @@ mod tests {
                     success: false,
                     all: true,
                     tui: false,
+                    transfers: false,
                 }
             }) if run_id == "run-1"
         ));
@@ -2378,6 +2386,28 @@ mod tests {
             Cli::try_parse_from(["transist", "runs", "show", "run-1", "--success", "--all"])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn parse_runs_show_command_with_transfers() {
+        let parsed = Cli::try_parse_from(["transist", "runs", "show", "run-1", "--transfers"])
+            .expect("parse transfers");
+        assert!(matches!(
+            parsed.command,
+            Some(Commands::Runs {
+                command: RunsSubcommand::Show {
+                    transfers: true,
+                    ..
+                }
+            })
+        ));
+        for conflict in ["--failed", "--success", "--all", "--tui"] {
+            assert!(
+                Cli::try_parse_from(["transist", "runs", "show", "run-1", "--transfers", conflict])
+                    .is_err(),
+                "--transfers must conflict with {conflict}"
+            );
+        }
     }
 
     #[test]
