@@ -90,9 +90,9 @@ impl<'de> Deserialize<'de> for NetworkPolicy {
             tls_required: raw.tls_required,
             max_redirects: raw.max_redirects,
         };
-        policy
-            .validate_managed()
-            .map_err(serde::de::Error::custom)?;
+        policy.validate_managed().map_err(|error| {
+            serde::de::Error::custom(format!("managed_egress_invalid: {error}"))
+        })?;
         Ok(policy)
     }
 }
@@ -139,6 +139,22 @@ impl NetworkPolicy {
         Ok(())
     }
 
+    /// Returns the reviewed destinations in DNS name, then numeric port order.
+    /// Other modes and invalid policies have no managed destinations.
+    pub fn managed_pairs(&self) -> Vec<(String, u16)> {
+        if self.mode != NetworkAccessMode::Managed || self.validate_managed().is_err() {
+            return Vec::new();
+        }
+        let mut pairs = Vec::with_capacity(self.allow_hosts.len() * self.allow_ports.len());
+        for host in &self.allow_hosts {
+            for port in &self.allow_ports {
+                pairs.push((host.clone(), *port));
+            }
+        }
+        pairs.sort_unstable();
+        pairs
+    }
+
     /// Returns true when the policy is the builtin default.
     pub fn is_default(&self) -> bool {
         self.mode == NetworkAccessMode::Any
@@ -151,7 +167,7 @@ impl NetworkPolicy {
     /// Resolves the effective policy for one step.
     ///
     /// `mode` uses whole-policy replacement (step > workflow > global > builtin).
-    /// The allow lists are merged additively across all levels with duplicates
+    /// A managed step uses only its sorted lists. Other modes merge lists with duplicates
     /// removed while preserving first-seen order. `tls_required` and
     /// `max_redirects` follow the most-specific replacement policy source.
     pub fn resolve(
@@ -159,6 +175,12 @@ impl NetworkPolicy {
         workflow: Option<&Self>,
         step: Option<&Self>,
     ) -> (Self, NetworkPolicySource) {
+        if let Some(policy) = step.filter(|p| p.mode == NetworkAccessMode::Managed) {
+            let mut effective = policy.clone();
+            effective.allow_hosts.sort_unstable();
+            effective.allow_ports.sort_unstable();
+            return (effective, NetworkPolicySource::Step);
+        }
         let (base, source) = if let Some(policy) = step {
             (policy, NetworkPolicySource::Step)
         } else if let Some(policy) = workflow {

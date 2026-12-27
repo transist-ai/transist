@@ -249,3 +249,232 @@ fn network_policy_birth_uses_pinned_source_instead_of_changed_settings() {
     );
     assert_eq!(invocations[1].request.policy["network"]["source"], "step");
 }
+
+fn managed_policy() -> NetworkPolicy {
+    NetworkPolicy {
+        mode: NetworkAccessMode::Managed,
+        allow_hosts: vec![
+            "zeta.example.test".to_string(),
+            "alpha.example.test".to_string(),
+        ],
+        allow_ports: vec![8443, 443],
+        tls_required: true,
+        ..NetworkPolicy::default()
+    }
+}
+
+fn managed_invoke(id: &str, adapter: AdapterKind) -> RecipeStep {
+    let mut step = invoke_external_step(id, adapter, "fixture", "echo", BTreeMap::new());
+    step.network_policy = Some(managed_policy());
+    step
+}
+
+fn bind_for_managed_pinning(home: &Path, workspace: &Path, definition: &Recipe) -> Result<Recipe> {
+    transist_core::bind_and_materialize_recipe(
+        home,
+        workspace,
+        definition,
+        BTreeMap::new(),
+        false,
+        &DefaultHomeSettings,
+        &TestPluginMetadata,
+    )
+    .map(|bound| bound.recipe)
+}
+
+fn assert_managed_pinning_error(home: &Path, workspace: &Path, definition: &Recipe, site: &str) {
+    let error = bind_for_managed_pinning(home, workspace, definition)
+        .expect_err("invalid managed policy must fail at binding");
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("managed_egress_invalid") && message.contains(site),
+        "expected managed_egress_invalid for {site}: {message}"
+    );
+}
+
+#[test]
+fn managed_pinning_sorts_exact_pairs_on_root_nested_and_cleanup_invokes() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let home = tempfile::tempdir().expect("home");
+    let mut consumer = managed_invoke("consume", AdapterKind::Mcp);
+    consumer.with.insert(
+        "message".to_string(),
+        KernelValue::String("{{inputs.message}}".to_string()),
+    );
+    let mut child = recipe_with_inputs(
+        "child",
+        BTreeMap::from([(
+            "message".to_string(),
+            RecipeInputSpec {
+                value_type: "string".to_string(),
+                required: true,
+                default: None,
+                description: None,
+            },
+        )]),
+        vec![consumer],
+        None,
+    );
+    child.cleanup.push(RecipeCleanupStep {
+        when: vec![CleanupTrigger::Failed],
+        step: managed_invoke("child_cleanup", AdapterKind::Process),
+    });
+    let mut definition = recipe(
+        "root",
+        vec![
+            managed_invoke("produce", AdapterKind::Process),
+            subflow_step_with_with(
+                "nested",
+                child,
+                BTreeMap::from([(
+                    "message".to_string(),
+                    KernelValue::String("{{steps.produce.out.message}}".to_string()),
+                )]),
+            ),
+        ],
+        None,
+    );
+    definition.cleanup.push(RecipeCleanupStep {
+        when: vec![CleanupTrigger::Success],
+        step: managed_invoke("root_cleanup", AdapterKind::Mcp),
+    });
+
+    let pinned = bind_for_managed_pinning(home.path(), workspace.path(), &definition)
+        .expect("bind managed invokes without launching");
+    let StepExecutionDescriptor::Subflow { recipe: child } = &pinned.steps[1].execution else {
+        panic!("expected embedded recipe");
+    };
+    let pairs = [
+        ("alpha.example.test".to_string(), 443),
+        ("alpha.example.test".to_string(), 8443),
+        ("zeta.example.test".to_string(), 443),
+        ("zeta.example.test".to_string(), 8443),
+    ];
+    for step in [
+        &pinned.steps[0],
+        &child.steps[0],
+        &child.cleanup[0].step,
+        &pinned.cleanup[0].step,
+    ] {
+        let policy = &step.effective_network_policy;
+        assert_eq!(
+            step.effective_network_policy_source,
+            Some(NetworkPolicySource::Step),
+            "{}",
+            step.id
+        );
+        assert_eq!(policy.mode, NetworkAccessMode::Managed, "{}", step.id);
+        assert_eq!(
+            policy.allow_hosts,
+            ["alpha.example.test", "zeta.example.test"],
+            "{}",
+            step.id
+        );
+        assert_eq!(policy.allow_ports, [443, 8443], "{}", step.id);
+        assert_eq!(policy.managed_pairs(), pairs, "{}", step.id);
+        assert!(policy.tls_required, "{}", step.id);
+    }
+
+    let snapshot = yaml_serde::to_string(&pinned).expect("serialize pinned recipe");
+    let persisted = yaml_serde::from_str(&snapshot).expect("read pinned recipe");
+    write_network_default(home.path(), "none");
+    let rebound = bind_for_managed_pinning(home.path(), workspace.path(), &persisted)
+        .expect("changed home defaults must not invalidate pinned invokes");
+    assert_eq!(rebound, pinned);
+    assert_managed_pinning_error(home.path(), workspace.path(), &definition, "produce");
+
+    let mut widened = rebound;
+    let StepExecutionDescriptor::Subflow { recipe: child } = &mut widened.steps[1].execution else {
+        panic!("expected embedded recipe");
+    };
+    child.cleanup[0]
+        .step
+        .effective_network_policy
+        .allow_hosts
+        .push("inherited.example.test".to_string());
+    assert_managed_pinning_error(
+        home.path(),
+        workspace.path(),
+        &widened,
+        "nested/child_cleanup",
+    );
+}
+
+#[test]
+fn managed_pinning_rejects_invalid_step_scopes() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let home = tempfile::tempdir().expect("home");
+    for mut step in [
+        invoke_external_step(
+            "http",
+            AdapterKind::Http,
+            "fixture",
+            "echo",
+            BTreeMap::new(),
+        ),
+        control_step("control", "control.noop", BTreeMap::new()),
+        subflow_step("call", recipe("leaf", vec![invoke_step("work")], None)),
+    ] {
+        step.network_policy = Some(managed_policy());
+        let path = format!("nested/{}", step.id);
+        let child = recipe("child", vec![step], None);
+        let definition = recipe("root", vec![subflow_step("nested", child)], None);
+        assert_managed_pinning_error(home.path(), workspace.path(), &definition, &path);
+    }
+}
+
+#[test]
+fn managed_pinning_rejects_managed_default_scopes() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let home = tempfile::tempdir().expect("home");
+    let mut definition = recipe("root", vec![invoke_step("work")], None);
+    definition.network_policy = Some(managed_policy());
+    assert_managed_pinning_error(home.path(), workspace.path(), &definition, "default");
+
+    let definition = recipe("root", vec![subflow_step("nested", definition)], None);
+    assert_managed_pinning_error(home.path(), workspace.path(), &definition, "nested/");
+
+    let settings = HomeSettings {
+        network_policy: Some(managed_policy()),
+        ..HomeSettings::default()
+    };
+    std::fs::write(
+        home.path().join("settings.yaml"),
+        yaml_serde::to_string(&settings).expect("serialize home settings"),
+    )
+    .expect("write managed home default");
+    let definition = recipe("root", vec![invoke_step("work")], None);
+    assert_managed_pinning_error(home.path(), workspace.path(), &definition, "home");
+}
+
+#[test]
+fn managed_pinning_rejects_conflicting_defaults_at_full_cleanup_path() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let home = tempfile::tempdir().expect("home");
+    let inherited = NetworkPolicy {
+        allow_hosts: vec!["inherited.example.test".to_string()],
+        allow_ports: vec![9443],
+        ..NetworkPolicy::default()
+    };
+    let path = "outer/inner/teardown";
+
+    for (root_default, outer_default, inner_default, home_mode) in [
+        (Some(inherited.clone()), None, None, "any"),
+        (None, Some(inherited.clone()), None, "any"),
+        (None, None, Some(inherited), "any"),
+        (None, None, None, "loopback"),
+    ] {
+        let mut inner = recipe("inner", vec![invoke_step("work")], None);
+        inner.network_policy = inner_default;
+        inner.cleanup.push(RecipeCleanupStep {
+            when: vec![CleanupTrigger::Failed],
+            step: managed_invoke("teardown", AdapterKind::Process),
+        });
+        let mut outer = recipe("outer", vec![subflow_step("inner", inner)], None);
+        outer.network_policy = outer_default;
+        let mut definition = recipe("root", vec![subflow_step("outer", outer)], None);
+        definition.network_policy = root_default;
+        write_network_default(home.path(), home_mode);
+        assert_managed_pinning_error(home.path(), workspace.path(), &definition, path);
+    }
+}

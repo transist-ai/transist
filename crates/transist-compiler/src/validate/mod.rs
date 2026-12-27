@@ -7,7 +7,7 @@ mod steps;
 
 use crate::WorkflowDefinitionSnapshot;
 use crate::flow::{FLOW_SCHEMA_V1, Flow, FlowStep, UNDECLARED_PLUGIN_MARKER};
-use crate::settings::load_home_settings;
+use crate::settings::{load_home_settings, reject_managed_network_default};
 use anyhow::{Context, Result, bail};
 use semver::Version;
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,7 +21,7 @@ use transist_plugins::{
 };
 use transist_prerequisites::PrerequisiteSet;
 use transist_prerequisites::validate_prerequisite_set;
-use transist_protocol::WorkspaceAccessMode;
+use transist_protocol::{NetworkAccessMode, WorkspaceAccessMode};
 
 /// Ordered static diagnostics found while validating one authored workflow.
 ///
@@ -88,6 +88,7 @@ pub fn validate_flow(flow: &Flow) -> Result<()> {
         flow,
         &mut Vec::new(),
         PromptValidationMode::Generic,
+        None,
         None,
         None,
         None,
@@ -158,6 +159,7 @@ pub fn validate_flow_in_home(home_dir: &Path, flow: &Flow) -> Result<()> {
         settings.filesystem_policy.as_ref(),
         settings.network_policy.as_ref(),
         None,
+        None,
         false,
     )
 }
@@ -173,6 +175,7 @@ pub(crate) fn validate_flow_snapshot(
         None,
         None,
         Some(snapshot),
+        None,
         false,
     )
 }
@@ -200,6 +203,7 @@ pub fn validate_workflow_snapshot_in_home(
         settings.filesystem_policy.as_ref(),
         settings.network_policy.as_ref(),
         Some(snapshot),
+        None,
         false,
     )
 }
@@ -211,6 +215,7 @@ pub(crate) enum PromptValidationMode<'a> {
     Home(&'a Path),
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_flow_internal(
     flow: &Flow,
     stack: &mut Vec<PathBuf>,
@@ -218,13 +223,54 @@ pub(crate) fn validate_flow_internal(
     global_filesystem_policy: Option<&transist_protocol::FilesystemPolicy>,
     global_network_policy: Option<&transist_protocol::NetworkPolicy>,
     snapshot: Option<&WorkflowDefinitionSnapshot>,
+    managed_network_conflict: Option<&str>,
     is_module: bool,
 ) -> Result<()> {
+    reject_managed_network_default(flow.network_policy.as_ref(), "flow.network")?;
+    for (name, profile) in &flow.profiles {
+        reject_managed_network_default(
+            profile.network_policy.as_ref(),
+            &format!("flow.profiles.{name}.network"),
+        )?;
+    }
+    for (idx, step) in flow.steps.iter().enumerate() {
+        if step
+            .network_policy
+            .as_ref()
+            .is_some_and(|policy| policy.mode == NetworkAccessMode::Managed)
+            && let Some(profile) = step
+                .profile
+                .as_ref()
+                .and_then(|name| flow.profiles.get(name))
+            && profile
+                .network_policy
+                .as_ref()
+                .is_some_and(|policy| !policy.is_default())
+        {
+            bail!(
+                "managed_egress_invalid: flow.steps[{idx}] '{}' conflicts with a non-default profile network policy",
+                step.id
+            );
+        }
+    }
     let declared_flow = flow.with_declarations_applied()?;
     transist_plugins::record_validation_work(
         transist_plugins::ValidationWork::DefinitionValidation,
     );
     let flow = &declared_flow;
+    // Keep an ancestor conflict even if a module replaces its inherited policy.
+    let managed_network_conflict = managed_network_conflict
+        .or_else(|| {
+            global_network_policy
+                .filter(|policy| !policy.is_default())
+                .map(|_| "the home network default")
+        })
+        .or_else(|| {
+            flow.network_policy
+                .as_ref()
+                .filter(|policy| !policy.is_default())
+                .map(|_| "an enclosing workflow or module network policy")
+        });
     if !is_module && !flow.outputs.is_empty() {
         bail!("outputs declarations belong to package-local modules");
     }
@@ -351,6 +397,7 @@ pub(crate) fn validate_flow_internal(
                     mode,
                     flow.filesystem_policy.as_ref(),
                     flow.network_policy.as_ref(),
+                    managed_network_conflict,
                     &defined_vars,
                     snapshot,
                 ),
@@ -372,6 +419,7 @@ pub(crate) fn validate_flow_internal(
                     mode,
                     flow.filesystem_policy.as_ref(),
                     flow.network_policy.as_ref(),
+                    managed_network_conflict,
                     &defined_vars,
                     snapshot,
                 ),

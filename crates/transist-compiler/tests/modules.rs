@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::fs;
 use transist_compiler::{
-    capture_workflow_definition, compile_workflow_snapshot, workflow_definition_sha256,
+    capture_workflow_definition, compile_workflow_snapshot, compile_workflow_snapshot_in_home,
+    workflow_definition_sha256,
 };
-use transist_protocol::StepExecutionDescriptor;
+use transist_protocol::{DEFERRED_BINDINGS_KEY, NetworkAccessMode, StepExecutionDescriptor};
 
 fn write(path: &std::path::Path, contents: &str) {
     fs::create_dir_all(path.parent().expect("parent")).expect("create parent");
@@ -60,6 +61,156 @@ fn package_local_module_can_declare_a_nested_module() {
         panic!("parent step must call the child module");
     };
     assert_eq!(child.workflow.id, "root-module-parent-module-child");
+}
+
+const MANAGED_NETWORK: &str = "{mode: managed, allow_hosts: [z.example.com, a.example.com], allow_ports: [8443, 443], tls_required: true}";
+
+fn managed_module_fixture(
+    root: &std::path::Path,
+    root_network: &str,
+    call_network: &str,
+    child_network: &str,
+) -> transist_compiler::WorkflowDefinitionSnapshot {
+    let workflow = root.join("workflow.yaml");
+    write(
+        &workflow,
+        &format!(
+            r#"schema: transist.flow.v1
+id: root
+version: v1
+plugins: {{shell: 0.1.0}}
+{root_network}modules:
+  parent:
+    path: modules/parent.yaml
+steps:
+  - id: parent
+    module: parent
+{call_network}"#
+        ),
+    );
+    write(
+        &root.join("modules/parent.yaml"),
+        "schema: transist.module.v1\nid: parent\nversion: v1\nnetwork: {mode: any}\nmodules:\n  child:\n    path: child.yaml\nsteps:\n  - id: child\n    module: child\n",
+    );
+    write(
+        &root.join("modules/child.yaml"),
+        &format!(
+            r#"schema: transist.module.v1
+id: child
+version: v1
+{child_network}steps:
+  - id: prepare
+    uses: process:shell/echo
+  - id: send
+    uses: process:shell/echo
+    network: {MANAGED_NETWORK}
+    with:
+      args: ['{{{{steps.prepare.out.stdout}}}}']
+cleanup:
+  - id: finish
+    when: [failed]
+    uses: process:shell/echo
+    network: {MANAGED_NETWORK}
+"#
+        ),
+    );
+    capture_workflow_definition(&workflow).expect("capture workflow")
+}
+
+#[test]
+fn managed_nested_invoke_and_cleanup_compile_with_default_scopes() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let snapshot = managed_module_fixture(root.path(), "", "", "");
+    let recipe = compile_workflow_snapshot(&snapshot).expect("compile workflow");
+    let StepExecutionDescriptor::Subflow { recipe: parent } = &recipe.steps[0].execution else {
+        panic!("root step must call the parent module");
+    };
+    let StepExecutionDescriptor::Subflow { recipe: child } = &parent.steps[0].execution else {
+        panic!("parent step must call the child module");
+    };
+    assert!(child.steps[1].with.contains_key(DEFERRED_BINDINGS_KEY));
+    assert_eq!(
+        child.steps[1].network_policy,
+        child.cleanup[0].step.network_policy
+    );
+    assert_eq!(
+        child.steps[1].network_policy.as_ref().unwrap().mode,
+        NetworkAccessMode::Managed
+    );
+}
+
+#[test]
+fn managed_nested_invoke_and_cleanup_reject_non_default_ancestors() {
+    let root = tempfile::tempdir().expect("tempdir");
+    for (root_network, call_network) in [
+        (
+            "network: {mode: any, allow_hosts: [extra.example.com]}\n",
+            "",
+        ),
+        ("", "    network: {mode: any, allow_ports: [443]}\n"),
+    ] {
+        let snapshot = managed_module_fixture(root.path(), root_network, call_network, "");
+        let error = compile_workflow_snapshot(&snapshot).expect_err("non-default ancestor");
+        let message = format!("{error:#}");
+        for expected in [
+            "managed_egress_invalid",
+            "flow.steps[0] 'parent'",
+            "flow.steps[0] 'child'",
+            "flow.steps[1] 'send'",
+            "flow.cleanup[0] 'finish'",
+        ] {
+            assert!(message.contains(expected), "{message}");
+        }
+    }
+}
+
+#[test]
+fn managed_nested_invoke_and_cleanup_reject_non_default_home_policy() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let snapshot = managed_module_fixture(root.path(), "", "", "");
+    let home = tempfile::tempdir().expect("home");
+    let plugin =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/shell/plugin.yaml");
+    transist_plugins::install_plugin_file_in_home(home.path(), &plugin).expect("install shell");
+    write(
+        &home.path().join("settings.yaml"),
+        "network_policy: {mode: any, allow_hosts: [extra.example.com]}\n",
+    );
+
+    let error = compile_workflow_snapshot_in_home(home.path(), &snapshot)
+        .expect_err("non-default home network");
+    let message = format!("{error:#}");
+    for expected in [
+        "managed_egress_invalid",
+        "flow.steps[1] 'send'",
+        "flow.cleanup[0] 'finish'",
+        "home network default",
+    ] {
+        assert!(message.contains(expected), "{message}");
+    }
+}
+
+#[test]
+fn managed_egress_rejects_module_defaults_and_module_call_declarations() {
+    let root = tempfile::tempdir().expect("tempdir");
+    for (call_network, child_network, location) in [
+        (
+            format!("    network: {MANAGED_NETWORK}\n"),
+            String::new(),
+            "flow.steps[0] 'parent'",
+        ),
+        (
+            String::new(),
+            format!("network: {MANAGED_NETWORK}\n"),
+            "module step 'child': flow.network",
+        ),
+    ] {
+        let snapshot = managed_module_fixture(root.path(), "", &call_network, &child_network);
+        let error = compile_workflow_snapshot(&snapshot).expect_err("non-invoke declaration");
+        let message = format!("{error:#}");
+        assert!(message.contains("managed_egress_invalid"), "{message}");
+        assert!(message.contains(location), "{message}");
+    }
 }
 
 #[test]

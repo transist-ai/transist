@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use crate::WorkflowDefinitionSnapshot;
 use crate::flow::{Flow, FlowStep, FlowSubflowCall};
+use crate::settings::reject_managed_network_default;
 use anyhow::{Result, bail};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -57,6 +58,10 @@ pub(crate) fn compile_subflow_recipe(
 }
 
 pub(crate) fn inherit_module_scope(parent: &Flow, step: &FlowStep, child: &mut Flow) -> Result<()> {
+    reject_managed_network_default(
+        child.network_policy.as_ref(),
+        &format!("module step '{}': flow.network", step.id),
+    )?;
     if !child.documents.is_empty() && child.documents != parent.documents {
         bail!(
             "module step '{}' cannot introduce or shadow root documents",

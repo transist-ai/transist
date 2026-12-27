@@ -64,8 +64,8 @@ pub use kernel::{
     BoundWorkflow, GATE_MODE_SKIP, GateDisposition, NetworkPolicyViolation, RuntimeKernel,
     RuntimeServiceParts, RuntimeServices, bind_and_materialize_recipe,
     build_gate_policy_descriptor, build_gate_policy_descriptor_for_workflow,
-    build_step_policy_descriptor, network_policy_violations, persisted_capabilities_for_step,
-    subflow_provided_inputs,
+    build_step_policy_descriptor, managed_invokes, network_policy_violations,
+    persisted_capabilities_for_step, subflow_provided_inputs,
 };
 pub use kernel::{PartialChildInputs, bind_deferred_subflow_inputs_in_scope};
 pub use ports::{

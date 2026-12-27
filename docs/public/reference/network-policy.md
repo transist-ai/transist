@@ -21,7 +21,10 @@ Global home defaults live under `<home>/settings.yaml` as `network_policy:`.
 
 ## Managed destinations
 
-The schema accepts this opt-in declaration on an invoke:
+Declare managed destinations directly on a `process` or `mcp` invoke.
+This includes module and cleanup invokes. Do not set `managed` on HTTP,
+control steps, module calls, profiles, workflows or home defaults.
+Leave enclosing network policies at their default values.
 
 ```yaml
 network: {mode: managed, allow_hosts: [api.example.com], allow_ports: [443], tls_required: true}
@@ -40,7 +43,10 @@ managed execution with `managed_egress_unavailable`.
 
 - `mode` uses whole-policy replacement: step -> workflow/module -> global -> builtin.
   Module policies may narrow inherited authority, not widen it.
-- `allow_hosts` and `allow_ports` merge additively across all levels with duplicates removed.
+- A managed step uses only its own lists. The runtime sorts names and ports
+  and saves their combinations with the recipe. A later change to home
+  defaults cannot add a destination. The workflow explanation lists each pair.
+- Other modes merge `allow_hosts` and `allow_ports` across all levels with duplicates removed.
 - In HTTP allowlists, `allow_hosts` accepts normalized host names or explicit
   `scheme://host:port` origins; `allow_ports` must contain the effective port.
 - `tls_required` and `max_redirects` follow the most-specific policy source.

@@ -570,6 +570,16 @@ pub(super) fn validate_bound_workflow_in_home_inner(
     let mut granted = BTreeSet::new();
     let mut descriptor_missing = BTreeSet::new();
     let mut blocked_network_paths = BTreeSet::new();
+    for (path, _) in transist_core::managed_invokes(&bound.recipe) {
+        checks.push(validation_check(
+            "managed_egress_unavailable",
+            ValidationStatus::Failed,
+            Some(path.clone()),
+            "managed_egress_unavailable: no managed backend is enabled".to_string(),
+            None,
+        ));
+        blocked_network_paths.insert(path);
+    }
     for violation in transist_core::network_policy_violations(&bound.recipe) {
         use transist_protocol::network_policy::UnsupportedNetworkAllowlist;
         checks.push(validation_check(

@@ -334,20 +334,6 @@ fn resolve_network_policies(
     recipe: &mut Recipe,
     report_unbound_subflow: bool,
 ) -> Result<()> {
-    for step in recipe
-        .steps
-        .iter()
-        .chain(recipe.cleanup.iter().map(|c| &c.step))
-    {
-        if step.effective_network_policy.mode == NetworkAccessMode::Managed
-            || step
-                .network_policy
-                .as_ref()
-                .is_some_and(|p| p.mode == NetworkAccessMode::Managed)
-        {
-            bail!("managed_egress_unavailable: step '{}'", step.id);
-        }
-    }
     let needs_resolution = |step: &transist_protocol::RecipeStep| {
         step.effective_network_policy_source.is_none()
             && (!report_unbound_subflow
@@ -359,23 +345,27 @@ fn resolve_network_policies(
                     }
                 ))
     };
-    if !recipe
+    let unresolved = recipe
         .steps
         .iter()
         .chain(recipe.cleanup.iter().map(|c| &c.step))
-        .any(needs_resolution)
-    {
-        return Ok(());
-    }
-    let global = settings_port.load_settings(home_dir)?.network_policy;
-    let workflow = recipe.network_policy.as_ref();
+        .any(needs_resolution);
+    let global =
+        if unresolved || (!report_unbound_subflow && managed_egress::needs_settings(recipe)) {
+            settings_port.load_settings(home_dir)?.network_policy
+        } else {
+            None
+        };
     if global
-        .iter()
-        .chain(workflow)
-        .any(|p| p.mode == NetworkAccessMode::Managed)
+        .as_ref()
+        .is_some_and(|p| p.mode == NetworkAccessMode::Managed)
     {
-        bail!("managed_egress_unavailable: network defaults");
+        bail!("managed_egress_invalid: managed cannot be a home default");
     }
+    if !report_unbound_subflow {
+        managed_egress::pin(recipe, global.as_ref(), false, "")?;
+    }
+    let workflow = recipe.network_policy.as_ref();
     for step in recipe
         .steps
         .iter_mut()

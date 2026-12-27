@@ -2121,6 +2121,9 @@ impl RuntimeKernel {
             self.services.home_settings.as_ref(),
             &mut recipe,
         )?;
+        if let Some((path, _)) = managed_invokes(&recipe).first() {
+            bail!("managed_egress_unavailable: step '{path}'");
+        }
         populate_recipe_capabilities(
             home_dir,
             &execution_workspace,

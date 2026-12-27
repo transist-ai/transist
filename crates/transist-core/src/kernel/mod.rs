@@ -13,6 +13,8 @@ mod gate_requests;
 pub use gate_requests::{GATE_MODE_SKIP, GateDisposition};
 mod gates;
 mod inputs;
+mod managed_egress;
+pub use managed_egress::managed_invokes;
 mod preflight;
 mod provenance;
 pub use provenance::collect_approval_provenance;
