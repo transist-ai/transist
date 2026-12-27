@@ -1168,6 +1168,36 @@ steps:
         serde_json::json!([])
     );
 
+    let summary = serde_json::to_value(
+        ctx.run_tree_transfer_summary("local-only-local-run")
+            .expect("local-only transfer summary"),
+    )
+    .expect("serialize transfer summary");
+    assert_eq!(summary["run_id"], "local-only-local-run");
+    assert_eq!(summary["direct_count"], 0);
+    assert_eq!(summary["descendant_count"], 0);
+    assert_eq!(summary["total_count"], 0);
+    assert_eq!(summary["completeness"], "complete");
+    assert_eq!(
+        summary["runs"],
+        serde_json::json!([{
+            "run_id": "local-only-local-run",
+            "parent_run_id": null,
+            "recording_mode": "enabled",
+            "recorded_count": 0
+        }])
+    );
+    assert_eq!(summary["dispatches"], serde_json::json!([]));
+    assert_eq!(summary["gaps"], serde_json::json!([]));
+    assert_eq!(
+        summary,
+        serde_json::to_value(
+            ctx.run_tree_transfer_summary("local-only-local-run")
+                .expect("repeat local-only transfer summary")
+        )
+        .expect("serialize repeated transfer summary")
+    );
+
     let state = read_state(repo.path(), "local-only-local-run");
     let evidence = state["steps"]["emit"]["last_result"]["evidence"]
         .as_array()
@@ -1250,6 +1280,46 @@ steps:
     );
 
     let run_id = "trusted-external-transfer-run";
+    let summary = serde_json::to_value(
+        ctx.run_tree_transfer_summary(run_id)
+            .expect("trusted transfer summary"),
+    )
+    .expect("serialize transfer summary");
+    assert_eq!(summary["run_id"], run_id);
+    assert_eq!(summary["direct_count"], 1);
+    assert_eq!(summary["descendant_count"], 0);
+    assert_eq!(summary["total_count"], 1);
+    assert_eq!(summary["completeness"], "complete");
+    assert_eq!(
+        summary["runs"],
+        serde_json::json!([{
+            "run_id": run_id,
+            "parent_run_id": null,
+            "recording_mode": "enabled",
+            "recorded_count": 1
+        }])
+    );
+    assert_eq!(
+        summary["dispatches"],
+        serde_json::json!([{
+            "run_id": run_id,
+            "step_id": "emit",
+            "execution": 1,
+            "plugin_id": "fixture.process",
+            "action": "emit",
+            "evidence_path": evidence_path
+        }])
+    );
+    assert_eq!(summary["gaps"], serde_json::json!([]));
+    assert_eq!(
+        summary,
+        serde_json::to_value(
+            ctx.run_tree_transfer_summary(run_id)
+                .expect("repeat trusted transfer summary")
+        )
+        .expect("serialize repeated transfer summary")
+    );
+
     let state = read_state(repo.path(), run_id);
     let execution = read_execution(repo.path(), run_id, "emit", 1);
     let evidence = state["steps"]["emit"]["last_result"]["evidence"]

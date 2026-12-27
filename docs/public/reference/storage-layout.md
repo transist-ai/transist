@@ -480,6 +480,34 @@ Current runtime-owned evidence files:
 - `transist_external_transfer_<execution>.json`: additive external-transfer record (`transist.external_transfer.v1`) containing destination, adapter kind, provider/provider_kind, content hash, and policy decision. This file is emitted only when a governance mode activates transfer recording. Current `policy_decision.mode` values are `trusted_execution` and `local_only`. The governed-run scope is honest: `redaction_applied` is always `false`; this is not DLP-grade redaction or a legal-compliance guarantee.
 - Runtime-known raw secret values and their padded or unpadded standard and URL-safe base64 encodings are absent from durable run names and bytes. Valid UTF-8 files are redacted before promotion; binary files containing a known variant are rejected. This guarantee does not cover arbitrary plugin transformations or external exfiltration.
 
+### Run-tree transfer inspection
+
+Transfer evidence for an attempt is stored relative to its owning run at
+`artifacts/<step>/execution_<N:03>/evidence/transist_external_transfer_<N>.json`.
+The inspection report counts valid `transist.external_transfer.v1` files for the
+selected run and its validated descendants, including separate attempts. It
+checks the run, step, execution, external provider kind and policy decision.
+Invalid files are excluded and reported as gaps; valid sibling files remain counted.
+
+The original `provenance.json` ledger is **run-local**, not a tree total. It is
+finalized at run end, so a valid file can exist before its ledger entry. Missing,
+duplicate or conflicting ledger entries can also make the ledger differ from the
+file scan. Inspection reports these differences; it does not repair the ledger,
+rewrite historical files or recover pending writes.
+
+Use [`runs show <run-id> --transfers`](cli.md#run-tree-transfer-report) or
+`runs evidence export <run-id>` for the on-demand report. Export JSON includes it
+as `run_tree_transfer_summary`. For example, a parent with no direct files and
+two valid child files has `direct_count: 0`, `descendant_count: 2` and
+`total_count: 2`.
+
+The report includes each run's saved recording mode and gaps. A disabled
+recording mode with zero files is partial, not proof of no transfers. An enabled
+local-only run can have zero files and complete evidence when no gaps exist.
+An unreadable child makes the report partial; its unknown files are not counted.
+Even a complete report covers recorded evidence only: it does not prove delivery,
+bytes sent or the absence of other traffic.
+
 Step execution records include a `state_mutations` array when adapter-reported artifacts or evidence were successfully persisted before the execution finished. Each artifact mutation records the logical path and SHA-256 checksum. Runtime-generated diagnostic evidence is excluded from this retry-safety signal because it is written after the adapter result is known.
 
 ## Locking and Concurrency (`locks/`)

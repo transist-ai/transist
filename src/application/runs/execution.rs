@@ -5,6 +5,9 @@
 //! default local composition and normalize the output into compact DTOs used by
 //! higher-level application APIs.
 
+use super::transfers::{
+    RunTreeEvidence, RunTreeTransferSummary, markdown::markdown_value, read_run_tree,
+};
 use crate::composition::router_cache::RouterCache;
 use crate::composition::{default_runtime_kernel, default_runtime_kernel_with_modes};
 use anyhow::{Context, Result};
@@ -121,6 +124,9 @@ pub struct RunEvidenceExport {
     pub run_status: String,
     /// Persisted provenance record loaded from `provenance.json`.
     pub provenance: RunProvenanceRecord,
+    /// Recorded external dispatches and evidence gaps for the selected run tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_tree_transfer_summary: Option<RunTreeTransferSummary>,
     /// Markdown report suitable for operator review or attachment.
     pub markdown: String,
 }
@@ -703,36 +709,34 @@ pub fn tail_events(home_dir: &Path, run_id: &str, limit: usize) -> Result<Vec<Ru
 
 /// Exports a run evidence summary from persisted run state and provenance.
 pub fn export_run_evidence(home_dir: &Path, run_id: &str) -> Result<RunEvidenceExport> {
+    let tree = read_run_tree(home_dir, run_id)?;
+    let root = tree.nodes[run_id]
+        .records
+        .as_ref()
+        .context("missing selected run records")?;
     let run_store = LocalRunStore::new(LocalStorageConfig::new(home_dir));
-    let record = run_store
-        .load_run(run_id)?
-        .ok_or_else(|| anyhow::anyhow!("run '{}' not found", run_id))?;
-    let provenance_path = transist_storage_local::run_paths::run_provenance_path(home_dir, run_id)?;
-    let raw = std::fs::read_to_string(&provenance_path).with_context(|| {
-        format!(
-            "failed reading run provenance: {}",
-            provenance_path.display()
-        )
-    })?;
-    let mut provenance: RunProvenanceRecord = serde_json::from_str(&raw)
-        .with_context(|| format!("invalid run provenance json: {}", provenance_path.display()))?;
-    if provenance.schema != transist_core::RUN_PROVENANCE_SCHEMA_V1 {
-        anyhow::bail!(
-            "run provenance '{}' uses unsupported schema '{}'; expected '{}'",
-            provenance_path.display(),
-            provenance.schema,
-            transist_core::RUN_PROVENANCE_SCHEMA_V1
-        );
-    }
-    provenance.approval_summary = transist_core::collect_approval_provenance(&run_store, &record)?;
-    let gates = collect_run_tree_gate_evidence(home_dir, run_id, &provenance)?;
-    let markdown = render_run_evidence_markdown(&record, &provenance, &provenance_path, &gates);
+    let mut provenance = root.provenance.as_ref().map_err(|code| {
+        use transist_storage_local::inspection::EvidenceReadCode;
+        match code {
+            EvidenceReadCode::InvalidRecord => anyhow::anyhow!(
+                "invalid run provenance: unsupported schema, malformed record, or identity mismatch"
+            ),
+            code => anyhow::anyhow!("could not read selected run provenance: {code:?}"),
+        }
+    })?.0.clone();
+    provenance.approval_summary = run_store.inspect_approval_provenance(root)?;
+    let gates = collect_run_tree_gate_evidence(&tree, &run_store, &provenance)?;
+    let transfers = tree.summary();
+    let mut markdown = render_run_evidence_markdown(&root.state, &provenance, &gates);
+    let _ = writeln!(markdown);
+    markdown.push_str(&transfers.render_markdown());
     Ok(RunEvidenceExport {
-        run_id: record.run_id.clone(),
-        workflow_id: record.workflow_id.clone(),
-        workflow_version: record.workflow_version.clone(),
-        run_status: record.status.as_str().to_string(),
+        run_id: root.state.run_id.clone(),
+        workflow_id: root.state.workflow_id.clone(),
+        workflow_version: root.state.workflow_version.clone(),
+        run_status: root.state.status.as_str().to_string(),
         provenance,
+        run_tree_transfer_summary: Some(transfers),
         markdown,
     })
 }
@@ -740,17 +744,17 @@ pub fn export_run_evidence(home_dir: &Path, run_id: &str) -> Result<RunEvidenceE
 fn render_run_evidence_markdown(
     record: &transist_core::PersistedRunRecord,
     provenance: &RunProvenanceRecord,
-    provenance_path: &Path,
     gates: &RunTreeGateEvidence,
 ) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "# Run Evidence Report");
     let _ = writeln!(out);
-    let _ = writeln!(out, "- Run ID: `{}`", record.run_id);
+    let _ = writeln!(out, "- Run ID: `{}`", markdown_value(&record.run_id));
     let _ = writeln!(
         out,
         "- Workflow: `{}@{}`",
-        record.workflow_id, record.workflow_version
+        markdown_value(&record.workflow_id),
+        markdown_value(&record.workflow_version)
     );
     let _ = writeln!(out, "- Run Status: `{}`", record.status.as_str());
     let _ = writeln!(
@@ -758,15 +762,19 @@ fn render_run_evidence_markdown(
         "- Trusted Execution Mode: `{}`",
         provenance.trusted_execution_mode
     );
-    let _ = writeln!(out, "- Provenance Record: `{}`", provenance_path.display());
+    let _ = writeln!(out, "- Provenance Record: `provenance.json`");
     let _ = writeln!(out);
     let _ = writeln!(out, "## Trust Decision");
     let _ = writeln!(out);
-    let _ = writeln!(out, "- Run Decision: `{}`", provenance.decision);
+    let _ = writeln!(
+        out,
+        "- Run Decision: `{}`",
+        markdown_value(&provenance.decision)
+    );
     let _ = writeln!(
         out,
         "- Workflow Trust Decision: `{}`",
-        provenance.workflow_trust_decision
+        markdown_value(&provenance.workflow_trust_decision)
     );
     let _ = writeln!(
         out,
@@ -774,10 +782,14 @@ fn render_run_evidence_markdown(
         provenance.workflow_signature_verified
     );
     if let Some(digest) = provenance.workflow_digest.as_deref() {
-        let _ = writeln!(out, "- Workflow Digest: `{}`", digest);
+        let _ = writeln!(out, "- Workflow Digest: `{}`", markdown_value(digest));
     }
     if let Some(key_id) = provenance.workflow_signer_key_id.as_deref() {
-        let _ = writeln!(out, "- Workflow Signer Key ID: `{}`", key_id);
+        let _ = writeln!(
+            out,
+            "- Workflow Signer Key ID: `{}`",
+            markdown_value(key_id)
+        );
     }
     let _ = writeln!(out);
     let _ = writeln!(out, "## Plugins");
@@ -789,11 +801,11 @@ fn render_run_evidence_markdown(
             let _ = writeln!(
                 out,
                 "- `{}@{}`: decision=`{}`, signature_verified=`{}`, digest=`{}`",
-                plugin.id,
-                plugin.version,
-                plugin.trust_decision,
+                markdown_value(&plugin.id),
+                markdown_value(&plugin.version),
+                markdown_value(&plugin.trust_decision),
                 plugin.signature_verified,
-                plugin.digest
+                markdown_value(&plugin.digest)
             );
         }
     }
@@ -801,12 +813,16 @@ fn render_run_evidence_markdown(
     let _ = writeln!(out, "## Policy");
     let _ = writeln!(out);
     let _ = writeln!(out, "- Allowed: `{}`", provenance.policy_decision.allowed);
-    let _ = writeln!(out, "- Mode: `{}`", provenance.policy_decision.mode);
+    let _ = writeln!(
+        out,
+        "- Mode: `{}`",
+        markdown_value(&provenance.policy_decision.mode)
+    );
     if let Some(reason_code) = provenance.policy_decision.reason_code.as_deref() {
-        let _ = writeln!(out, "- Reason Code: `{}`", reason_code);
+        let _ = writeln!(out, "- Reason Code: `{}`", markdown_value(reason_code));
     }
     if let Some(message) = provenance.policy_decision.message.as_deref() {
-        let _ = writeln!(out, "- Message: {}", message);
+        let _ = writeln!(out, "- Message: `{}`", markdown_value(message));
     }
     let _ = writeln!(out);
     let _ = writeln!(out, "## Providers");
@@ -818,38 +834,39 @@ fn render_run_evidence_markdown(
             let _ = writeln!(
                 out,
                 "- Step `{}`: provider=`{}`, model=`{}`",
-                provider.step_id,
-                provider.provider.as_deref().unwrap_or("unknown"),
-                provider.model.as_deref().unwrap_or("unknown")
+                markdown_value(&provider.step_id),
+                markdown_value(provider.provider.as_deref().unwrap_or("unknown")),
+                markdown_value(provider.model.as_deref().unwrap_or("unknown"))
             );
         }
     }
     let _ = writeln!(out);
     let _ = writeln!(out, "## Approvals");
     let _ = writeln!(out);
-    if gates.approvals.is_empty() {
+    if gates.approvals.is_empty() && gates.unavailable.is_empty() {
         let _ = writeln!(out, "- None recorded");
     } else {
-        for approval in &gates.approvals {
+        for (run_id, approval) in &gates.approvals {
             let _ = writeln!(
                 out,
-                "- Gate `{}` ({}): decision=`{}`{}{}{}",
-                approval.gate_id,
+                "- Run `{}`, gate `{}` ({}): decision=`{}`{}{}{}",
+                markdown_value(run_id),
+                markdown_value(&approval.gate_id),
                 if approval.verified.is_some() {
                     "verified sign-off"
                 } else {
                     "self-asserted decision"
                 },
-                approval.decision,
+                markdown_value(&approval.decision),
                 approval
                     .actor
                     .as_deref()
-                    .map(|actor| format!(", actor={actor}"))
+                    .map(|actor| format!(", actor=`{}`", markdown_value(actor)))
                     .unwrap_or_default(),
                 approval
                     .reason
                     .as_deref()
-                    .map(|reason| format!(", reason={reason}"))
+                    .map(|reason| format!(", reason=`{}`", markdown_value(reason)))
                     .unwrap_or_default(),
                 approval
                     .decided_at_ms
@@ -857,18 +874,35 @@ fn render_run_evidence_markdown(
                     .unwrap_or_default()
             );
         }
+        for run_id in &gates.unavailable {
+            let _ = writeln!(
+                out,
+                "- Gate evidence unavailable for run `{}`.",
+                markdown_value(run_id)
+            );
+        }
     }
-    if !gates.skips.is_empty() {
+    if !gates.skips.is_empty() || !gates.skips_unavailable.is_empty() {
         let _ = writeln!(out, "\n## Sign-off skips\n");
         for (run_id, step_id, mode) in &gates.skips {
             let _ = writeln!(
                 out,
-                "- Run `{run_id}`, step `{step_id}`: Skipped — {mode} mode"
+                "- Run `{}`, step `{}`: Skipped — {} mode",
+                markdown_value(run_id),
+                markdown_value(step_id),
+                mode,
+            );
+        }
+        for run_id in &gates.skips_unavailable {
+            let _ = writeln!(
+                out,
+                "- Sign-off skip evidence unavailable for run `{}`.",
+                markdown_value(run_id)
             );
         }
     }
     let _ = writeln!(out);
-    let _ = writeln!(out, "## External Transfers");
+    let _ = writeln!(out, "## Run-local External Transfers");
     let _ = writeln!(out);
     let _ = writeln!(
         out,
@@ -886,12 +920,12 @@ fn render_run_evidence_markdown(
             let _ = writeln!(
                 out,
                 "- Step `{}`: evidence=`{}`, destination=`{}`, adapter_kind=`{}`, provider=`{}`, content_hash=`{}`, timestamp_ms=`{}`",
-                transfer.step_id,
-                transfer.evidence_path,
-                transfer.destination.as_deref().unwrap_or("unknown"),
-                transfer.adapter_kind,
-                transfer.provider.as_deref().unwrap_or("unknown"),
-                transfer.content_hash.as_deref().unwrap_or("unknown"),
+                markdown_value(&transfer.step_id),
+                markdown_value(&transfer.evidence_path),
+                markdown_value(transfer.destination.as_deref().unwrap_or("unknown")),
+                markdown_value(&transfer.adapter_kind),
+                markdown_value(transfer.provider.as_deref().unwrap_or("unknown")),
+                markdown_value(transfer.content_hash.as_deref().unwrap_or("unknown")),
                 transfer.timestamp_ms
             );
         }
@@ -901,11 +935,23 @@ fn render_run_evidence_markdown(
         let _ = writeln!(out);
         let _ = writeln!(out, "## Denied Run Detail");
         let _ = writeln!(out);
-        let _ = writeln!(out, "- Reason: `{}`", denied.reason);
-        let _ = writeln!(out, "- Offending Kind: `{}`", denied.offending_kind);
-        let _ = writeln!(out, "- Offending ID: `{}`", denied.offending_id);
+        let _ = writeln!(out, "- Reason: `{}`", markdown_value(&denied.reason));
+        let _ = writeln!(
+            out,
+            "- Offending Kind: `{}`",
+            markdown_value(&denied.offending_kind)
+        );
+        let _ = writeln!(
+            out,
+            "- Offending ID: `{}`",
+            markdown_value(&denied.offending_id)
+        );
         if let Some(kind) = denied.failed_verification_type.as_deref() {
-            let _ = writeln!(out, "- Failed Verification Type: `{}`", kind);
+            let _ = writeln!(
+                out,
+                "- Failed Verification Type: `{}`",
+                markdown_value(kind)
+            );
         }
     }
     out
@@ -913,14 +959,26 @@ fn render_run_evidence_markdown(
 
 #[derive(Default)]
 struct RunTreeGateEvidence {
-    approvals: Vec<RunApprovalProvenance>,
+    approvals: Vec<(String, RunApprovalProvenance)>,
     skips: Vec<(String, String, String)>,
+    unavailable: Vec<String>,
+    skips_unavailable: Vec<String>,
 }
 
 impl RunTreeGateEvidence {
-    fn extend(&mut self, provenance: &RunProvenanceRecord) {
-        self.approvals
-            .extend(provenance.approval_summary.iter().cloned());
+    fn extend_approvals(
+        &mut self,
+        run_id: &str,
+        approvals: impl IntoIterator<Item = RunApprovalProvenance>,
+    ) {
+        self.approvals.extend(
+            approvals
+                .into_iter()
+                .map(|approval| (run_id.to_string(), approval)),
+        );
+    }
+
+    fn extend_skips(&mut self, provenance: &RunProvenanceRecord) {
         self.skips.extend(
             provenance
                 .signoff_mode_skips
@@ -932,60 +990,33 @@ impl RunTreeGateEvidence {
 }
 
 fn collect_run_tree_gate_evidence(
-    home_dir: &Path,
-    run_id: &str,
+    tree: &RunTreeEvidence,
+    store: &LocalRunStore,
     root_provenance: &RunProvenanceRecord,
 ) -> Result<RunTreeGateEvidence> {
     let mut evidence = RunTreeGateEvidence::default();
-    evidence.extend(root_provenance);
-    let root_run = transist_storage_local::run_paths::resolve_run_root(home_dir, run_id)?;
-    let store = LocalRunStore::new(LocalStorageConfig::new(home_dir));
-    collect_nested_run_gate_evidence(&root_run, &store, &mut evidence)?;
-    evidence.skips.sort();
-    Ok(evidence)
-}
-
-fn collect_nested_run_gate_evidence(
-    run_root: &Path,
-    store: &LocalRunStore,
-    evidence: &mut RunTreeGateEvidence,
-) -> Result<()> {
-    let contained_runs = run_root.join("contained_runs");
-    if !contained_runs.is_dir() {
-        return Ok(());
-    }
-    for entry in std::fs::read_dir(&contained_runs).with_context(|| {
-        format!(
-            "failed reading contained runs dir: {}",
-            contained_runs.display()
-        )
-    })? {
-        let entry = entry?;
-        let child_root = entry.path();
-        if !child_root.is_dir() {
+    evidence.extend_approvals(
+        &tree.run_id,
+        root_provenance.approval_summary.iter().cloned(),
+    );
+    evidence.extend_skips(root_provenance);
+    for (run_id, node) in &tree.nodes {
+        if *run_id == tree.run_id {
             continue;
         }
-        let provenance_path = child_root.join("provenance.json");
-        if provenance_path.is_file() {
-            let raw = std::fs::read_to_string(&provenance_path).with_context(|| {
-                format!(
-                    "failed reading run provenance: {}",
-                    provenance_path.display()
-                )
-            })?;
-            let mut record: RunProvenanceRecord =
-                serde_json::from_str(&raw).with_context(|| {
-                    format!("invalid run provenance json: {}", provenance_path.display())
-                })?;
-            let state = store
-                .load_run(&record.run_id)?
-                .context("missing child run for approval evidence")?;
-            record.approval_summary = transist_core::collect_approval_provenance(store, &state)?;
-            evidence.extend(&record);
+        let Some(records) = &node.records else {
+            evidence.unavailable.push(run_id.clone());
+            continue;
+        };
+        evidence.extend_approvals(run_id, store.inspect_approval_provenance(records)?);
+        if let Ok((provenance, _)) = &records.provenance {
+            evidence.extend_skips(provenance);
+        } else {
+            evidence.skips_unavailable.push(run_id.clone());
         }
-        collect_nested_run_gate_evidence(&child_root, store, evidence)?;
     }
-    Ok(())
+    evidence.skips.sort();
+    Ok(evidence)
 }
 
 #[cfg(test)]
@@ -1239,6 +1270,50 @@ steps:
         assert_eq!(exported.provenance.decision, "allowed");
         assert!(exported.markdown.contains("# Run Evidence Report"));
         assert!(exported.markdown.contains("Workflow: `export_demo@v1`"));
+        let summary = exported.run_tree_transfer_summary.as_ref().unwrap();
+        assert!(exported.markdown.contains(&summary.render_markdown()));
+
+        let mut legacy = serde_json::to_value(exported).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("run_tree_transfer_summary");
+        let decoded: RunEvidenceExport = serde_json::from_value(legacy).unwrap();
+        assert_eq!(decoded.run_tree_transfer_summary, None);
+        assert!(
+            serde_json::to_value(decoded)
+                .unwrap()
+                .get("run_tree_transfer_summary")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn export_run_evidence_only_uses_skips_from_valid_child_provenance() {
+        let home = tempfile::tempdir().unwrap();
+        let root = super::super::transfers::tests::run(home.path(), "root", None);
+        let child =
+            super::super::transfers::tests::run(home.path(), "child", Some(("root", &root)));
+        let path = child.join("provenance.json");
+        let mut provenance: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        provenance["signoff_mode_skips"] = serde_json::json!({"review":"standalone"});
+        std::fs::write(&path, serde_json::to_vec(&provenance).unwrap()).unwrap();
+        let exported = export_run_evidence(home.path(), "root").unwrap();
+        assert!(
+            exported
+                .markdown
+                .contains("Run `child`, step `review`: Skipped — standalone mode")
+        );
+        provenance["schema"] = "invalid".into();
+        std::fs::write(&path, serde_json::to_vec(&provenance).unwrap()).unwrap();
+        let exported = export_run_evidence(home.path(), "root").unwrap();
+        assert!(
+            exported
+                .markdown
+                .contains("Sign-off skip evidence unavailable for run `child`")
+        );
+        assert!(!exported.markdown.contains("Skipped — standalone"));
     }
 
     #[test]

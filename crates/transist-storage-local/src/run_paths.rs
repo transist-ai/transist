@@ -125,10 +125,8 @@ pub fn load_run_locator(home_dir: &Path, run_id: &str) -> Result<RunLocator> {
     validate_run_id(run_id)?;
     let path = run_locator_path(home_dir, run_id);
     let Some(raw) = read_run_locator_bytes(home_dir, run_id)? else {
-        bail!(
-            "failed reading run locator: {}: file does not exist",
-            path.display()
-        );
+        return Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            .with_context(|| format!("failed reading run locator: {}", path.display()));
     };
     let raw = String::from_utf8(raw)
         .with_context(|| format!("run locator is not UTF-8: {}", path.display()))?;
@@ -299,12 +297,8 @@ fn validate_run_locator(
         }
         let parent_path = run_locator_path(home_dir, &parent_run_id);
         let parent_locator = read_run_locator_bytes(home_dir, &parent_run_id)?
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "failed reading run locator: {}: file does not exist",
-                    parent_path.display()
-                )
-            })
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+            .with_context(|| format!("failed reading run locator: {}", parent_path.display()))
             .and_then(|raw| {
                 String::from_utf8(raw)
                     .with_context(|| format!("run locator is not UTF-8: {}", parent_path.display()))

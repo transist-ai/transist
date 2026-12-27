@@ -17,9 +17,9 @@ It preserves a stricter `none` policy. See [Network Policy](network-policy.md).
 
 ## Run Provenance and Evidence
 
-**An empty transfer ledger does not prove that no data left the machine.**
-An entry records dispatch to a declared external provider. It does not confirm
-that a network transfer succeeded.
+**Zero recorded dispatches does not prove that no data left the machine.**
+A record identifies dispatch to a declared external provider. It does not
+confirm delivery or measure network traffic.
 
 - **Locality is declared.** The runtime uses the action's `provider_kind`,
   then the manifest's `default_provider_kind`, then `external`. A plugin
@@ -28,8 +28,17 @@ that a network transfer succeeded.
   execution automatically. Standalone runs without `--trusted-execution` or
   `--local-only` report zero entries even if they called an external provider.
   Local-only runs block declared external calls before dispatch.
-- **Counts cover one run.** A parent can report `external_transfer_summary.count = 0`
-  while a child recorded external calls. Check each child run's `provenance.json`.
+  Runtime-managed cleanup does not write external-transfer records.
+- **The ledger covers one run.** A parent's `external_transfer_summary.count`
+  can be zero while a child records two dispatches. Use
+  [`runs show --transfers`](cli.md#run-tree-transfer-report) or
+  [`runs evidence export`](cli.md#runs-evidence-export-run-id) for the tree report.
+  The report counts valid files, including files written before the ledger
+  catches up at finalization.
+- **A partial report explains gaps.** A disabled run can show zero with
+  `recording_disabled`. An unreadable child shows zero with `unknown` recording.
+  A local-only run can show a complete zero with recording enabled.
+  `complete` describes only the records checked.
 - **Payload details are limited.** `content_hash` covers the serialized
   invocation input, which can differ from the outbound payload. The runtime
   omits `bytes_sent` because it does not measure transport bytes.

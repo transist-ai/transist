@@ -268,9 +268,18 @@ pub(crate) fn write_bytes_atomic_create_new(path: &Path, bytes: &[u8]) -> Result
 }
 
 pub(crate) fn load_record_from_path(path: &Path) -> Result<PersistedRunRecord> {
-    let raw = fs::read_to_string(path)
-        .with_context(|| format!("failed reading run state: {}", path.display()))?;
-    let mut record: PersistedRunRecord = serde_json::from_str(&raw)
+    let raw =
+        fs::read(path).with_context(|| format!("failed reading run state: {}", path.display()))?;
+    decode_run_record(&raw, path, || infer_root_run_id_from_state_path(path), true)
+}
+
+pub(crate) fn decode_run_record(
+    raw: &[u8],
+    path: &Path,
+    infer_root_run_id: impl FnOnce() -> Option<String>,
+    fill_creation_time: bool,
+) -> Result<PersistedRunRecord> {
+    let mut record: PersistedRunRecord = serde_json::from_slice(raw)
         .with_context(|| format!("invalid run state json: {}", path.display()))?;
     if record.schema.is_empty() {
         record.schema = crate::run_paths::RUN_STATE_RECORD_SCHEMA_V1.to_string();
@@ -284,8 +293,7 @@ pub(crate) fn load_record_from_path(path: &Path) -> Result<PersistedRunRecord> {
         );
     }
     if record.lineage.is_none() {
-        let root_run_id =
-            infer_root_run_id_from_state_path(path).unwrap_or_else(|| record.run_id.clone());
+        let root_run_id = infer_root_run_id().unwrap_or_else(|| record.run_id.clone());
         record.lineage = Some(RunLineage {
             mode: RunLineageMode::Fresh,
             source_run_id: None,
@@ -294,7 +302,7 @@ pub(crate) fn load_record_from_path(path: &Path) -> Result<PersistedRunRecord> {
             parent_step_id: None,
         });
     }
-    if record.created_at_ms == 0 {
+    if fill_creation_time && record.created_at_ms == 0 {
         record.created_at_ms = now_unix_ms();
     }
     // Enforce the activation-baseline invariant on read: no step may carry an

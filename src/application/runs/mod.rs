@@ -10,7 +10,13 @@ pub(crate) mod gates;
 mod helpers;
 /// Run lifecycle service facade for execution, gate decisions, and cancellation.
 pub mod service;
+mod transfers;
 pub use service::RunService;
+pub use transfers::{
+    RunTransferDispatch, RunTransferGap, RunTransferRow, RunTreeTransferSummary,
+    TransferCompleteness, TransferGapCode, TransferGapSource, TransferRecordingMode,
+    run_tree_transfer_summary,
+};
 
 pub(crate) use gates::resolve_blocked_gate;
 pub use gates::{

@@ -137,6 +137,15 @@ undeclared child data or confer execution authority.
 
 Supporting data saved during a step to explain how execution happened, such as logs, tool call records, approval records, error records, or intermediate API responses.
 
+## Run-tree Transfer Summary
+
+A read-only report of valid external-transfer evidence files for a selected run
+and its validated descendants. It separates direct and descendant counts and
+reports saved recording modes and gaps. The run-local provenance ledger may
+differ because it excludes descendants and can lag before finalization.
+Zero does not prove that no network traffic occurred. See
+[run-tree transfer inspection](public/reference/storage-layout.md#run-tree-transfer-inspection).
+
 ## Event
 
 A timestamped record in a run's permanent stream, capturing every state change and significant action the system performs.

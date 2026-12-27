@@ -19,12 +19,18 @@ use transist_protocol::{GateDecisionRecord, Recipe, RuntimeEvent};
 mod blobs;
 mod cache;
 mod events;
+mod evidence;
 mod failures;
 mod records;
 
 pub use cache::{
     EventsCacheEntry, FileFingerprint, INSPECTION_CACHE_DISABLE_ENV, InspectionCache,
     InspectionCacheKey, InspectionCacheStats, RunCacheSlot, SummaryFingerprint,
+};
+pub use evidence::{
+    EvidenceReadCode, EvidenceReadError, EvidenceReadSource, ExecutionReadIssue,
+    RecordedTransferDispatch, RunEvidenceRead, SavedRecordingFlags, TransferFileIssue,
+    TransferFileIssueCode, TransferFileScan,
 };
 
 /// Persisted blob family exposed through inspection queries.

@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use transist_core::{KernelRunSnapshot, PersistedRunRecord};
+
+const SENTINEL: &str = "synthetic-secret-never-print";
+
+fn write_json(path: &Path, value: &Value) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
+}
+
+fn edit_json(path: &Path, edit: impl FnOnce(&mut Value)) {
+    let mut value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    edit(&mut value);
+    write_json(path, &value);
+}
+
+fn run(home: &Path, id: &str, parent: Option<&Path>) -> PathBuf {
+    let relative = match parent {
+        Some(root) => root
+            .strip_prefix(home.join("runs"))
+            .unwrap()
+            .join("contained_runs")
+            .join(format!("run_{id}")),
+        None => PathBuf::from(format!("run_{id}")),
+    };
+    let root = home.join("runs").join(&relative);
+    write_json(
+        &home.join(format!("runs/_index/run_{id}.json")),
+        &json!({
+            "schema":"transist.run_locator.v1", "run_id":id, "root_run_id":"root",
+            "parent_run_id":parent.map(|_| "root"), "relative_path":relative
+        }),
+    );
+    let recipe = json!({
+        "schema":"transist.recipe.v1", "workflow":{"id":"wf","version":"v1"},
+        "steps":[
+            {"id":"child","execution":{"kind":"subflow","recipe":{
+                "schema":"transist.recipe.v1","workflow":{"id":"wf","version":"v1"}
+            }}},
+            {"id":"step","execution":{"kind":"control","primitive":"noop"}}
+        ]
+    });
+    let bytes = serde_json::to_vec(&recipe).unwrap();
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("recipe.yaml"), &bytes).unwrap();
+    let mut state = json!(PersistedRunRecord::from_snapshot(
+        KernelRunSnapshot::new(id, "wf", "v1", &["child".into(), "step".into()]),
+        None,
+        None,
+        BTreeMap::new(),
+        0,
+        1,
+        1,
+    ));
+    state["status"] = json!("success");
+    state["trusted_execution_mode"] = json!(true);
+    state["recipe_snapshot"] = json!({
+        "path":"recipe.yaml",
+        "sha256":Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+    });
+    if parent.is_some() {
+        state["lineage"] = json!({
+            "mode":"fresh", "root_run_id":"root",
+            "parent_run_id":"root", "parent_step_id":"child"
+        });
+    }
+    write_json(&root.join("state.json"), &state);
+    write_json(
+        &root.join("provenance.json"),
+        &json!({
+            "schema":"transist.run_provenance.v1", "run_id":id,
+            "workflow_id":"wf", "workflow_version":"v1",
+            "workflow_signature_verified":true, "workflow_trust_decision":"verified",
+            "trusted_execution_mode":true, "local_only_mode":false,
+            "policy_decision":{"allowed":true,"mode":"trusted_execution"},
+            "decision":"allowed", "created_at_ms":1, "finalized_at_ms":2,
+            "external_transfer_summary":{"count":0,"external_transfers":[]}
+        }),
+    );
+    root
+}
+
+fn transfer(root: &Path, n: u32) {
+    write_json(
+        &root.join(format!("step_executions/step/execution_{n:03}.json")),
+        &json!({"run_id":"child", "step_id":"step", "execution":n, "status":"success"}),
+    );
+    edit_json(&root.join("state.json"), |state| {
+        state["steps"]["step"]["executions"] = json!(n);
+        state["executions"]["step"] = json!(n);
+    });
+    let relative =
+        format!("artifacts/step/execution_{n:03}/evidence/transist_external_transfer_{n}.json");
+    write_json(
+        &root.join(&relative),
+        &json!({
+            "schema":"transist.external_transfer.v1", "run_id":"child", "step_id":"step",
+            "execution":n, "timestamp_ms":1, "adapter_kind":"process",
+            "provider":SENTINEL, "provider_kind":"external", "redaction_applied":false,
+            "policy_decision":{"allowed":true,"mode":"trusted_execution"}
+        }),
+    );
+    edit_json(&root.join("provenance.json"), |provenance| {
+        let ledger = &mut provenance["external_transfer_summary"];
+        ledger["external_transfers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "step_id":"step", "evidence_path":relative, "adapter_kind":"process",
+                "provider":SENTINEL, "provider_kind":"external", "timestamp_ms":1
+            }));
+        ledger["count"] = json!(ledger["external_transfers"].as_array().unwrap().len());
+    });
+}
+
+fn cli(home: &Path, workspace: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_transist"))
+        .current_dir(workspace)
+        .env("HOME", workspace)
+        .env("XDG_CONFIG_HOME", workspace)
+        .arg("--home")
+        .arg(home)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn success(home: &Path, workspace: &Path, args: &[&str]) -> String {
+    let output = cli(home, workspace, args);
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(!text.contains(SENTINEL), "{args:?} leaked a sentinel");
+    assert!(
+        !text.contains(home.to_str().unwrap()),
+        "{args:?} exposed home"
+    );
+    text
+}
+
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    fn visit(root: &Path, path: &Path, files: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
+        for entry in fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            assert!(!entry.file_type().unwrap().is_symlink());
+            if path.is_dir() {
+                files.insert(path.strip_prefix(root).unwrap().to_path_buf(), None);
+                visit(root, &path, files);
+            } else {
+                files.insert(
+                    path.strip_prefix(root).unwrap().to_path_buf(),
+                    Some(fs::read(path).unwrap()),
+                );
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    visit(root, root, &mut files);
+    files
+}
+
+fn assert_parity(home: &Path, workspace: &Path, completeness: &str, descendant: u64) {
+    let before = snapshot(home);
+    let show = success(home, workspace, &["runs", "show", "root", "--transfers"]);
+    let report: Value = serde_json::from_str(&show).unwrap();
+    let explicit: Value = serde_json::from_str(&success(
+        home,
+        workspace,
+        &["--format", "json", "runs", "show", "root", "--transfers"],
+    ))
+    .unwrap();
+    let export: Value = serde_json::from_str(&success(
+        home,
+        workspace,
+        &["--format", "json", "runs", "evidence", "export", "root"],
+    ))
+    .unwrap();
+    assert_eq!(report, explicit);
+    assert_eq!(report, export["run_tree_transfer_summary"]);
+    assert_eq!(report["run_id"], "root");
+    assert_eq!(report["completeness"], completeness);
+    assert_eq!(report["direct_count"], 0);
+    assert_eq!(report["descendant_count"], descendant);
+    assert_eq!(report["total_count"], descendant);
+    assert_eq!(
+        report["dispatches"].as_array().unwrap().len(),
+        descendant as usize
+    );
+    let gaps = report["gaps"].as_array().unwrap();
+    if completeness == "complete" {
+        assert!(gaps.is_empty());
+    } else {
+        assert!(
+            report["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|run| { run["run_id"] == "sibling" && run["recording_mode"] == "disabled" })
+        );
+        assert!(
+            gaps.iter()
+                .any(|gap| gap["run_id"] == "sibling" && gap["code"] == "recording_disabled")
+        );
+        if descendant == 0 {
+            assert!(
+                gaps.iter()
+                    .any(|gap| gap["run_id"] == "child" && gap["code"] == "invalid_record")
+            );
+            assert!(
+                report["runs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|run| { run["run_id"] == "child" && run["recording_mode"] == "unknown" })
+            );
+        }
+    }
+    for dispatch in report["dispatches"].as_array().unwrap() {
+        let path = Path::new(dispatch["evidence_path"].as_str().unwrap());
+        assert!(path.is_relative());
+        assert!(
+            path.components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        );
+        assert!(path.starts_with("artifacts"));
+    }
+    let plain = success(
+        home,
+        workspace,
+        &["--format", "plain", "runs", "show", "root", "--transfers"],
+    );
+    let markdown = success(home, workspace, &["runs", "evidence", "export", "root"]);
+    assert!(plain.contains("## Run-tree external transfers"));
+    assert!(plain.contains(&format!(
+        "0 direct, {descendant} descendant, {descendant} total"
+    )));
+    assert!(markdown.contains(plain.trim()));
+    assert_eq!(
+        export["markdown"].as_str().unwrap().trim_end(),
+        markdown.trim_end()
+    );
+    assert_eq!(snapshot(home), before);
+}
+
+#[test]
+fn run_tree_transfers_cli_parity_partial_and_fatal_reads() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    transist::init_home_dir_with_mode(&home, transist::RuntimeOperatingMode::Standalone).unwrap();
+    let root = run(&home, "root", None);
+    let child = run(&home, "child", Some(&root));
+    let sibling = run(&home, "sibling", Some(&root));
+    transfer(&child, 1);
+    transfer(&child, 2);
+    fs::write(workspace.join("sentinel.txt"), SENTINEL).unwrap();
+    let workspace_before = snapshot(&workspace);
+
+    assert_parity(&home, &workspace, "complete", 2);
+    let raw: Value = serde_json::from_str(&success(
+        &home,
+        &workspace,
+        &["--format", "json", "runs", "show", "root"],
+    ))
+    .unwrap();
+    let saved_state: Value =
+        serde_json::from_slice(&fs::read(root.join("state.json")).unwrap()).unwrap();
+    assert_eq!(raw, saved_state);
+
+    for path in [sibling.join("state.json"), sibling.join("provenance.json")] {
+        edit_json(&path, |value| {
+            value["trusted_execution_mode"] = json!(false);
+            value["local_only_mode"] = json!(false);
+        });
+    }
+    assert_parity(&home, &workspace, "partial", 2);
+
+    fs::write(child.join("state.json"), b"invalid synthetic state").unwrap();
+    assert_parity(&home, &workspace, "partial", 0);
+    let markdown = success(&home, &workspace, &["runs", "evidence", "export", "root"]);
+    assert!(markdown.contains("Gate evidence unavailable"));
+
+    let before = snapshot(&home);
+    for flag in ["--failed", "--success", "--all", "--tui"] {
+        assert!(
+            !cli(
+                &home,
+                &workspace,
+                &["runs", "show", "root", "--transfers", flag]
+            )
+            .status
+            .success()
+        );
+    }
+    assert!(
+        !cli(
+            &home,
+            &workspace,
+            &["--format", "yaml", "runs", "show", "root", "--transfers"]
+        )
+        .status
+        .success()
+    );
+    assert!(
+        !cli(
+            &home,
+            &workspace,
+            &["runs", "show", "missing", "--transfers"]
+        )
+        .status
+        .success()
+    );
+    assert!(
+        !cli(
+            &home,
+            &workspace,
+            &["runs", "evidence", "export", "missing"]
+        )
+        .status
+        .success()
+    );
+    assert_eq!(snapshot(&home), before);
+
+    fs::write(root.join("state.json"), b"invalid root state").unwrap();
+    let before = snapshot(&home);
+    assert!(
+        !cli(&home, &workspace, &["runs", "show", "root", "--transfers"])
+            .status
+            .success()
+    );
+    assert!(
+        !cli(&home, &workspace, &["runs", "evidence", "export", "root"])
+            .status
+            .success()
+    );
+    assert_eq!(snapshot(&home), before);
+    assert_eq!(snapshot(&workspace), workspace_before);
+}

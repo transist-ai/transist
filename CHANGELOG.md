@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Show recorded external dispatches and recording gaps across a run tree with
+  `runs show --transfers` and `runs evidence export`.
+
 - **Breaking, next minor:** Resolved `network.mode: allowlist` is rejected for
   process and MCP with `network_allowlist_unsupported`, including under
   `--local-only`. Previously local sandboxes did not enforce these destinations.
