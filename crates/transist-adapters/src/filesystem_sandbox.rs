@@ -594,10 +594,18 @@ fn build_sandbox_exec_plan(
     policy: &FilesystemPolicy,
     network_policy: &NetworkPolicy,
 ) -> Result<SandboxPlan, String> {
+    let network = build_macos_network_policy_block(network_policy)?;
+    sandbox_exec_profile(context, policy, &network)
+}
+
+fn sandbox_exec_profile(
+    context: &CanonicalSandboxContext,
+    policy: &FilesystemPolicy,
+    network_policy_block: &str,
+) -> Result<SandboxPlan, String> {
     validate_runtime_temp_isolation(context, policy)?;
     let read_protection = build_macos_read_protection(context, policy)?;
     let write_allow_filters = build_macos_write_allow_filters(context, policy)?;
-    let network_policy_block = build_macos_network_policy_block(network_policy)?;
     // In read_only mode, add an explicit deny for the workspace after the
     // allow block. A more specific rule takes precedence in the sandbox policy
     // language.
@@ -3067,6 +3075,175 @@ mod tests {
             }
         }
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn managed_macos_boundary() {
+        use std::io::{ErrorKind, Read};
+        use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, UdpSocket};
+        use std::os::unix::net::UnixListener;
+        use std::time::Duration;
+
+        assert_eq!(find_backend(), Some(Backend::SandboxExec));
+        let tmp = tempfile::tempdir().unwrap();
+        let (context, _, _) = bwrap_context(tmp.path(), NetworkAccessMode::None);
+        let workspace = context.workspace_dir.canonicalize().unwrap();
+        let canonical = CanonicalSandboxContext::new(&context, workspace.clone()).unwrap();
+
+        // Keep all listeners live through both runs. IPv6 and UDP deliberately
+        // use the broker port so a port-only exception cannot pass this test.
+        let broker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = broker.local_addr().unwrap().port();
+        let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let ipv6 = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).unwrap();
+        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let unix = UnixListener::bind(workspace.join("host.sock")).unwrap();
+        for listener in [&broker, &other, &ipv6] {
+            listener.set_nonblocking(true).unwrap();
+        }
+        udp.set_nonblocking(true).unwrap();
+        unix.set_nonblocking(true).unwrap();
+
+        // SBPL accepts the host token "localhost", not an IPv4 literal.
+        // Require IPv4 TCP as well as the assigned port.
+        let network = format!(
+            "(deny network*)\n\
+             (deny system-socket (socket-domain AF_INET6))\n\
+             (deny mach-lookup (global-name \"com.apple.dnssd.service\"))\n\
+             (allow network-outbound (require-all (socket-domain AF_INET) (remote tcp \"localhost:{port}\")))\n"
+        );
+        let plan =
+            sandbox_exec_profile(&canonical, &policy(WorkspaceAccessMode::ReadOnly), &network)
+                .unwrap();
+        let script = context.plugin_dir.join("probe.py");
+        std::fs::write(&script, MANAGED_MACOS_PROBE).unwrap();
+        let python = Path::new("/usr/bin/env");
+        for restricted in [false, true] {
+            let args = [
+                "python3".into(),
+                "-I".into(),
+                "-B".into(),
+                script.display().to_string(),
+                port.to_string(),
+                other.local_addr().unwrap().port().to_string(),
+                if restricted { "sandbox" } else { "control" }.into(),
+                "parent".into(),
+            ];
+            let mut command = if restricted {
+                make_sandboxed_command(python, &args, &plan).unwrap()
+            } else {
+                let mut control = Command::new(python);
+                control.args(&args);
+                control
+            };
+            let output = command.current_dir(&workspace).output().unwrap();
+            let observations = String::from_utf8_lossy(&output.stdout);
+            eprintln!("{observations}");
+            assert!(
+                output.status.success(),
+                "restricted={restricted}, port={port}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(observations.lines().count(), 2);
+            for role in ["parent", "child"] {
+                let (mut client, _) = broker.accept().expect("broker connection");
+                client.set_nonblocking(false).unwrap();
+                client
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut marker = String::new();
+                client.read_to_string(&mut marker).unwrap();
+                assert_eq!(marker, role);
+                if !restricted {
+                    other.accept().expect("IPv4 control");
+                    ipv6.accept().expect("IPv6 control");
+                    unix.accept().expect("Unix control");
+                    let mut datagram = [0; 16];
+                    let count = udp.recv(&mut datagram).expect("UDP control");
+                    assert_eq!(&datagram[..count], role.as_bytes());
+                }
+            }
+            for listener in [&broker, &other, &ipv6] {
+                assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+            }
+            assert_eq!(unix.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+            assert_eq!(
+                udp.recv(&mut [0]).unwrap_err().kind(),
+                ErrorKind::WouldBlock
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    const MANAGED_MACOS_PROBE: &str = r#"
+import ctypes, errno, json, os, signal, socket, subprocess, sys
+
+signal.alarm(15)
+port, other = map(int, sys.argv[1:3])
+restricted = sys.argv[3] == 'sandbox'
+role = sys.argv[4]
+local = ('127.0.0.1', port)
+
+def observe(operation):
+    try:
+        operation()
+    except OSError as error:
+        return error.errno
+    return 0
+
+def connect(family, address, marker=False):
+    with socket.socket(family, socket.SOCK_STREAM) as client:
+        client.settimeout(2)
+        client.connect(address)
+        if marker:
+            client.sendall(role.encode())
+
+def datagram():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        client.sendto(role.encode(), local)
+
+def server(bind):
+    with socket.socket() as listener:
+        if bind:
+            listener.bind(('127.0.0.1', 0))
+        listener.listen()
+
+def write_workspace():
+    with open('probe-write', 'x'):
+        pass
+    os.unlink('probe-write')
+
+# Ask the native DNS-SD client to open its resolver channel without
+# submitting any public query. A failed hostname lookup alone proves nothing.
+dns = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+ref = ctypes.c_void_p()
+resolver = dns.DNSServiceCreateConnection(ctypes.byref(ref))
+if resolver == 0:
+    dns.DNSServiceRefDeallocate(ref)
+
+result = {
+    'other': observe(lambda: connect(socket.AF_INET, ('127.0.0.1', other))),
+    'ipv6': observe(lambda: connect(socket.AF_INET6, ('::1', port))),
+    'udp': observe(datagram),
+    'unix': observe(lambda: connect(socket.AF_UNIX, 'host.sock')),
+    'resolver_socket': observe(lambda: connect(socket.AF_UNIX, '/var/run/mDNSResponder')),
+    'bind': observe(lambda: server(True)),
+    'listen': observe(lambda: server(False)),
+    'workspace': observe(write_workspace),
+}
+if restricted:
+    result['alternate'] = observe(lambda: connect(socket.AF_INET, ('127.0.0.2', port)))
+    result['external'] = observe(lambda: connect(socket.AF_INET, ('192.0.2.1', port)))
+broker = observe(lambda: connect(socket.AF_INET, local, True))
+print(json.dumps(dict(role=role, broker=broker, resolver=resolver, probes=result)), flush=True)
+if role == 'parent':
+    subprocess.run([sys.executable, '-I', '-B', *sys.argv[:-1], 'child'], check=True, timeout=12)
+expected = (errno.EPERM, errno.EACCES) if restricted else (0,)
+if broker != 0 or any(value not in expected for value in result.values()):
+    raise SystemExit(f'{role}: unexpected socket or filesystem result')
+if (resolver == 0) == restricted:
+    raise SystemExit(f'{role}: unexpected resolver access')
+"#;
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     const NETWORK_PROBE_PY: &str = r#"
