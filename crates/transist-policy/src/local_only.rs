@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Local-only policy wrapper that denies external-provider actions before dispatch.
+//! Local-only policy denies managed tunnels and external providers before dispatch.
 
 use anyhow::Result;
 use std::path::Path;
@@ -45,6 +45,21 @@ impl PolicyPort for LocalOnlyPolicy {
         step_id: &str,
         descriptor: &KernelValue,
     ) -> Result<PolicyDecision> {
+        // A replay can request local-only mode even if the original run did not.
+        if let KernelValue::Object(fields) = descriptor
+            && let Some(KernelValue::Object(network)) = fields.get("network_policy")
+            && matches!(network.get("mode"), Some(KernelValue::String(mode)) if mode == "managed")
+        {
+            return Ok(PolicyDecision {
+                allowed: false,
+                reason_code: Some("managed_egress_local_only".into()),
+                message: Some(format!(
+                    "managed egress is not local-only: step '{step_id}'"
+                )),
+                payload: KernelValue::Null,
+                remote_secret_policy: RemoteSecretPolicy::default(),
+            });
+        }
         let base = self
             .inner
             .validate_step_execution(run_id, step_id, descriptor)?;
@@ -107,6 +122,25 @@ fn extract_action(descriptor: &KernelValue) -> Result<String> {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn managed_local_only_blocks_both_providers_before_grant_checks() {
+        let policy = LocalOnlyPolicy::new(Arc::new(crate::StaticPolicy::deny_all()));
+        for provider in ["external", "local"] {
+            let descriptor = KernelValue::from_json(serde_json::json!({
+                "action": "invoke", "provider_kind": provider,
+                "network_policy": {"mode": "managed"}
+            }));
+            let decision = policy
+                .validate_step_execution("run", "invoke", &descriptor)
+                .unwrap();
+            assert!(!decision.allowed);
+            assert_eq!(
+                decision.reason_code.as_deref(),
+                Some("managed_egress_local_only")
+            );
+        }
+    }
 
     #[test]
     fn local_only_denies_external_provider_kind() {

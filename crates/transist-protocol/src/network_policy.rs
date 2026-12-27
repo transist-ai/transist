@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Network policy types for workflow-scoped network governance.
 
+use crate::{CapabilityName, CapabilityRequest};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeSet;
 
@@ -153,6 +154,24 @@ impl NetworkPolicy {
         }
         pairs.sort_unstable();
         pairs
+    }
+
+    /// Projects each managed destination to one exact tunnel grant in capability order.
+    /// Other modes have no tunnels. Invalid or rewritten destinations fail closed.
+    pub fn tunnel_capabilities(&self) -> Result<Vec<CapabilityRequest>, String> {
+        self.validate_managed()?;
+        let mut requests = Vec::new();
+        for (host, port) in self.managed_pairs() {
+            let resource = format!("https://{host}:{port}");
+            let request = CapabilityRequest::new(CapabilityName::Network, &resource, ["tunnel"])
+                .map_err(|error| error.to_string())?;
+            if request.resource != resource {
+                return Err("managed_egress_invalid: noncanonical tunnel destination".into());
+            }
+            requests.push(request);
+        }
+        requests.sort_unstable();
+        Ok(requests)
     }
 
     /// Returns true when the policy is the builtin default.

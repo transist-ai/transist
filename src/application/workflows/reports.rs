@@ -571,11 +571,22 @@ pub(super) fn validate_bound_workflow_in_home_inner(
     let mut descriptor_missing = BTreeSet::new();
     let mut blocked_network_paths = BTreeSet::new();
     for (path, _) in transist_core::managed_invokes(&bound.recipe) {
+        let (code, message) = if local_only {
+            (
+                "managed_egress_local_only",
+                "managed egress is not allowed in local-only mode",
+            )
+        } else {
+            (
+                "managed_egress_unavailable",
+                "no managed backend is enabled",
+            )
+        };
         checks.push(validation_check(
-            "managed_egress_unavailable",
+            code,
             ValidationStatus::Failed,
             Some(path.clone()),
-            "managed_egress_unavailable: no managed backend is enabled".to_string(),
+            format!("{code}: {message}"),
             None,
         ));
         blocked_network_paths.insert(path);

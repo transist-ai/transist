@@ -7,10 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use transist_protocol::{
-    AdapterKind, CapabilityRequest, ExecutionRequest, FilesystemPolicySource, InvokePaths,
-    InvokeStep, KernelValue, NetworkPolicySource, RecipePromptSource, RecipeStep,
-    StepExecutionDescriptor, TEP_INVOKE_REQUEST_TYPE_V1, TEP_PROTOCOL_VERSION_V1,
-    invoke_capabilities,
+    AdapterKind, CapabilityName, CapabilityRequest, ExecutionRequest, FilesystemPolicy,
+    FilesystemPolicySource, InvokePaths, InvokeStep, KernelValue, NetworkAccessMode, NetworkPolicy,
+    NetworkPolicySource, RecipePromptSource, RecipeStep, StepExecutionDescriptor,
+    TEP_INVOKE_REQUEST_TYPE_V1, TEP_PROTOCOL_VERSION_V1, invoke_capabilities,
 };
 
 const GATE_DECISION_META_KEY: &str = "__transist_gate_decision";
@@ -104,6 +104,7 @@ pub fn make_static_execution_request_in_scope(
         &|_home_dir, _run_id, _step_id, _execution| Ok(paths.clone()),
         plugin_metadata,
         prompt_files,
+        None,
         None,
         None,
         true,
@@ -213,6 +214,7 @@ pub fn make_execution_request(
         &DefaultTestPromptFiles,
         None,
         None,
+        None,
         false,
         &BTreeSet::new(),
     )
@@ -236,7 +238,7 @@ pub(crate) fn make_execution_request_with_capabilities(
     deferred_inputs: &BTreeSet<String>,
 ) -> Result<Option<PreparedExecution>> {
     record.validate_contract_versions()?;
-    let Some(mut prepared) = make_execution_request_unchecked(
+    make_execution_request_unchecked(
         context,
         step,
         workspace_declared,
@@ -256,26 +258,10 @@ pub(crate) fn make_execution_request_with_capabilities(
         prompt_files,
         Some(run_store),
         snapshot,
+        Some(persisted),
         partial,
         deferred_inputs,
-    )?
-    else {
-        return Ok(None);
-    };
-    if persisted.is_empty() {
-        // Recipes written before the authority marker retain the historical
-        // regeneration path. All runs born by the current kernel carry a
-        // materialized map and never take this compatibility branch.
-        return Ok(Some(prepared));
-    }
-    if prepared.request.requested_capabilities != persisted {
-        bail!(
-            "persisted authority does not match generated authority for step '{}'; execution is denied",
-            step.id
-        );
-    }
-    prepared.request.requested_capabilities = persisted.to_vec();
-    Ok(Some(prepared))
+    )
 }
 
 /// Reports whether request metadata requires captured workflow assets without probing storage.
@@ -378,6 +364,7 @@ fn make_execution_request_unchecked(
     prompt_files: &dyn PromptFilePort,
     run_store: Option<&dyn RunStorePort>,
     snapshot: Option<&crate::KernelRunSnapshot>,
+    persisted: Option<&[CapabilityRequest]>,
     partial: bool,
     deferred_inputs: &BTreeSet<String>,
 ) -> Result<Option<PreparedExecution>> {
@@ -387,6 +374,7 @@ fn make_execution_request_unchecked(
             asset_lock_version
         );
     }
+    let managed = validate_managed_network_for_request(step, context.local_only_mode, persisted)?;
     let StepExecutionDescriptor::Invoke {
         adapter,
         plugin_id,
@@ -399,9 +387,6 @@ fn make_execution_request_unchecked(
     else {
         return Ok(None);
     };
-    if step.effective_network_policy.mode == transist_protocol::NetworkAccessMode::Managed {
-        bail!("managed_egress_unavailable: step '{}'", step.id);
-    }
     if matches!(adapter, AdapterKind::Process | AdapterKind::Mcp) {
         step.effective_network_policy.mode.validate_local()?;
     }
@@ -528,19 +513,7 @@ fn make_execution_request_unchecked(
             .unwrap_or(NetworkPolicySource::Builtin),
         context.local_only_mode,
     );
-    let network_origins = if network_policy.mode != transist_protocol::NetworkAccessMode::None {
-        crate::kernel::recipe_network_origins(
-            plugin_id.as_deref().unwrap_or(plugin),
-            plugin_version.as_deref(),
-            &network_policy,
-            plugin_metadata,
-        )?
-        .into_iter()
-        .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    let requested_capabilities = invoke_capabilities(
+    let generated = project_invoke_capabilities(
         *adapter,
         plugin_id.as_deref().unwrap_or(plugin),
         plugin_version.as_deref(),
@@ -550,9 +523,29 @@ fn make_execution_request_unchecked(
         &filesystem_policy,
         context.repo_root,
         context.home_dir,
-        &network_origins,
-    )
-    .map_err(|error| anyhow::anyhow!("invalid generated capability request: {error}"))?;
+        &network_policy,
+        plugin_metadata,
+    )?;
+    let requested_capabilities = match persisted {
+        Some(persisted) if !persisted.is_empty() => {
+            if generated != persisted {
+                let prefix = if managed {
+                    "capability_not_granted: "
+                } else {
+                    ""
+                };
+                bail!(
+                    "{prefix}persisted authority does not match generated authority for step '{}'; execution is denied",
+                    step.id
+                );
+            }
+            persisted.to_vec()
+        }
+        _ => {
+            // Only non-managed legacy runs can dispatch with an empty projection.
+            generated
+        }
+    };
     Ok(Some(PreparedExecution {
         deferred_paths,
         request: ExecutionRequest {
@@ -626,6 +619,103 @@ fn make_execution_request_unchecked(
         },
         secret_refs,
     }))
+}
+
+fn validate_managed_network_for_request(
+    step: &RecipeStep,
+    local_only_mode: bool,
+    persisted: Option<&[CapabilityRequest]>,
+) -> Result<bool> {
+    let declared = step
+        .network_policy
+        .as_ref()
+        .filter(|policy| policy.mode == NetworkAccessMode::Managed);
+    if declared.is_none() && step.effective_network_policy.mode != NetworkAccessMode::Managed {
+        return Ok(false);
+    }
+    if local_only_mode {
+        bail!("managed_egress_local_only: step '{}'", step.id);
+    }
+    let (expected, source) = NetworkPolicy::resolve(None, None, declared);
+    if declared.is_none()
+        || !matches!(
+            step.execution,
+            StepExecutionDescriptor::Invoke {
+                adapter: AdapterKind::Process | AdapterKind::Mcp,
+                ..
+            }
+        )
+        || step.effective_network_policy_source != Some(source)
+        || step.effective_network_policy != expected
+    {
+        bail!(
+            "managed_egress_invalid: step '{}' does not match an explicit process or MCP network declaration",
+            step.id
+        );
+    }
+    let tunnels = expected
+        .tunnel_capabilities()
+        .map_err(|error| anyhow::anyhow!("managed_egress_invalid: step '{}': {error}", step.id))?;
+    if persisted.is_some_and(|requests| {
+        requests
+            .iter()
+            .filter(|request| request.capability == CapabilityName::Network)
+            .ne(&tunnels)
+    }) {
+        bail!(
+            "capability_not_granted: pinned tunnel requests do not match step '{}'",
+            step.id
+        );
+    }
+    Ok(true)
+}
+
+/// Projects the same invoke authority at binding and request materialization.
+#[allow(clippy::too_many_arguments)] // Inputs match the existing invoke capability projection.
+pub(crate) fn project_invoke_capabilities(
+    adapter: AdapterKind,
+    plugin: &str,
+    plugin_version: Option<&str>,
+    action: &str,
+    provider: &str,
+    secret_refs: &[String],
+    filesystem_policy: &FilesystemPolicy,
+    repo_root: &Path,
+    home_dir: &Path,
+    network_policy: &NetworkPolicy,
+    plugin_metadata: &dyn PluginMetadataPort,
+) -> Result<Vec<CapabilityRequest>> {
+    let network_origins = match network_policy.mode {
+        NetworkAccessMode::None | NetworkAccessMode::Managed => Vec::new(),
+        _ => crate::kernel::recipe_network_origins(
+            plugin,
+            plugin_version,
+            network_policy,
+            plugin_metadata,
+        )?,
+    };
+    let mut requests = invoke_capabilities(
+        adapter,
+        plugin,
+        plugin_version,
+        action,
+        provider,
+        secret_refs,
+        filesystem_policy,
+        repo_root,
+        home_dir,
+        &network_origins,
+    )
+    .map_err(|error| anyhow::anyhow!("invalid generated capability request: {error}"))?;
+    if network_policy.mode == NetworkAccessMode::Managed {
+        requests.extend(
+            network_policy
+                .tunnel_capabilities()
+                .map_err(|error| anyhow::anyhow!("managed_egress_invalid: {error}"))?,
+        );
+        requests.sort_unstable();
+    }
+    Ok(requests)
 }
 
 fn inject_gate_decision_binding(
@@ -703,6 +793,7 @@ pub(crate) fn effective_network_policy_for_dispatch(
     local_only_mode: bool,
 ) -> (transist_protocol::NetworkPolicy, NetworkPolicySource) {
     if local_only_mode
+        && network_policy.mode != NetworkAccessMode::Managed
         && ((adapter == AdapterKind::Http
             && network_policy.mode != transist_protocol::NetworkAccessMode::None)
             || (provider_kind.is_local()
@@ -1705,6 +1796,7 @@ mod tests {
                 &DefaultTestPromptFiles,
                 None,
                 None,
+                None,
                 false,
                 &BTreeSet::new(),
             )
@@ -1989,6 +2081,7 @@ capabilities:
                             &DefaultTestPromptFiles,
                             None,
                             None,
+                            None,
                             partial,
                             &BTreeSet::new(),
                         )
@@ -2015,6 +2108,166 @@ capabilities:
                         if local { "local" } else { "external" }
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn make_execution_request_requires_exact_pinned_managed_tunnels() {
+        struct ManagedPluginMetadata;
+
+        impl PluginMetadataPort for ManagedPluginMetadata {
+            fn resolve_action(
+                &self,
+                plugin_id: &str,
+                version: &str,
+                action: &str,
+            ) -> Result<Option<crate::ports::PluginActionMetadata>> {
+                DefaultTestPluginMetadata.resolve_action(plugin_id, version, action)
+            }
+
+            fn resolve_network_origin(
+                &self,
+                _plugin_id: &str,
+                _version: &str,
+            ) -> Result<Option<String>> {
+                panic!("managed egress must not use a manifest network origin");
+            }
+        }
+
+        let (_temp, home_dir) = temp_home_dir();
+        let values = BTreeMap::new();
+        let context = ExecutionRequestContext {
+            repo_root: Path::new("/tmp/repo"),
+            home_dir: &home_dir,
+            recipe_source_dir: None,
+            run_id: "run_network",
+            workflow_id: "wf",
+            workflow_inputs: &values,
+            workflow_vars: &values,
+            execution: 1,
+            invoke_id: "invoke_network",
+            local_only_mode: false,
+        };
+        let declared = NetworkPolicy {
+            mode: NetworkAccessMode::Managed,
+            allow_hosts: vec!["beta.example.com".into(), "alpha.example.com".into()],
+            allow_ports: vec![9443, 8443],
+            tls_required: true,
+            max_redirects: 0,
+        };
+        let (effective, source) = NetworkPolicy::resolve(None, None, Some(&declared));
+        let prepare = |context: ExecutionRequestContext<'_>,
+                       step: &RecipeStep,
+                       persisted: Option<&[CapabilityRequest]>| {
+            make_execution_request_unchecked(
+                context,
+                step,
+                false,
+                0,
+                false,
+                &[],
+                &|home_dir, run_id, step_id, execution| {
+                    Ok(test_invocation_paths(
+                        context.repo_root,
+                        home_dir,
+                        run_id,
+                        step_id,
+                        execution,
+                    ))
+                },
+                &ManagedPluginMetadata,
+                &DefaultTestPromptFiles,
+                None,
+                None,
+                persisted,
+                false,
+                &BTreeSet::new(),
+            )
+        };
+        for adapter in [AdapterKind::Process, AdapterKind::Mcp] {
+            for plugin in ["local.fixture", "external.fixture"] {
+                let mut step = RecipeStep {
+                    id: "invoke".into(),
+                    execution: StepExecutionDescriptor::Invoke {
+                        adapter,
+                        plugin_id: None,
+                        plugin: plugin.into(),
+                        action: "exec".into(),
+                        execution_kind: "external".into(),
+                        plugin_version: Some("1.0.0".into()),
+                        plugin_sha256: None,
+                    },
+                    with: BTreeMap::new(),
+                    prompt_binding: None,
+                    skills_binding: None,
+                    vars: BTreeMap::new(),
+                    filesystem_policy: None,
+                    network_policy: Some(declared.clone()),
+                    effective_filesystem_policy: Default::default(),
+                    effective_filesystem_policy_source: None,
+                    effective_network_policy: effective.clone(),
+                    effective_network_policy_source: Some(source),
+                };
+                let prepared = prepare(context, &step, None).unwrap().unwrap();
+                let pinned = prepared.request.requested_capabilities;
+                let network: Vec<_> = pinned
+                    .iter()
+                    .filter(|request| request.capability == CapabilityName::Network)
+                    .map(|request| (request.resource.as_str(), request.operations.as_slice()))
+                    .collect();
+                let tunnel = ["tunnel".to_string()];
+                assert_eq!(
+                    network,
+                    [
+                        ("https://alpha.example.com:8443", tunnel.as_slice()),
+                        ("https://alpha.example.com:9443", tunnel.as_slice()),
+                        ("https://beta.example.com:8443", tunnel.as_slice()),
+                        ("https://beta.example.com:9443", tunnel.as_slice()),
+                    ]
+                );
+                let prepared = prepare(context, &step, Some(&pinned)).unwrap().unwrap();
+                assert_eq!(prepared.request.requested_capabilities, pinned);
+                assert_eq!(prepared.request.policy["network"]["mode"], "managed");
+                assert_eq!(prepared.request.policy["network"]["source"], "step");
+
+                let error = prepare(context, &step, Some(&pinned[1..])).unwrap_err();
+                assert!(error.to_string().starts_with("capability_not_granted:"));
+
+                step.with.insert(
+                    "input".into(),
+                    KernelValue::String("{{inputs.missing}}".into()),
+                );
+                let mut wrong_port = pinned.clone();
+                wrong_port.last_mut().unwrap().resource = "https://beta.example.com:443".into();
+                let mut wrong_operations = pinned.clone();
+                wrong_operations.last_mut().unwrap().operations = vec!["connect".into()];
+                for invalid in [
+                    &[][..],
+                    &pinned[..pinned.len() - 1],
+                    &wrong_port,
+                    &wrong_operations,
+                ] {
+                    let error = prepare(context, &step, Some(invalid)).unwrap_err();
+                    assert!(error.to_string().starts_with("capability_not_granted:"));
+                }
+
+                let local_only = ExecutionRequestContext {
+                    local_only_mode: true,
+                    ..context
+                };
+                let error = prepare(local_only, &step, Some(&pinned)).unwrap_err();
+                assert!(error.to_string().starts_with("managed_egress_local_only:"));
+
+                for source in [None, Some(NetworkPolicySource::Workflow)] {
+                    step.effective_network_policy_source = source;
+                    let error = prepare(context, &step, Some(&pinned)).unwrap_err();
+                    assert!(error.to_string().starts_with("managed_egress_invalid:"));
+                }
+                step.effective_network_policy_source = Some(source);
+                step.effective_network_policy.allow_ports.push(443);
+                let error = prepare(context, &step, Some(&pinned)).unwrap_err();
+                assert!(error.to_string().starts_with("managed_egress_invalid:"));
             }
         }
     }

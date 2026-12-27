@@ -36,8 +36,18 @@ whitespace and trailing dots are invalid. Require TLS and omit `max_redirects`
 or set it to zero. Review every host and port combination.
 
 The `network` capability uses a separate `tunnel` operation for each pair.
-Existing `connect` and `redirect` grants do not cover it. This build rejects
-managed execution with `managed_egress_unavailable`.
+Use `policy.profile: allowlist` and include the exact grant under
+`policy.allow.capabilities`:
+
+```yaml
+- {capability: network, resource: "https://api.example.com:443", operations: [tunnel]}
+```
+
+Plugin grants and existing `connect` or `redirect` grants do not cover a tunnel.
+Missing or revoked grants fail with `capability_not_granted`. `--local-only`
+rejects managed egress with `managed_egress_local_only` for both local and
+external providers. This build rejects managed execution with
+`managed_egress_unavailable` even when grants are complete.
 
 ## Resolution
 

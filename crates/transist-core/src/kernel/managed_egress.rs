@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Network authority that must be fixed before binding any child inputs.
 
-use anyhow::{Result, bail};
+use crate::ports::{PolicyDecision, PolicyPort};
+use anyhow::{Context, Result, bail};
 use transist_protocol::{
-    AdapterKind, NetworkAccessMode, NetworkPolicy, NetworkPolicySource, Recipe, RecipeStep,
-    StepExecutionDescriptor,
+    AdapterKind, CapabilityName, CapabilityRequest, KernelValue, NetworkAccessMode, NetworkPolicy,
+    NetworkPolicySource, Recipe, RecipeStep, StepExecutionDescriptor,
 };
 
 /// Detect a fresh declaration even under a partially resolved module call.
@@ -103,4 +104,149 @@ pub fn managed_invokes(recipe: &Recipe) -> Vec<(String, &RecipeStep)> {
     let mut result = Vec::new();
     collect(recipe, "", &mut result);
     result
+}
+
+/// Check saved tunnel grants before recalculating any part of a replayed recipe.
+pub(super) fn check_saved(recipe: &Recipe, local_only: bool) -> Result<()> {
+    for (path, step) in managed_invokes(recipe) {
+        if local_only {
+            bail!("managed_egress_local_only: step '{path}'");
+        }
+        let saved = super::persisted_capabilities_for_step(recipe, &path, None)
+            .with_context(|| format!("capability_not_granted: {path}"))?;
+        let expected = step
+            .effective_network_policy
+            .tunnel_capabilities()
+            .map_err(anyhow::Error::msg)?;
+        if expected.is_empty()
+            || saved
+                .iter()
+                .filter(|r| r.capability == CapabilityName::Network)
+                .ne(&expected)
+        {
+            bail!("capability_not_granted: missing or mismatched pinned tunnels for '{path}'");
+        }
+    }
+    Ok(())
+}
+
+/// Verify the policy port's proof, even when it returns an allow decision.
+/// A permissive port or missing payload must never grant a managed tunnel.
+fn check_grants(
+    step: &RecipeStep,
+    requested: &[CapabilityRequest],
+    mut decision: PolicyDecision,
+) -> PolicyDecision {
+    let network = &step.effective_network_policy;
+    if network.mode != NetworkAccessMode::Managed || !decision.allowed {
+        return decision;
+    }
+    let verified = || -> Option<()> {
+        let expected = network.tunnel_capabilities().ok()?;
+        if expected.is_empty()
+            || requested
+                .iter()
+                .filter(|r| r.capability == CapabilityName::Network)
+                .ne(&expected)
+        {
+            return None;
+        }
+        let KernelValue::Object(payload) = &decision.payload else {
+            return None;
+        };
+        let proof = KernelValue::from_json(serde_json::to_value(requested).ok()?);
+        // The allowlist returns the covered requests, not the operator's broader grants.
+        (matches!(payload.get("policy_profile"), Some(KernelValue::String(profile)) if profile == "allowlist")
+            && matches!(payload.get("policy_id"), Some(KernelValue::String(id)) if !id.is_empty())
+            && payload.get("requested_capabilities") == Some(&proof)
+            && payload.get("granted_capabilities") == Some(&proof)
+            && !payload.contains_key("denial_reason"))
+            .then_some(())
+    };
+    if verified().is_none() {
+        decision.allowed = false;
+        decision.reason_code = Some("capability_not_granted".into());
+        decision.message = Some("managed egress requires exact allowlist grants".into());
+    }
+    decision
+}
+
+/// Keep saved managed requests closed before any probe or secret lookup.
+pub(super) fn check_decision(
+    step: &RecipeStep,
+    requested: &[CapabilityRequest],
+    decision: PolicyDecision,
+) -> PolicyDecision {
+    let mut decision = check_grants(step, requested, decision);
+    if decision.allowed && step.effective_network_policy.mode == NetworkAccessMode::Managed {
+        decision.allowed = false;
+        decision.reason_code = Some("managed_egress_unavailable".into());
+        decision.message = Some("no managed backend is enabled".into());
+    }
+    decision
+}
+
+/// Check the pinned projection before allocating a run, without resolving
+/// action inputs, secret values or invocation paths.
+pub(super) fn check_birth(
+    policy: &dyn PolicyPort,
+    workflow_ref: &str,
+    run_id: &str,
+    recipe: &Recipe,
+) -> Result<()> {
+    let invokes = managed_invokes(recipe);
+    for (path, step) in &invokes {
+        let StepExecutionDescriptor::Invoke {
+            adapter,
+            plugin_id,
+            plugin,
+            plugin_version,
+            action,
+            ..
+        } = &step.execution
+        else {
+            bail!("managed_egress_invalid: {path} is not an invoke");
+        };
+        let requests = super::persisted_capabilities_for_step(recipe, path, None)
+            .with_context(|| format!("capability_not_granted: {path}"))?;
+        let resources = |kind| {
+            requests
+                .iter()
+                .filter(move |r| r.capability == kind)
+                .map(|r| r.resource.as_str())
+        };
+        let provider = resources(CapabilityName::Provider)
+            .next()
+            .with_context(|| format!("capability_not_granted: {path} has no provider"))?;
+        let descriptor = KernelValue::from_json(serde_json::json!({
+            "workflow_ref": workflow_ref,
+            "adapter_kind": adapter,
+            "plugin_id": plugin_id.as_ref().unwrap_or(plugin),
+            "plugin_version": plugin_version,
+            "action": action,
+            "provider_kind": provider,
+            "secret_refs": resources(CapabilityName::Secret).collect::<Vec<_>>(),
+            "requested_capabilities": requests,
+            "network_policy": step.effective_network_policy,
+        }));
+        let decision = policy.validate_step_execution(run_id, path, &descriptor)?;
+        let decision = check_grants(step, &requests, decision);
+        if !decision.allowed {
+            bail!(
+                "{}: step '{path}': {}",
+                decision
+                    .reason_code
+                    .as_deref()
+                    .unwrap_or("capability_not_granted"),
+                decision
+                    .message
+                    .as_deref()
+                    .unwrap_or("managed egress denied")
+            );
+        }
+    }
+    if let Some((path, _)) = invokes.first() {
+        bail!("managed_egress_unavailable: step '{path}'");
+    }
+    Ok(())
 }

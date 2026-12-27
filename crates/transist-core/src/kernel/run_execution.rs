@@ -1916,6 +1916,7 @@ impl RuntimeKernel {
                     self.services.home_settings.as_ref(),
                     &mut recipe,
                 )?;
+                managed_egress::check_saved(&recipe, source_record.local_only_mode)?;
                 populate_recipe_capabilities(
                     home_dir,
                     &workspace,
@@ -2121,8 +2122,10 @@ impl RuntimeKernel {
             self.services.home_settings.as_ref(),
             &mut recipe,
         )?;
-        if let Some((path, _)) = managed_invokes(&recipe).first() {
-            bail!("managed_egress_unavailable: step '{path}'");
+        if recipe.capabilities_persisted {
+            managed_egress::check_saved(&recipe, local_only_mode)?;
+        } else if local_only_mode && let Some((path, _)) = managed_invokes(&recipe).first() {
+            bail!("managed_egress_local_only: step '{path}'");
         }
         populate_recipe_capabilities(
             home_dir,
@@ -2145,6 +2148,12 @@ impl RuntimeKernel {
             );
             return Err(anyhow::Error::new(violation.error).context(message));
         }
+        managed_egress::check_birth(
+            self.services.policy.as_ref(),
+            &workflow_ref,
+            &run_id,
+            &recipe,
+        )?;
         // Every authored and persisted manual-gate id must satisfy the
         // identifier rule before the run record is created. Invalid gate ids
         // (traversal, leading punctuation, whitespace, non-ASCII) fail closed
@@ -3385,6 +3394,11 @@ impl RuntimeKernel {
             &step.id,
             &descriptor,
         )?;
+        let decision = managed_egress::check_decision(
+            step,
+            &prepared.request.requested_capabilities,
+            decision,
+        );
         let mut request = prepared.request;
         let execution_kind = request
             .policy

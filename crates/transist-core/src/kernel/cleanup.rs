@@ -663,6 +663,11 @@ impl RuntimeKernel {
                             &step.id,
                             &decision_payload,
                         )?;
+                        let decision = managed_egress::check_decision(
+                            step,
+                            &prepared.request.requested_capabilities,
+                            decision,
+                        );
                         let mut request = prepared.request.clone();
                         let execution_kind = request
                             .policy

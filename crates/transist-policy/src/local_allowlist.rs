@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 use transist_core::ports::{PolicyDecision, PolicyPort};
-use transist_protocol::{CapabilityName, CapabilityRequest, KernelValue};
+use transist_protocol::{CapabilityName, CapabilityRequest, KernelValue, NetworkPolicy};
 
 const LOCAL_POLICY_ID: &str = "local_runtime_policy";
 
@@ -258,6 +258,19 @@ impl PolicyPort for LocalAllowlistPolicy {
             }
         }
 
+        let network_policy = network_policy_with_mode(descriptor);
+        let managed_policy = network_policy
+            .filter(|(_, mode)| *mode == "managed")
+            .map(|(policy, _)| policy);
+        if managed_policy.is_some() && !self.allow.enforce_capabilities {
+            return Ok(deny(
+                base,
+                "capability_not_granted",
+                "managed egress requires the allowlist profile with capability enforcement"
+                    .to_string(),
+            ));
+        }
+
         if self.allow.enforce_capabilities {
             let (bound_exact_grants, bound_plugin_grants) = bound_grants(&self.allow, descriptor)?;
             let configured_exact_grants = self.allow.capabilities.as_ref();
@@ -315,7 +328,16 @@ impl PolicyPort for LocalAllowlistPolicy {
                     "step has no generated capability requests".to_string(),
                 ));
             }
-            if network_policy_requires_grant(descriptor)
+            if let Err(error) = validate_tunnel_requests(managed_policy, &requested) {
+                return deny_with_capabilities(
+                    base,
+                    "capability_not_granted",
+                    error.to_string(),
+                    requested,
+                    &empty_grants,
+                );
+            }
+            if network_policy.is_some_and(|(_, mode)| matches!(mode, "any" | "allowlist"))
                 && !requested
                     .iter()
                     .any(|request| request.capability == CapabilityName::Network)
@@ -476,17 +498,47 @@ fn plugin_grant_coverage(
     Ok(expected)
 }
 
-fn network_policy_requires_grant(descriptor: &KernelValue) -> bool {
+fn network_policy_with_mode(descriptor: &KernelValue) -> Option<(&KernelValue, &str)> {
     let KernelValue::Object(map) = descriptor else {
-        return false;
+        return None;
     };
-    let Some(KernelValue::Object(policy)) = map.get("network_policy") else {
-        return false;
+    let policy = map.get("network_policy")?;
+    let KernelValue::Object(fields) = policy else {
+        return None;
     };
-    matches!(
-        policy.get("mode"),
-        Some(KernelValue::String(mode)) if mode == "any" || mode == "allowlist"
-    )
+    let Some(KernelValue::String(mode)) = fields.get("mode") else {
+        return None;
+    };
+    Some((policy, mode))
+}
+
+fn validate_tunnel_requests(
+    managed_policy: Option<&KernelValue>,
+    requested: &[CapabilityRequest],
+) -> Result<()> {
+    let network_requests = requested
+        .iter()
+        .filter(|request| request.capability == CapabilityName::Network);
+    let Some(managed_policy) = managed_policy else {
+        if network_requests
+            .flat_map(|request| &request.operations)
+            .any(|operation| operation == "tunnel")
+        {
+            anyhow::bail!("network tunnel requests require a managed network policy");
+        }
+        return Ok(());
+    };
+
+    let policy: NetworkPolicy = serde_json::from_value(serde_json::to_value(managed_policy)?)?;
+    let expected = policy.tunnel_capabilities().map_err(anyhow::Error::msg)?;
+    let mut actual = network_requests.collect::<Vec<_>>();
+    actual.sort_unstable();
+    if expected.is_empty() || !actual.into_iter().eq(expected.iter()) {
+        anyhow::bail!(
+            "managed network requests must match the policy destinations with tunnel only"
+        );
+    }
+    Ok(())
 }
 
 fn deny(base: PolicyDecision, reason_code: &str, message: String) -> PolicyDecision {
@@ -735,6 +787,169 @@ mod tests {
             },
             ChildEnvPolicy::default(),
         )
+    }
+
+    fn managed_descriptor(requested: Vec<CapabilityRequest>) -> KernelValue {
+        let KernelValue::Object(mut fields) = invoke_descriptor("exec", requested) else {
+            panic!("expected object descriptor");
+        };
+        fields.insert(
+            "network_policy".to_string(),
+            KernelValue::from_json(serde_json::json!({
+                "mode": "managed",
+                "allow_hosts": ["api.example.com"],
+                "allow_ports": [443, 8443],
+                "tls_required": true,
+            })),
+        );
+        KernelValue::Object(fields)
+    }
+
+    fn managed_network_capability(port: u16, operations: &[&str]) -> CapabilityRequest {
+        CapabilityRequest::new(
+            CapabilityName::Network,
+            format!("https://api.example.com:{port}"),
+            operations,
+        )
+        .expect("network capability")
+    }
+
+    #[test]
+    fn managed_egress_allows_exact_tunnel_requests_and_records_grants() {
+        let grants = BTreeSet::from([
+            managed_network_capability(443, &["tunnel"]),
+            managed_network_capability(8443, &["tunnel"]),
+        ]);
+        let descriptor = managed_descriptor(grants.iter().rev().cloned().collect());
+        let policy = plugin_grant_policy(&["exec"]).with_capabilities(Some(grants), true);
+
+        let decision = policy
+            .validate_step_execution("run", "step", &descriptor)
+            .expect("decision");
+        assert!(decision.allowed);
+        let payload = decision.payload.to_json();
+        assert_eq!(payload["policy_id"], "local_runtime_policy");
+        assert_eq!(payload["policy_profile"], "allowlist");
+        let requested: Vec<CapabilityRequest> =
+            serde_json::from_value(payload["requested_capabilities"].clone()).expect("requests");
+        let granted: BTreeSet<CapabilityRequest> =
+            serde_json::from_value(payload["granted_capabilities"].clone()).expect("grants");
+        assert_eq!(
+            requested,
+            extract_capabilities(&descriptor).expect("requests")
+        );
+        assert_eq!(granted, requested.into_iter().collect::<BTreeSet<_>>());
+    }
+
+    #[test]
+    fn managed_egress_requires_capability_enforcement() {
+        let grants = BTreeSet::from([
+            managed_network_capability(443, &["tunnel"]),
+            managed_network_capability(8443, &["tunnel"]),
+        ]);
+        let descriptor = managed_descriptor(grants.iter().cloned().collect());
+        let policy = plugin_grant_policy(&["exec"]).with_capabilities(Some(grants), false);
+
+        let decision = policy
+            .validate_step_execution("run", "step", &descriptor)
+            .expect("decision");
+        assert!(!decision.allowed);
+        assert_eq!(
+            decision.reason_code.as_deref(),
+            Some("capability_not_granted")
+        );
+    }
+
+    #[test]
+    fn managed_egress_rejects_nonmatching_network_requests_even_when_granted() {
+        let first = managed_network_capability(443, &["tunnel"]);
+        let second = managed_network_capability(8443, &["tunnel"]);
+        let wrong_port = managed_network_capability(9443, &["tunnel"]);
+        let http = managed_network_capability(8443, &["connect", "redirect"]);
+        let mixed = managed_network_capability(8443, &["connect", "tunnel"]);
+        for requested in [
+            vec![],
+            vec![first.clone()],
+            vec![first.clone(), wrong_port.clone()],
+            vec![first.clone(), second.clone(), wrong_port],
+            vec![first.clone(), second.clone(), second.clone()],
+            vec![first.clone(), second.clone(), http.clone()],
+            vec![first.clone(), http],
+            vec![first, mixed],
+        ] {
+            let grants = requested.iter().cloned().collect();
+            let policy = plugin_grant_policy(&["exec"]).with_capabilities(Some(grants), true);
+            let decision = policy
+                .validate_step_execution("run", "step", &managed_descriptor(requested))
+                .expect("decision");
+            assert!(!decision.allowed);
+            assert_eq!(
+                decision.reason_code.as_deref(),
+                Some("capability_not_granted")
+            );
+        }
+    }
+
+    #[test]
+    fn managed_egress_rejects_missing_wrong_port_and_http_only_grants() {
+        let first = managed_network_capability(443, &["tunnel"]);
+        let second = managed_network_capability(8443, &["tunnel"]);
+        let descriptor = managed_descriptor(vec![first.clone(), second]);
+
+        for grants in [
+            None,
+            Some(BTreeSet::from([first.clone()])),
+            Some(BTreeSet::from([
+                first.clone(),
+                managed_network_capability(9443, &["tunnel"]),
+            ])),
+            Some(BTreeSet::from([
+                first,
+                managed_network_capability(8443, &["connect", "redirect"]),
+            ])),
+        ] {
+            let policy = plugin_grant_policy(&["exec"]).with_capabilities(grants, true);
+            let decision = policy
+                .validate_step_execution("run", "step", &descriptor)
+                .expect("decision");
+            assert!(!decision.allowed);
+            assert_eq!(
+                decision.reason_code.as_deref(),
+                Some("capability_not_granted")
+            );
+        }
+    }
+
+    #[test]
+    fn managed_egress_rejects_tunnel_requests_without_a_valid_managed_policy() {
+        let request = managed_network_capability(443, &["tunnel"]);
+        let policy = plugin_grant_policy(&["exec"])
+            .with_capabilities(Some(BTreeSet::from([request.clone()])), true);
+        let mut invalid_policy = invoke_descriptor("exec", vec![request]);
+        let decision = policy
+            .validate_step_execution("run", "step", &invalid_policy)
+            .expect("decision");
+        assert!(!decision.allowed);
+        assert_eq!(
+            decision.reason_code.as_deref(),
+            Some("capability_not_granted")
+        );
+
+        let KernelValue::Object(fields) = &mut invalid_policy else {
+            panic!("expected object descriptor");
+        };
+        fields.insert(
+            "network_policy".to_string(),
+            KernelValue::from_json(serde_json::json!({"mode": "managed"})),
+        );
+        let decision = policy
+            .validate_step_execution("run", "step", &invalid_policy)
+            .expect("decision");
+        assert!(!decision.allowed);
+        assert_eq!(
+            decision.reason_code.as_deref(),
+            Some("capability_not_granted")
+        );
     }
 
     #[test]

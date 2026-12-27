@@ -792,18 +792,7 @@ fn authority_projection_for_recipe_step(
                     .unwrap_or(NetworkPolicySource::Builtin),
                 local_only_mode,
             );
-            let network_origins =
-                if network_policy.mode != transist_protocol::NetworkAccessMode::None {
-                    recipe_network_origins(
-                        plugin_id.as_deref().unwrap_or(plugin),
-                        plugin_version.as_deref(),
-                        &network_policy,
-                        plugin_metadata,
-                    )?
-                } else {
-                    Vec::new()
-                };
-            let requests = transist_protocol::invoke_capabilities(
+            let requests = crate::dispatch::project_invoke_capabilities(
                 *adapter,
                 plugin_id.as_deref().unwrap_or(plugin),
                 plugin_version.as_deref(),
@@ -813,9 +802,9 @@ fn authority_projection_for_recipe_step(
                 &step.effective_filesystem_policy,
                 repo_root,
                 home_dir,
-                &network_origins,
-            )
-            .map_err(|error| anyhow::anyhow!("invalid recipe capability request: {error}"))?;
+                &network_policy,
+                plugin_metadata,
+            )?;
             Ok(CapabilityProjection { requests, sources })
         }
         StepExecutionDescriptor::Control { primitive }
@@ -1403,6 +1392,8 @@ pub(crate) fn validate_persisted_authority(
     plugin_metadata: &dyn crate::ports::PluginMetadataPort,
 ) -> Result<()> {
     let mut current = recipe.clone();
+    managed_egress::check_saved(recipe, local_only_mode)?;
+    managed_egress::pin(&mut current, None, false, "")?;
     if require_materialized && !recipe.capabilities_persisted {
         bail!(
             "current run is missing its persisted capability authority projection; replay is required"
