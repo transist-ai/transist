@@ -34,6 +34,44 @@ impl ExecutionPort for McpAdapter {
                 timer.snapshot(),
             ));
         }
+        self.execute_local(invocation, &mut Session::default())
+    }
+
+    fn execute_managed_step(
+        &self,
+        invocation: &ExecutionInvocation,
+        permit: ManagedEgressPermit,
+    ) -> Result<ManagedExecutionResult> {
+        managed_egress::execution::execute(self, invocation, permit)
+    }
+
+    fn cancel_step(&self, request: &ExecutionCancelRequest) -> Result<ExecutionCancelResult> {
+        let Some(active) = self.active.get(&request.invoke_id) else {
+            return Ok(ExecutionCancelResult {
+                invoke_id: request.invoke_id.clone(),
+                accepted: false,
+            });
+        };
+        active.cancelled.store(true, Ordering::SeqCst);
+        active.process.revoke();
+        active.cancel_active_tool_call();
+        thread::sleep(Duration::from_millis(25));
+        active.process.terminate(self.termination_grace)?;
+        Ok(ExecutionCancelResult {
+            invoke_id: request.invoke_id.clone(),
+            accepted: true,
+        })
+    }
+}
+
+impl LocalAdapter for McpAdapter {
+    fn execute_local(
+        &self,
+        invocation: &ExecutionInvocation,
+        session: &mut Session,
+    ) -> Result<ExecutionResult> {
+        let timer = InvocationTimer::new();
+        let request = &invocation.request;
         if !invocation.secret_values.is_empty()
             && !invocation
                 .remote_secret_policy
@@ -105,19 +143,24 @@ impl ExecutionPort for McpAdapter {
                     ));
                 }
             };
-            let plan =
-                match build_sandbox_plan(&filesystem_policy, &network_policy, &sandbox_context) {
-                    Ok(result) => result,
-                    Err(msg) => {
-                        return Ok(sandbox_failure_result(
-                            request,
-                            strict_local_sandbox_backend_label(),
-                            &msg,
-                            &sandbox_ignore_paths,
-                            timer.snapshot(),
-                        ));
-                    }
-                };
+            let plan = match session.plan(
+                &filesystem_policy,
+                &network_policy,
+                &sandbox_context,
+                &manifest.entrypoint,
+                &action,
+            ) {
+                Ok(result) => result,
+                Err(msg) => {
+                    return Ok(sandbox_failure_result(
+                        request,
+                        strict_local_sandbox_backend_label(),
+                        &msg,
+                        &sandbox_ignore_paths,
+                        timer.snapshot(),
+                    ));
+                }
+            };
             match make_sandboxed_command(&command_path, args, &plan) {
                 Ok(c) => c,
                 Err(msg) => {
@@ -160,6 +203,7 @@ impl ExecutionPort for McpAdapter {
         configure_child_process_group(&mut cmd);
         let timeout = request.timeout_ms.unwrap_or(30_000);
         let deadline = Instant::now() + Duration::from_millis(timeout);
+        session.before_spawn(&mut cmd, Some(deadline))?;
         let child = match cmd.spawn() {
             Ok(child) => child,
             Err(error) => {
@@ -194,8 +238,15 @@ impl ExecutionPort for McpAdapter {
             let mut guard = child.lock().unwrap_or_else(|e| e.into_inner());
             guard.stderr.take().context("mcp stderr unavailable")?
         };
+        let (process, diagnostic) = session.attach(
+            child.clone(),
+            invocation,
+            &self.active_record_store,
+            deadline,
+        )?;
+        let invocation = diagnostic.as_ref();
         let active = Arc::new(McpInvocationState {
-            process: crate::active_invocation::LocalProcess::new(child.clone())?,
+            process,
             cancelled: AtomicBool::new(false),
             stdin: stdin.clone(),
             active_request_id: Mutex::new(None),
@@ -208,6 +259,11 @@ impl ExecutionPort for McpAdapter {
             AdapterKind::Mcp,
             &child,
         ) {
+            if session.managed() {
+                active.process.terminate(self.termination_grace)?;
+                self.active.remove(&request.invoke_id);
+                return Err(err);
+            }
             eprintln!(
                 "warning: failed to publish active invocation record for {}: {err}",
                 request.invoke_id
@@ -274,7 +330,10 @@ impl ExecutionPort for McpAdapter {
         }
         let request_id = next_mcp_request_id();
         active.set_active_request_id(request_id);
+        let armed = session.arm();
+        let arm_failed = armed.is_err();
         let call_result = (|| {
+            armed?;
             send_mcp_request(
                 &stdin,
                 request_id,
@@ -292,6 +351,7 @@ impl ExecutionPort for McpAdapter {
                 "tools/call response",
             )
         })();
+        session.revoke();
         let call = match call_result {
             Ok(value) => value,
             Err(err) => {
@@ -307,7 +367,11 @@ impl ExecutionPort for McpAdapter {
                 return Ok(mcp_failure_or_cancelled(
                     request,
                     &active,
-                    mcp_failure_code(&err),
+                    if arm_failed {
+                        CanonicalErrorCode::TransportError
+                    } else {
+                        mcp_failure_code(&err)
+                    },
                     &err.to_string(),
                     stderr_text,
                     Some(124),
@@ -384,23 +448,6 @@ impl ExecutionPort for McpAdapter {
                 timing,
             )),
         }
-    }
-
-    fn cancel_step(&self, request: &ExecutionCancelRequest) -> Result<ExecutionCancelResult> {
-        let Some(active) = self.active.get(&request.invoke_id) else {
-            return Ok(ExecutionCancelResult {
-                invoke_id: request.invoke_id.clone(),
-                accepted: false,
-            });
-        };
-        active.cancelled.store(true, Ordering::SeqCst);
-        active.cancel_active_tool_call();
-        thread::sleep(Duration::from_millis(25));
-        active.process.terminate(self.termination_grace)?;
-        Ok(ExecutionCancelResult {
-            invoke_id: request.invoke_id.clone(),
-            accepted: true,
-        })
     }
 }
 

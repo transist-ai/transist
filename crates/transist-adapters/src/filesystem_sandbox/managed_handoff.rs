@@ -5,9 +5,7 @@ use super::{Backend, LinuxNetworkMode, SandboxPlan};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SocketType};
 use rustix::net::{ipproto, recvmsg, sockopt};
-#[cfg(test)]
-use std::io::Write;
-use std::io::{self, Error, ErrorKind, IoSliceMut};
+use std::io::{self, Error, ErrorKind, IoSliceMut, Write};
 use std::mem::MaybeUninit;
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::os::fd::AsRawFd;
@@ -59,33 +57,81 @@ impl ManagedHandoff {
     #[cfg(test)]
     pub(super) fn receive(self) -> io::Result<TcpListener> {
         let deadline = Instant::now() + Duration::from_secs(5);
-        let (mut peer, listener) = self.accept_until(deadline)?;
-        peer.set_write_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
-        peer.write_all(b"A")?;
+        let (peer, listener) = self.accept_until(deadline)?;
+        acknowledge(peer, b"A", deadline)?;
         Ok(listener)
     }
 
     /// Validate the listener and close the one-use channel before the ACK.
     pub(super) fn accept_until(self, deadline: Instant) -> io::Result<(UnixStream, TcpListener)> {
-        let remaining = || {
-            deadline
-                .checked_duration_since(Instant::now())
-                .ok_or_else(|| Error::from(ErrorKind::TimedOut))
-        };
         let mut fds = [PollFd::new(&self.channel, PollFlags::IN)];
-        let timeout = Timespec::try_from(remaining()?).map_err(Error::other)?;
+        let timeout = Timespec::try_from(remaining(deadline)?).map_err(Error::other)?;
         if poll(&mut fds, Some(&timeout))? == 0 {
             return Err(ErrorKind::TimedOut.into());
         }
         let (peer, _) = self.channel.accept()?;
-        peer.set_read_timeout(Some(remaining()?))?;
+        peer.set_read_timeout(Some(remaining(deadline)?))?;
         let listener = receive_listener(&peer)?;
         if network_cookie(&listener)? == network_cookie(&self.channel)? {
             return Err(Error::other("refusing host network listener"));
         }
         listener.set_nonblocking(true)?;
+        remaining(deadline)?;
         Ok((peer, listener))
     }
+}
+
+fn remaining(deadline: Instant) -> io::Result<std::time::Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|duration| !duration.is_zero())
+        .ok_or_else(|| ErrorKind::TimedOut.into())
+}
+
+/// Send the ACK and close the connection to mark the end of the frame.
+pub(super) fn acknowledge(
+    mut peer: UnixStream,
+    mut frame: &[u8],
+    deadline: Instant,
+) -> io::Result<()> {
+    while !frame.is_empty() {
+        peer.set_write_timeout(Some(remaining(deadline)?))?;
+        match peer.write(frame) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(count) => frame = &frame[count..],
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// Only acknowledge credentials for the verified listener's own port.
+pub(super) fn acknowledge_proxy(
+    peer: UnixStream,
+    url: &str,
+    port: u16,
+    deadline: Instant,
+) -> io::Result<()> {
+    let suffix = format!("@127.0.0.1:{port}");
+    let password = url
+        .strip_prefix("http://transist:")
+        .and_then(|value| value.strip_suffix(suffix.as_str()));
+    if !password.is_some_and(|value| {
+        value.len() == 64
+            && value
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    }) {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "invalid managed proxy URL",
+        ));
+    }
+    let mut frame = Vec::with_capacity(1 + url.len());
+    frame.push(b'P');
+    frame.extend_from_slice(url.as_bytes());
+    acknowledge(peer, &frame, deadline)
 }
 
 fn receive_listener(peer: &UnixStream) -> io::Result<TcpListener> {
@@ -184,5 +230,28 @@ fn managed_linux_boundary_rejects_bad_descriptors_before_ack() {
         let error = handoff.receive().unwrap_err();
         assert_eq!(error.kind(), expected, "{error}");
         assert_eq!(peer.read(&mut [0]).unwrap(), 0, "unexpected ack");
+    }
+}
+
+#[test]
+fn managed_execution_sends_only_exact_proxy_credentials_before_deadline() {
+    use std::io::Read;
+
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    let url = format!("http://transist:{}@127.0.0.1:8080", "ab".repeat(32));
+    let (writer, mut reader) = UnixStream::pair().unwrap();
+    acknowledge_proxy(writer, &url, 8080, deadline()).unwrap();
+    let mut frame = String::new();
+    reader.read_to_string(&mut frame).unwrap();
+    assert_eq!(frame, format!("P{url}"));
+
+    for (port, limit, kind) in [
+        (8081, deadline(), ErrorKind::InvalidData),
+        (8080, Instant::now(), ErrorKind::TimedOut),
+    ] {
+        let (writer, mut reader) = UnixStream::pair().unwrap();
+        let error = acknowledge_proxy(writer, &url, port, limit).unwrap_err();
+        assert_eq!(error.kind(), kind);
+        assert_eq!(reader.read(&mut [0]).unwrap(), 0, "unexpected ack");
     }
 }

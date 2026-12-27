@@ -46,8 +46,13 @@ Use `policy.profile: allowlist` and include the exact grant under
 Plugin grants and existing `connect` or `redirect` grants do not cover a tunnel.
 Missing or revoked grants fail with `capability_not_granted`. `--local-only`
 rejects managed egress with `managed_egress_local_only` for both local and
-external providers. This build rejects managed execution with
-`managed_egress_unavailable` even when grants are complete.
+external providers. An unsupported or missing backend blocks authorization
+and execution with `managed_egress_unavailable`.
+
+The runtime sets `HTTPS_PROXY` and `https_proxy` for the action and its
+children. It removes inherited `*_proxy` variables, including `NO_PROXY`,
+regardless of case. Manifest and secret bindings cannot set these variables.
+The URL includes a fresh password for this attempt. Never log or save it.
 
 The client must send one HTTP/1.1 `CONNECT host:port` request with a matching
 `Host` and preemptive Basic proxy authentication. Headers are limited to
@@ -66,6 +71,9 @@ Each attempt has its own broker. It accepts up to eight connections at once.
 Headers, ClientHello, DNS and connect each have a five-second limit. An idle
 tunnel closes after 30 seconds. An earlier action deadline takes priority.
 The broker stays closed during discovery and shuts down before child teardown.
+An authenticated policy denial overrides a successful plugin result with
+`PolicyDenied`. A broker transport failure gives `TransportError`. Cancellation
+and timeout keep their own outcomes. The broker does not retry the request.
 
 Static validation and `workflows authorize` check the local backend without
 starting the plugin, binding a listener, querying DNS or loading secret values.

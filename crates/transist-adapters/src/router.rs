@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use transist_core::ports::{
     ActiveRecordPort, ExecutionCancelRequest, ExecutionCancelResult, ExecutionInvocation,
-    ExecutionPort, PreflightInvocation, PreflightPort,
+    ExecutionPort, ManagedEgressPermit, ManagedExecutionResult, PreflightInvocation, PreflightPort,
 };
 use transist_protocol::{
     AdapterCapabilities, AdapterKind, CanonicalErrorCode, ExecutionResult, InvokeTiming,
@@ -126,6 +126,21 @@ impl ExecutionPort for AdapterRouter {
             ));
         };
         adapter.execute_step(invocation)
+    }
+
+    fn execute_managed_step(
+        &self,
+        invocation: &ExecutionInvocation,
+        permit: ManagedEgressPermit,
+    ) -> Result<ManagedExecutionResult> {
+        let kind = invocation.request.adapter_kind;
+        if !permit.matches(&invocation.request)
+            || !self.supports_managed_execution(kind)
+            || !self.supports_managed_preflight(kind)
+        {
+            anyhow::bail!(crate::MANAGED_EGRESS_UNAVAILABLE_MESSAGE);
+        }
+        self.adapters[&kind].execute_managed_step(invocation, permit)
     }
 
     fn cancel_step(&self, request: &ExecutionCancelRequest) -> Result<ExecutionCancelResult> {

@@ -765,8 +765,7 @@ policy:
         assert_no_effects();
 
         policy.push_str(
-            "\
-      - {capability: network, resource: 'https://zeta.example.test:443', operations: [tunnel]}
+            "      - {capability: network, resource: 'https://zeta.example.test:443', operations: [tunnel]}
       - {capability: network, resource: 'https://zeta.example.test:8443', operations: [tunnel]}
 ",
         );

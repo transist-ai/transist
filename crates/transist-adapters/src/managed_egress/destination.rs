@@ -31,6 +31,7 @@ impl Network for HostNetwork {
         )?;
         addresses.extend(v6);
         // A public address assigned to this host is still a local destination.
+        #[cfg(unix)]
         for interface in nix::ifaddrs::getifaddrs()? {
             if let Some(address) = interface.address {
                 let local = address

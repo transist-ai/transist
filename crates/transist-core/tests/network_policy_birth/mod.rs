@@ -589,7 +589,7 @@ fn managed_authority_pins_only_exact_tunnel_requests_for_network() {
 }
 
 struct ManagedGrantEvidence {
-    network_grants: Option<Vec<CapabilityRequest>>,
+    network_grants: Mutex<Option<Vec<CapabilityRequest>>>,
     evaluations: AtomicUsize,
 }
 
@@ -605,7 +605,8 @@ impl PolicyPort for ManagedGrantEvidence {
         descriptor: &KernelValue,
     ) -> Result<PolicyDecision> {
         self.evaluations.fetch_add(1, Ordering::SeqCst);
-        let Some(network_grants) = &self.network_grants else {
+        let network_grants = self.network_grants.lock().expect("network grants");
+        let Some(network_grants) = network_grants.as_ref() else {
             return AllowPolicy.validate_step_execution(run_id, step_id, descriptor);
         };
         let descriptor = serde_json::Value::from(descriptor.clone());
@@ -760,7 +761,7 @@ fn managed_authority_requires_exact_policy_evidence_before_preparation_effects()
 
     for (case, network_grants) in cases {
         let policy = Arc::new(ManagedGrantEvidence {
-            network_grants,
+            network_grants: Mutex::new(network_grants),
             evaluations: AtomicUsize::new(0),
         });
         assert_managed_authority_denied(
@@ -778,7 +779,7 @@ fn managed_authority_requires_exact_policy_evidence_before_preparation_effects()
     assert_managed_authority_denied(
         &definition,
         Arc::new(ManagedGrantEvidence {
-            network_grants: Some(exact.to_vec()),
+            network_grants: Mutex::new(Some(exact.to_vec())),
             evaluations: AtomicUsize::new(0),
         }),
         ProviderKind::External,

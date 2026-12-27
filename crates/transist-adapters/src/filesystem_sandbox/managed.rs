@@ -39,7 +39,7 @@ pub(super) fn matching_launcher(path: &Path) -> bool {
     } else {
         "gnu"
     };
-    let marker = format!("transist-managed-v1:{abi}:{};", env!("CARGO_PKG_VERSION"));
+    let marker = format!("transist-managed-v2:{abi}:{};", env!("CARGO_PKG_VERSION"));
     let Ok(bytes) = std::fs::read(path) else {
         return false;
     };
@@ -69,7 +69,7 @@ pub(crate) fn managed_backend_available() -> bool {
     }
 }
 
-/// A probe retains the listener until child teardown and never starts a broker.
+/// A sandbox retains its listener or one-use Linux launcher channel.
 pub(crate) struct ManagedSandbox {
     listener: Option<TcpListener>,
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -77,32 +77,77 @@ pub(crate) struct ManagedSandbox {
 }
 
 impl ManagedSandbox {
+    /// Clone the macOS listener before spawning; Linux supplies it after spawn.
+    pub(crate) fn reserved_listener(&self) -> io::Result<Option<TcpListener>> {
+        self.listener
+            .as_ref()
+            .map(TcpListener::try_clone)
+            .transpose()
+    }
+
     /// Complete the launcher exchange before sending any handshake frames.
     pub(crate) fn finish_probe(&self, deadline: Instant) -> io::Result<TcpListener> {
         if deadline <= Instant::now() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        if let Some(listener) = &self.listener {
-            return listener.try_clone();
+        if let Some(listener) = self.reserved_listener()? {
+            return Ok(listener);
         }
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         {
-            use std::io::Write;
-            use std::time::Duration;
-            let deadline = deadline.min(Instant::now() + Duration::from_secs(5));
-            let handoff = self
-                .handoff
-                .lock()
-                .unwrap()
-                .take()
-                .ok_or_else(|| io::Error::other(UNAVAILABLE))?;
-            let (mut peer, listener) = handoff.accept_until(deadline)?;
-            peer.set_write_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
-            peer.write_all(b"A")?;
+            let deadline = Self::handoff_deadline(deadline);
+            let (peer, listener) = self.accept_handoff(deadline)?;
+            managed_handoff::acknowledge(peer, b"A", deadline)?;
             Ok(listener)
         }
         #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
         Err(io::Error::other(UNAVAILABLE))
+    }
+
+    /// On Linux, start the broker with the verified listener and send its URL
+    /// before the launcher can exec. macOS starts its broker before spawn.
+    pub(crate) fn finish_invocation(
+        &self,
+        deadline: Instant,
+        start: impl FnOnce(TcpListener) -> io::Result<String>,
+    ) -> io::Result<()> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            let deadline = Self::handoff_deadline(deadline);
+            let (peer, listener) = self.accept_handoff(deadline)?;
+            let port = listener.local_addr()?.port();
+            let url = start(listener)?;
+            managed_handoff::acknowledge_proxy(peer, &url, port, deadline)
+        }
+        #[cfg(all(target_os = "linux", not(target_arch = "x86_64")))]
+        {
+            let _ = (deadline, start);
+            Err(io::Error::other(UNAVAILABLE))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (deadline, start);
+            Ok(())
+        }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn handoff_deadline(deadline: Instant) -> Instant {
+        deadline.min(Instant::now() + std::time::Duration::from_secs(5))
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn accept_handoff(
+        &self,
+        deadline: Instant,
+    ) -> io::Result<(std::os::unix::net::UnixStream, TcpListener)> {
+        let handoff = self
+            .handoff
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or_else(|| io::Error::other(UNAVAILABLE))?;
+        handoff.accept_until(deadline)
     }
 }
 
@@ -221,10 +266,47 @@ mod tests {
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(!matching_launcher(&launcher));
         assert!(!marker.exists());
-        let mut old = [0; 128];
-        old[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        let mut old = b"\x7fELF\x02\x01".to_vec();
+        old.resize(20, 0);
         old[18] = 62;
+        let abi = if cfg!(target_env = "musl") {
+            "musl"
+        } else {
+            "gnu"
+        };
+        old.extend_from_slice(
+            format!("transist-managed-v1:{abi}:{};", env!("CARGO_PKG_VERSION")).as_bytes(),
+        );
         std::fs::write(&launcher, old).unwrap();
         assert!(!matching_launcher(&launcher));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn managed_execution_reserves_macos_listener_before_spawn() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let sandbox = ManagedSandbox {
+            listener: Some(listener),
+        };
+        let reserved = sandbox.reserved_listener().unwrap().unwrap();
+        assert_eq!(reserved.local_addr().unwrap(), address);
+        sandbox
+            .finish_invocation(Instant::now(), |_| panic!("macOS starts before spawn"))
+            .unwrap();
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn managed_execution_starts_only_after_a_verified_linux_handoff() {
+        let sandbox = ManagedSandbox {
+            listener: None,
+            handoff: std::sync::Mutex::new(Some(managed_handoff::ManagedHandoff::bind().unwrap())),
+        };
+        assert!(sandbox.reserved_listener().unwrap().is_none());
+        let error = sandbox
+            .finish_invocation(Instant::now(), |_| panic!("no verified listener"))
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 }

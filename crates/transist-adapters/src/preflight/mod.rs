@@ -276,17 +276,28 @@ fn is_proxy_env_name(name: &OsStr) -> bool {
     name[name.len().saturating_sub(6)..].eq_ignore_ascii_case(b"_proxy")
 }
 
-fn declares_proxy_env(entrypoint: &PluginEntrypoint) -> bool {
-    match entrypoint {
+pub(crate) fn declares_proxy_env(entrypoint: &PluginEntrypoint, action: &ActionDescriptor) -> bool {
+    let declared = match entrypoint {
         PluginEntrypoint::Process { env, .. } | PluginEntrypoint::Mcp { env, .. } => {
             env.keys().any(|name| is_proxy_env_name(OsStr::new(name)))
         }
         _ => false,
-    }
+    };
+    declared
+        || action
+            .secret_inputs
+            .iter()
+            .any(|secret| match &secret.binding {
+                crate::SecretBinding::Env { name }
+                | crate::SecretBinding::TempFile { path_env: name } => {
+                    is_proxy_env_name(OsStr::new(name))
+                }
+                _ => false,
+            })
 }
 
 /// Removes inherited or explicitly propagated proxy variables from the probe child.
-fn strip_probe_proxy_env(command: &mut Command) {
+pub(crate) fn strip_probe_proxy_env(command: &mut Command) {
     let explicit_names: Vec<_> = command
         .get_envs()
         .map(|(name, _)| name)
@@ -1044,13 +1055,14 @@ fn validate_static_preflight_target_with_catalog(
         catalog,
         deferred_paths,
     )?;
-    if managed_egress_requested(&target.request) && declares_proxy_env(&target.manifest.entrypoint)
+    if managed_egress_requested(&target.request)
+        && declares_proxy_env(&target.manifest.entrypoint, &target.action)
     {
         return Err(Box::new(preflight_check_for_request(
             &target.request,
             "managed_egress_invalid",
             PreflightStatus::Failed,
-            "managed egress entrypoints cannot declare *_proxy environment variables",
+            "managed egress entrypoints and secrets cannot declare *_proxy environment variables",
         )));
     }
     let group = PreflightProbeGroup {

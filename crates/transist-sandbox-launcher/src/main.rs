@@ -29,9 +29,9 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 // Read by static validation without executing this file. Keep the protocol
 // marker in the binary even when release packaging strips debug symbols.
 #[cfg(target_env = "musl")]
-const PROTOCOL: &str = concat!("transist-managed-v1:musl:", env!("CARGO_PKG_VERSION"), ";");
+const PROTOCOL: &str = concat!("transist-managed-v2:musl:", env!("CARGO_PKG_VERSION"), ";");
 #[cfg(not(target_env = "musl"))]
-const PROTOCOL: &str = concat!("transist-managed-v1:gnu:", env!("CARGO_PKG_VERSION"), ";");
+const PROTOCOL: &str = concat!("transist-managed-v2:gnu:", env!("CARGO_PKG_VERSION"), ";");
 
 const HELP: &str = "Internal Linux network sandbox launcher.\n\
 Usage: transist-sandbox-launcher --network-mode <none|loopback|managed> <uid> <gid> <program> [args...]\n\
@@ -488,12 +488,20 @@ mod managed {
     use std::io::{self, Read};
     use std::net::{Ipv4Addr, TcpListener};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::net::UnixStream;
-    use std::time::Duration;
+    use std::os::unix::process::CommandExt;
+    use std::path::Path;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
 
     const HANDOFF_PATH: &str = "/run/transist-managed.sock";
     const HANDOFF_TIMEOUT: Duration = Duration::from_secs(5);
+    const PROXY_PREFIX: &str = "http://transist:";
+    const PROXY_PASSWORD_LEN: usize = 64;
+    const MAX_PROXY_URL_LEN: usize =
+        PROXY_PREFIX.len() + PROXY_PASSWORD_LEN + "@127.0.0.1:65535".len();
 
     // Namespace ioctl request numbers from <linux/nsfs.h> for x86_64.
     const NS_GET_USERNS: libc::Ioctl = 0xb701;
@@ -514,11 +522,34 @@ mod managed {
         verify_namespaces().map_err(|error| format!("managed namespace check failed: {error}"))?;
         verify_only_loopback()?;
         configure_loopback(NetworkMode::Managed)?;
-        handoff_listener().map_err(|error| format!("managed listener handoff failed: {error}"))?;
+        let proxy_url = handoff_listener()
+            .map_err(|error| format!("managed listener handoff failed: {error}"))?;
         drop_capabilities(target_uid, target_gid)?;
         verify_privileges()?;
         install_filter().map_err(|error| format!("managed seccomp setup failed: {error}"))?;
-        exec_plugin(args)
+        match proxy_url {
+            Some(url) => exec_with_proxy(args, &url),
+            None => exec_plugin(args),
+        }
+    }
+
+    fn exec_with_proxy(mut args: std::vec::IntoIter<OsString>, url: &str) -> Result<i32, String> {
+        let program = args
+            .next()
+            .ok_or_else(|| "missing plugin program argument".to_string())?;
+        // Keep execv's path rules: a bare name is relative to CWD.
+        let path = if program.as_bytes().contains(&b'/') {
+            Path::new(&program).to_path_buf()
+        } else {
+            Path::new(".").join(&program)
+        };
+        let error = Command::new(path)
+            .arg0(program)
+            .args(args)
+            .env("HTTPS_PROXY", url)
+            .env("https_proxy", url)
+            .exec();
+        Err(format!("failed executing plugin: {error}"))
     }
 
     fn close_extra_descriptors() -> io::Result<()> {
@@ -594,13 +625,14 @@ mod managed {
         Ok(())
     }
 
-    fn handoff_listener() -> io::Result<()> {
+    fn handoff_listener() -> io::Result<Option<String>> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = listener.local_addr()?.port();
+        let deadline = Instant::now() + HANDOFF_TIMEOUT;
         let mut host = UnixStream::connect(HANDOFF_PATH)?;
-        host.set_write_timeout(Some(HANDOFF_TIMEOUT))?;
-        host.set_read_timeout(Some(HANDOFF_TIMEOUT))?;
+        host.set_write_timeout(Some(remaining(deadline)?))?;
         send_listener(&host, &listener)?;
-        await_ack(&mut host)
+        await_ack(&mut host, port, deadline)
     }
 
     fn send_listener(host: &UnixStream, listener: &TcpListener) -> io::Result<()> {
@@ -640,15 +672,69 @@ mod managed {
         }
     }
 
-    fn await_ack(host: &mut UnixStream) -> io::Result<()> {
-        // One read avoids restarting the configured timeout after interruption.
-        let mut byte = [0];
-        if host.read(&mut byte)? != 1 || byte != *b"A" {
-            return Err(io::Error::other(
+    fn remaining(deadline: Instant) -> io::Result<Duration> {
+        deadline
+            .checked_duration_since(Instant::now())
+            .filter(|duration| !duration.is_zero())
+            .ok_or_else(|| io::ErrorKind::TimedOut.into())
+    }
+
+    fn await_ack(
+        host: &mut UnixStream,
+        port: u16,
+        deadline: Instant,
+    ) -> io::Result<Option<String>> {
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
                 "missing or invalid listener acknowledgement",
-            ));
+            )
+        };
+        host.set_read_timeout(Some(remaining(deadline)?))?;
+        let mut byte = [0];
+        if host.read(&mut byte)? != 1 {
+            return Err(invalid());
         }
-        Ok(())
+        match byte[0] {
+            b'A' => {
+                remaining(deadline)?;
+                return Ok(None);
+            }
+            b'P' => {}
+            _ => return Err(invalid()),
+        }
+
+        // EOF ends the frame. The extra byte lets us detect trailing data
+        // even at the maximum URL length.
+        let mut frame = [0; MAX_PROXY_URL_LEN + 1];
+        let mut length = 0;
+        loop {
+            host.set_read_timeout(Some(remaining(deadline)?))?;
+            let count = host.read(&mut frame[length..])?;
+            if count == 0 {
+                break;
+            }
+            length += count;
+            if length == frame.len() {
+                return Err(invalid());
+            }
+        }
+
+        let url = std::str::from_utf8(&frame[..length]).map_err(|_| invalid())?;
+        let endpoint = format!("@127.0.0.1:{port}");
+        let password = url
+            .strip_prefix(PROXY_PREFIX)
+            .and_then(|value| value.strip_suffix(endpoint.as_str()))
+            .ok_or_else(invalid)?;
+        if password.len() != PROXY_PASSWORD_LEN
+            || !password
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(invalid());
+        }
+        remaining(deadline)?;
+        Ok(Some(url.to_owned()))
     }
 
     fn verify_privileges() -> Result<(), String> {
@@ -847,24 +933,69 @@ mod managed {
             let (_, peer) = received.accept().unwrap();
             assert_eq!(peer, client.local_addr().unwrap());
             host.write_all(b"A").unwrap();
-            await_ack(&mut launcher).unwrap();
+            let deadline = Instant::now() + HANDOFF_TIMEOUT;
+            assert_eq!(
+                await_ack(&mut launcher, address.port(), deadline).unwrap(),
+                None
+            );
         }
 
         #[test]
         fn managed_ack_rejects_wrong_byte_eof_and_unresponsive_peer() {
             let (mut launcher, mut host) = UnixStream::pair().unwrap();
-            launcher
-                .set_read_timeout(Some(Duration::from_millis(20)))
-                .unwrap();
+            let deadline = || Instant::now() + Duration::from_millis(20);
             host.write_all(b"X").unwrap();
-            assert!(await_ack(&mut launcher).is_err());
-            let error = await_ack(&mut launcher).unwrap_err();
+            assert!(await_ack(&mut launcher, 8080, deadline()).is_err());
+            host.write_all(b"Phttp://transist:").unwrap();
+            let error = await_ack(&mut launcher, 8080, deadline()).unwrap_err();
             assert!(matches!(
                 error.kind(),
                 io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
             ));
             drop(host);
-            assert!(await_ack(&mut launcher).is_err());
+            assert!(await_ack(&mut launcher, 8080, deadline()).is_err());
+        }
+
+        #[test]
+        fn managed_ack_requires_exact_proxy_url_for_its_listener() {
+            let port = 65535;
+            let password = "ab".repeat(PROXY_PASSWORD_LEN / 2);
+            let url = format!("http://transist:{password}@127.0.0.1:{port}");
+            let receive = |frame: &[u8]| {
+                let (mut launcher, mut host) = UnixStream::pair().unwrap();
+                host.write_all(frame).unwrap();
+                drop(host);
+                await_ack(&mut launcher, port, Instant::now() + HANDOFF_TIMEOUT)
+            };
+            assert_eq!(
+                receive(format!("P{url}").as_bytes()).unwrap(),
+                Some(url.clone())
+            );
+            let mut non_utf8 = format!("P{url}").into_bytes();
+            non_utf8[1 + PROXY_PREFIX.len()] = 0xff;
+            for frame in [
+                format!("P{}", url.replace("65535", "65534")).into_bytes(),
+                format!("Phttp://transist:{password}@127.0.0.1:065535").into_bytes(),
+                format!("Phttp://transist:{password}@127.1.0.1:{port}").into_bytes(),
+                format!("Phttp://user:{password}@127.0.0.1:{port}").into_bytes(),
+                format!("Phttp://transist:{}@127.0.0.1:{port}", &password[..63]).into_bytes(),
+                format!("Phttp://transist:{}z@127.0.0.1:{port}", &password[..63]).into_bytes(),
+                format!(
+                    "Phttp://transist:{}@127.0.0.1:{port}",
+                    password.to_uppercase()
+                )
+                .into_bytes(),
+                format!("P{url}\n").into_bytes(),
+                format!("P{url}/").into_bytes(),
+                non_utf8,
+            ] {
+                let error = receive(&frame).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                assert_eq!(
+                    error.to_string(),
+                    "missing or invalid listener acknowledgement"
+                );
+            }
         }
 
         // Interpret the same instructions the launcher installs, without

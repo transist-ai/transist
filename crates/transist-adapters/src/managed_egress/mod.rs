@@ -8,6 +8,9 @@ mod connect;
 #[cfg(test)]
 mod connect_tests;
 mod destination;
+pub(crate) mod execution;
+#[cfg(all(test, target_os = "macos"))]
+mod execution_tests;
 mod hello;
 mod relay;
 #[cfg(test)]
@@ -19,6 +22,7 @@ mod tunnel_tests;
 use destination::Network;
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
+use std::sync::OnceLock;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
@@ -75,15 +79,25 @@ impl Stats {
 }
 
 struct Attempt<N> {
+    live: Arc<OnceLock<LiveCheck>>,
     password: String,
     pairs: Vec<(String, u16)>,
     network: N,
     stats: Arc<Mutex<Stats>>,
 }
 
+type LiveCheck = Box<dyn Fn() -> io::Result<bool> + Send + Sync>;
+
+impl<N> Attempt<N> {
+    fn live(&self) -> io::Result<bool> {
+        self.live.get().map_or(Ok(true), |check| check())
+    }
+}
+
 /// The adapter retains the reservation through child teardown. Revocation
 /// joins the reactor thread and drops all workers, including DNS drivers.
 pub(crate) struct Broker {
+    live: Arc<OnceLock<LiveCheck>>,
     reservation: TcpListener,
     phase: watch::Sender<Phase>,
     worker: Mutex<Option<thread::JoinHandle<()>>>,
@@ -91,7 +105,25 @@ pub(crate) struct Broker {
     deadline: Option<Instant>,
 }
 
+impl std::fmt::Debug for Broker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Broker").finish_non_exhaustive()
+    }
+}
+
 impl Broker {
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    pub(crate) fn for_teardown_test(listener: TcpListener) -> Self {
+        Self::start(
+            listener,
+            "a".repeat(64),
+            vec![("api.example.test".into(), 443)],
+            None,
+            destination::HostNetwork,
+        )
+        .unwrap()
+    }
+
     /// Start a closed broker on the exact listener reserved by the sandbox.
     fn start(
         listener: TcpListener,
@@ -117,7 +149,9 @@ impl Broker {
             connected: vec![0; pairs.len()],
             ..Stats::default()
         }));
+        let live = Arc::new(OnceLock::new());
         let attempt = Arc::new(Attempt {
+            live: live.clone(),
             password,
             pairs,
             network,
@@ -134,6 +168,7 @@ impl Broker {
                 stats.transport_failed |= result.is_err();
             })?;
         Ok(Self {
+            live,
             reservation,
             phase,
             worker: Mutex::new(Some(worker)),
@@ -144,6 +179,11 @@ impl Broker {
 
     /// Enable exactly once, immediately before sending the invoke or tools/call.
     pub(crate) fn arm(&self) -> io::Result<()> {
+        if let Some(check) = self.live.get()
+            && !check()?
+        {
+            return Err(io::Error::other("managed child no longer active"));
+        }
         let armed = self.phase.send_if_modified(|phase| {
             if *phase != Phase::Closed || self.deadline.is_some_and(|end| end <= Instant::now()) {
                 return false;
@@ -181,6 +221,7 @@ impl Broker {
         // A TCP handshake may have completed before the reactor polled accept.
         // Close queued clients but keep the port bound until the child is gone.
         // Never let a peer flooding the listener delay teardown indefinitely.
+        #[cfg(unix)]
         for _ in 0..libc::SOMAXCONN {
             if self.reservation.accept().is_err() {
                 break;
@@ -215,10 +256,21 @@ async fn serve<N: Network>(
     };
     tokio::pin!(expiry);
     let intake = phase.clone();
+    // A descendant can keep stdout open after the leader exits. Close existing
+    // streams even if neither the adapter nor a client is making progress.
+    let mut lifecycle = tokio::time::interval(std::time::Duration::from_millis(10));
+    lifecycle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let result = loop {
         tokio::select! {
             biased;
             _ = &mut expiry => break Ok(()),
+            _ = lifecycle.tick(), if attempt.live.get().is_some() => {
+                match attempt.live() {
+                    Ok(true) => {}
+                    Ok(false) => break Ok(()),
+                    Err(error) => break Err(error),
+                }
+            }
             change = phase.changed() => {
                 if change.is_err() || *phase.borrow_and_update() == Phase::Revoked {
                     break Ok(());
@@ -241,6 +293,11 @@ async fn serve<N: Network>(
                 };
                 if incoming.1 != Phase::Armed {
                     continue;
+                }
+                match attempt.live() {
+                    Ok(true) => {}
+                    Ok(false) => break Ok(()),
+                    Err(error) => break Err(error),
                 }
                 if tasks.len() >= CAPACITY {
                     attempt.stats.lock().unwrap().limit += 1;

@@ -2,10 +2,13 @@
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use transist_core::ports::{
     ManagedBackend, ManagedDenials, ManagedEgressEvidence, ManagedEgressPermit,
     ManagedExecutionResult, ManagedPairCount,
 };
+
+mod managed_recovery;
 
 const PAIRS: [(&str, u16); 4] = [
     ("alpha.example.test", 443),
@@ -65,7 +68,9 @@ impl IdGeneratorPort for ManagedIds {
 }
 
 struct ManagedCall {
+    run_id: String,
     step_id: String,
+    execution: u32,
     invoke_id: String,
     password: String,
 }
@@ -73,6 +78,7 @@ struct ManagedCall {
 #[derive(Default)]
 struct ManagedExecution {
     calls: Mutex<Vec<ManagedCall>>,
+    failures: Mutex<BTreeSet<(String, String, u32)>>,
 }
 
 impl ExecutionPort for ManagedExecution {
@@ -125,7 +131,9 @@ impl ExecutionPort for ManagedExecution {
         assert_no_credential(&serde_json::to_string(request)?, password);
         assert!(invocation.secret_values.is_empty());
         self.calls.lock().expect("calls").push(ManagedCall {
+            run_id: request.run_id.clone(),
             step_id: request.step.id.clone(),
+            execution: request.step.execution,
             invoke_id: permit.invoke_id().to_string(),
             password: password.to_string(),
         });
@@ -143,7 +151,12 @@ impl ExecutionPort for ManagedExecution {
             connections = [0, 2, 0, 4];
             backend = ManagedBackend::Bwrap;
         }
-        if request.step.id == "tls_failure" {
+        let planned_failure = self.failures.lock().expect("planned failures").contains(&(
+            request.run_id.clone(),
+            request.step.id.clone(),
+            request.step.execution,
+        ));
+        if request.step.id == "tls_failure" || planned_failure {
             result.status = "failed".to_string();
             result.exit_code = Some(1);
             result.error = Some(transist_protocol::ProtocolError::new(
@@ -199,6 +212,7 @@ struct ManagedEvidenceFixture {
     store: Arc<MemoryRunStore>,
     events: Arc<RecordingEvents>,
     execution: Arc<ManagedExecution>,
+    policy: Arc<ManagedGrantEvidence>,
     kernel: RuntimeKernel,
 }
 
@@ -220,6 +234,10 @@ impl ManagedEvidenceFixture {
                 .expect("exact tunnel grant")
             })
             .collect();
+        let policy = Arc::new(ManagedGrantEvidence {
+            network_grants: Mutex::new(Some(grants)),
+            evaluations: AtomicUsize::new(0),
+        });
         let kernel = RuntimeKernel::new(RuntimeServices::new(RuntimeServiceParts {
             execution: execution.clone(),
             artifacts: Arc::new(RunOwnedArtifacts {
@@ -231,10 +249,7 @@ impl ManagedEvidenceFixture {
             clock: Arc::new(FixedClock),
             ids: Arc::new(ManagedIds::default()),
             events: events.clone(),
-            policy: Arc::new(ManagedGrantEvidence {
-                network_grants: Some(grants),
-                evaluations: AtomicUsize::new(0),
-            }),
+            policy: policy.clone(),
             preflight: Arc::new(ManagedPreflight),
             secrets: Arc::new(StaticSecrets),
             plugin_verifier: Arc::new(AllowPluginVerification),
@@ -249,6 +264,7 @@ impl ManagedEvidenceFixture {
             store,
             events,
             execution,
+            policy,
             kernel,
         }
     }
@@ -278,14 +294,13 @@ impl ManagedEvidenceFixture {
 
     fn assert_invoke_evidence(
         &self,
-        run_id: &str,
         call: &ManagedCall,
         backend: &str,
         connections: [u64; 4],
     ) -> ExecutionResult {
         let execution = self
             .store
-            .load_step_execution(run_id, &call.step_id, 1)
+            .load_step_execution(&call.run_id, &call.step_id, call.execution)
             .expect("load execution")
             .expect("committed attempt");
         let request = execution.request.expect("saved request");
@@ -305,9 +320,9 @@ impl ManagedEvidenceFixture {
             &call.password,
         );
         let evidence: Value = serde_json::from_slice(&bytes).expect("read runtime evidence");
-        assert_eq!(evidence["run_id"], run_id);
+        assert_eq!(evidence["run_id"], call.run_id);
         assert_eq!(evidence["step_id"], call.step_id);
-        assert_eq!(evidence["execution"], 1);
+        assert_eq!(evidence["execution"], call.execution);
         assert_eq!(evidence["invoke_id"], call.invoke_id);
         assert_eq!(evidence["adapter_kind"], request.adapter_kind.to_string());
         let expected_pairs = PAIRS
@@ -362,7 +377,7 @@ fn managed_evidence_binds_each_invoke_and_records_typed_counts_without_transfers
         (teardown, "bwrap", [0, 2, 0, 4]),
     ] {
         fixture.assert_redacted_records(run_id, &call.password);
-        let result = fixture.assert_invoke_evidence(run_id, call, backend, connections);
+        let result = fixture.assert_invoke_evidence(call, backend, connections);
         let expected_echo = [
             "[REDACTED]",
             "[REDACTED]",
@@ -392,7 +407,7 @@ fn managed_evidence_keeps_connected_counts_when_the_plugin_reports_tls_failure()
         panic!("expected one managed call");
     };
     fixture.assert_redacted_records(run_id, &call.password);
-    let result = fixture.assert_invoke_evidence(run_id, call, "sandbox_exec", [3, 0, 1, 0]);
+    let result = fixture.assert_invoke_evidence(call, "sandbox_exec", [3, 0, 1, 0]);
     let error = result.error.expect("saved TLS failure");
     assert!(error.message.starts_with("TLS failed: "));
     assert!(error.message.contains("[REDACTED]"));

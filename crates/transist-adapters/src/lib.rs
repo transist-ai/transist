@@ -34,7 +34,7 @@ use tempfile::NamedTempFile;
 use transist_core::Redactor;
 use transist_core::ports::{
     ExecutionCancelRequest, ExecutionCancelResult, ExecutionInvocation, ExecutionPort,
-    PreflightInvocation, PreflightPort,
+    ManagedEgressPermit, ManagedExecutionResult, PreflightInvocation, PreflightPort,
 };
 use transist_core::{PreflightCheck, PreflightStatus};
 use transist_plugins::{
@@ -74,7 +74,6 @@ mod handshake;
 mod hints;
 mod http_adapter;
 mod http_runtime;
-#[cfg(all(test, unix))]
 mod managed_egress;
 mod mcp_adapter;
 mod mcp_runtime;
@@ -110,6 +109,7 @@ pub(crate) use handshake::{
 };
 pub(crate) use hints::*;
 pub(crate) use http_runtime::{HttpRequestOptions, HttpRequestPolicy, http_json_request};
+use managed_egress::execution::{LocalAdapter, Session};
 pub(crate) use mcp_runtime::{
     MCP_PROTOCOL_VERSION, McpStdin, is_mcp_protocol_error, next_mcp_request_id, recv_mcp_response,
     send_mcp_notification, send_mcp_request, spawn_mcp_reader,
@@ -138,8 +138,7 @@ pub(crate) use timing::*;
 
 /// Check the built-in adapter and its local sandbox without opening a socket or spawning.
 pub fn managed_egress_available(kind: AdapterKind) -> bool {
-    cfg!(test)
-        && matches!(kind, AdapterKind::Process | AdapterKind::Mcp)
+    matches!(kind, AdapterKind::Process | AdapterKind::Mcp)
         && filesystem_sandbox::managed_backend_available()
 }
 

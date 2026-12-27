@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 use std::net::{IpAddr, UdpSocket};
 
 use transist_adapters::{
-    AdapterRouter, HttpAdapter, McpAdapter, ProcessAdapter, validate_static_preflight_steps,
-    validate_static_preflight_steps_with_catalog,
+    AdapterRouter, HttpAdapter, McpAdapter, ProcessAdapter, managed_egress_available,
+    validate_static_preflight_steps,
 };
 use transist_core::ports::{
     ExecutionInvocation, ExecutionPort, PreflightInvocation, PreflightPort, RemoteSecretPolicy,
@@ -30,7 +30,7 @@ use transist_core::ports::{
 use transist_core::{PreflightCheck, PreflightStatus};
 use transist_plugins::install_plugin_file;
 use transist_protocol::{
-    AdapterKind, CanonicalErrorCode, ExecutionRequest, InvokePaths, InvokeStep,
+    AdapterKind, CanonicalErrorCode, ExecutionRequest, InvokePaths, InvokeStep, NetworkPolicy,
     TEP_INVOKE_REQUEST_TYPE_V1, TEP_PROTOCOL_VERSION_V1,
 };
 use transist_storage_local::LocalActiveRecordStore;
@@ -3707,118 +3707,100 @@ fn network_assurance_rejects_local_allowlists() {
     }
 }
 
-fn assert_managed_disabled(
-    adapter: &(impl ExecutionPort + PreflightPort),
-    invocation: &ExecutionInvocation,
-    home: &Path,
+fn assert_managed_denied_without_permit(
+    adapter: &dyn ExecutionPort,
+    mut invocation: ExecutionInvocation,
+    policy: serde_json::Value,
 ) {
     let router = AdapterRouter::with_builtin_adapters(Arc::new(LocalActiveRecordStore)).unwrap();
-    let catalog =
-        transist_plugins::ValidatedPluginCatalog::new(home.to_path_buf(), BTreeMap::new());
-    let probe = PreflightInvocation {
-        request: invocation.request.clone(),
-        available_secret_refs: vec![],
-        remote_secret_policy: invocation.remote_secret_policy,
-    };
-    let probes = std::slice::from_ref(&probe);
-    let deferred = ["/query".to_string()];
-    for checks in [
-        validate_static_preflight_steps(probes).unwrap(),
-        validate_static_preflight_steps_with_catalog(probes, &catalog).unwrap(),
-        adapter.validate_deferred_input(&probe, &deferred).unwrap(),
-        router.validate_deferred_input(&probe, &deferred).unwrap(),
-        adapter.preflight_steps(probes).unwrap(),
-        router.preflight_steps(probes).unwrap(),
-    ] {
-        assert_eq!(checks.len(), 1, "{checks:?}");
-        let check = &checks[0];
-        assert_eq!(check.status, PreflightStatus::Failed);
-        assert_eq!(check.kind, "managed_egress_unavailable");
-        assert_eq!(check.step_ids, ["step"]);
-        assert!(check.message.contains("managed_egress_unavailable"));
+    let network: NetworkPolicy = serde_json::from_value(policy["network"].clone()).unwrap();
+    invocation.request.requested_capabilities = network.tunnel_capabilities().unwrap();
+    let mut malformed = policy.clone();
+    malformed["network"]["allow_ports"] = serde_json::json!([0]);
+    let ports: [(&str, &dyn ExecutionPort); 2] = [("adapter", adapter), ("router", &router)];
+    for (case, policy) in [("malformed", malformed), ("forged full", policy)] {
+        invocation.request.policy = policy;
+        for (path, port) in ports {
+            let result = port.execute_step(&invocation).unwrap();
+            assert_eq!(result.status, "failed", "{path} accepted {case} policy");
+            let error = result.error.expect("managed policy denial");
+            assert_eq!(
+                error.code,
+                CanonicalErrorCode::PolicyDenied,
+                "{path}, {case} policy: {error:?}"
+            );
+        }
     }
-
-    for result in [
-        adapter.execute_step(invocation).unwrap(),
-        router.execute_step(invocation).unwrap(),
-    ] {
-        assert_eq!(result.status, "failed");
-        let error = result.error.expect("managed policy denial");
-        assert_eq!(error.code, CanonicalErrorCode::PolicyDenied);
-        assert!(error.message.contains("managed_egress_unavailable"));
-    }
-    assert!(!home.join(".transist-staging").exists());
 }
 
-fn managed_disabled_policy(port: u16) -> serde_json::Value {
-    serde_json::json!({
-        "workspace_declared": true,
-        "network": {
-            "source": "step",
-            "mode": "managed",
-            "allow_hosts": ["api.example.com"],
-            "allow_ports": [port],
-            "tls_required": true,
-            "max_redirects": 0,
-        },
-    })
+fn managed_policy(kind: AdapterKind, workspace: &Path, port: u16) -> serde_json::Value {
+    let mut policy = filesystem_policy_json(kind.as_str(), workspace, "full", vec![], vec![]);
+    policy["workspace_declared"] = true.into();
+    policy["network"] = serde_json::json!({
+        "source": "step",
+        "mode": "managed",
+        "allow_hosts": ["api.example.test"],
+        "allow_ports": [port],
+        "tls_required": true,
+        "max_redirects": 0,
+    });
+    policy
+}
+
+fn write_managed_local_plugin(source: &Path, kind: AdapterKind) -> &'static str {
+    let (plugin, script) = match kind {
+        AdapterKind::Process => {
+            write_process_preflight_plugin(source, "process.echo", "process.echo", "{}");
+            ("process.echo", "plugin.py")
+        }
+        AdapterKind::Mcp => {
+            write_mcp_plugin(source);
+            ("mcp.echo", "server.py")
+        }
+        _ => panic!("expected a local adapter"),
+    };
+    let script = source.join(script);
+    let body = fs::read_to_string(&script).unwrap();
+    let (shebang, body) = body.split_once('\n').unwrap();
+    fs::write(
+        &script,
+        format!("{shebang}\nopen('started', 'w').close()\n{body}"),
+    )
+    .unwrap();
+    plugin
 }
 
 #[test]
-fn managed_disabled_process_and_mcp_reject_before_startup() {
-    for kind in [AdapterKind::Process, AdapterKind::Mcp] {
+fn managed_direct_process_and_mcp_reject_without_permit_before_startup() {
+    let process = process_adapter();
+    let mcp = mcp_adapter();
+    let adapters: [(AdapterKind, &dyn ExecutionPort); 2] =
+        [(AdapterKind::Process, &process), (AdapterKind::Mcp, &mcp)];
+    for (kind, adapter) in adapters {
         let repo = sandbox_tempdir("managed-home-");
         let workspace = sandbox_tempdir("managed-workspace-");
         let source = repo.path().join("source");
-        let (plugin, script) = if kind == AdapterKind::Process {
-            write_process_preflight_plugin(&source, "process.echo", "process.echo", "{}");
-            ("process.echo", "plugin.py")
-        } else {
-            write_mcp_plugin(&source);
-            ("mcp.echo", "server.py")
-        };
-        let script = source.join(script);
-        let body = fs::read_to_string(&script).unwrap();
-        let (shebang, body) = body.split_once('\n').unwrap();
-        fs::write(
-            &script,
-            format!("{shebang}\nopen('started', 'w').close()\n{body}"),
-        )
-        .unwrap();
-        let manifest = source.join("plugin.yaml");
-        let body = fs::read_to_string(&manifest).unwrap();
-        fs::write(
-            &manifest,
-            body.replace(
-                "\nactions:",
-                "\n  env:\n    TMPDIR: runtime://temp/managed-probe\nactions:",
-            ),
-        )
-        .unwrap();
-        install_plugin_file(repo.path(), &manifest).unwrap();
+        let plugin = write_managed_local_plugin(&source, kind);
+        install_plugin_file(repo.path(), &source.join("plugin.yaml")).unwrap();
 
         let mut call = request(repo.path(), kind, plugin, "echo", serde_json::json!({}));
         call.request.paths.workspace_dir = workspace.path().display().to_string();
         call.request.timeout_ms = Some(1_000);
-        call.request.policy = managed_disabled_policy(443);
-        if kind == AdapterKind::Process {
-            assert_managed_disabled(&process_adapter(), &call, &repo.path().join(".transist"));
-        } else {
-            assert_managed_disabled(&mcp_adapter(), &call, &repo.path().join(".transist"));
-        }
-        assert!(!workspace.path().join("started").exists());
-        assert!(
-            !Path::new(&call.request.paths.run_root)
-                .join("managed-probe")
-                .exists()
+        let before = directory_snapshot(repo.path());
+        assert_managed_denied_without_permit(
+            adapter,
+            call,
+            managed_policy(kind, workspace.path(), 443),
         );
+        assert_eq!(directory_snapshot(repo.path()), before);
+        assert!(!workspace.path().join("started").exists());
     }
 }
 
 #[test]
-fn managed_disabled_http_rejects_before_connecting() {
+fn managed_direct_http_rejects_without_permit_before_connecting() {
     let repo = sandbox_tempdir("managed-http-");
-    let listener = bind_loopback("managed_disabled_http");
+    let listener = bind_loopback("managed_direct_http");
     listener.set_nonblocking(true).unwrap();
     let address = listener.local_addr().unwrap();
     let source = repo.path().join("source");
@@ -3833,10 +3815,92 @@ fn managed_disabled_http_rejects_before_connecting() {
         serde_json::json!({}),
     );
     call.request.timeout_ms = Some(1_000);
-    call.request.policy = managed_disabled_policy(address.port());
-    assert_managed_disabled(&http_adapter(), &call, &repo.path().join(".transist"));
+    let before = directory_snapshot(repo.path());
+    assert_managed_denied_without_permit(
+        &http_adapter(),
+        call,
+        managed_policy(AdapterKind::Http, repo.path(), address.port()),
+    );
+    assert_eq!(directory_snapshot(repo.path()), before);
     assert_eq!(
         listener.accept().expect_err("no HTTP connection").kind(),
         std::io::ErrorKind::WouldBlock
     );
+}
+
+#[test]
+fn managed_preflight_rejects_manifest_and_secret_proxy_env_collisions() {
+    let router = AdapterRouter::with_builtin_adapters(Arc::new(LocalActiveRecordStore)).unwrap();
+    let process = process_adapter();
+    let mcp = mcp_adapter();
+    let adapters: [(AdapterKind, &dyn PreflightPort); 2] =
+        [(AdapterKind::Process, &process), (AdapterKind::Mcp, &mcp)];
+    for (kind, adapter) in adapters {
+        let available = managed_egress_available(kind);
+        assert_eq!(adapter.supports_managed_preflight(kind), available);
+        assert_eq!(router.supports_managed_preflight(kind), available);
+        let expected = if available {
+            "managed_egress_invalid"
+        } else {
+            "managed_egress_unavailable"
+        };
+        for secret_collision in [false, true] {
+            let repo = sandbox_tempdir("managed-preflight-");
+            let workspace = sandbox_tempdir("managed-workspace-");
+            let source = repo.path().join("source");
+            let plugin = write_managed_local_plugin(&source, kind);
+            let manifest = source.join("plugin.yaml");
+            if secret_collision {
+                add_projection_secret(
+                    &source,
+                    serde_json::json!({"type": "env", "name": "HtTpS_PrOxY"}),
+                );
+            } else {
+                let body = fs::read_to_string(&manifest).unwrap();
+                fs::write(
+                    &manifest,
+                    body.replace(
+                        "\nactions:",
+                        "\n  env:\n    Custom_PrOxY: fixture-proxy-value\nactions:",
+                    ),
+                )
+                .unwrap();
+            }
+            install_plugin_file(repo.path(), &manifest).unwrap();
+
+            let mut probe =
+                preflight_request(repo.path(), kind, plugin, "echo", serde_json::json!({}));
+            probe.request.paths.workspace_dir = workspace.path().display().to_string();
+            probe.request.timeout_ms = Some(1_000);
+            probe.request.policy = managed_policy(kind, workspace.path(), 443);
+            if secret_collision {
+                probe.request.input["secret_refs"] = serde_json::json!(["API_KEY"]);
+                probe.available_secret_refs = vec!["API_KEY".into()];
+                probe.remote_secret_policy.mcp = true;
+            }
+            let probes = std::slice::from_ref(&probe);
+            let deferred = ["/query".to_string()];
+            let before = directory_snapshot(repo.path());
+            for checks in [
+                validate_static_preflight_steps(probes).unwrap(),
+                adapter.validate_deferred_input(&probe, &deferred).unwrap(),
+                router.validate_deferred_input(&probe, &deferred).unwrap(),
+                adapter.preflight_steps(probes).unwrap(),
+                router.preflight_steps(probes).unwrap(),
+            ] {
+                let [check] = checks.as_slice() else {
+                    panic!("{kind}, secret collision {secret_collision}: {checks:?}");
+                };
+                assert_eq!(
+                    check.kind, expected,
+                    "{kind}, secret collision {secret_collision}: {checks:?}"
+                );
+                assert_eq!(check.status, PreflightStatus::Failed);
+                assert_eq!(check.step_ids, ["step"]);
+                assert!(!check.message.contains("fixture-proxy-value"));
+            }
+            assert_eq!(directory_snapshot(repo.path()), before);
+            assert!(!workspace.path().join("started").exists());
+        }
+    }
 }
