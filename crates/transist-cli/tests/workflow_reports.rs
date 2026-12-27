@@ -292,18 +292,9 @@ fn redirected_check_and_authorization_receipt_stay_concise() {
 }
 
 #[cfg(unix)]
-#[test]
-fn network_policy_drift_blocks_checks_authorization_and_launch_without_probes() {
+fn install_network_probe(repo: &TestRepo, context: &transist::TransistContext) {
     use std::{fs, os::unix::fs::PermissionsExt};
 
-    const WORKFLOW: &str = "network.report@v1";
-    const CODE: &str = "network_allowlist_unsupported";
-    const BLOCKED: [&str; 3] = ["consume", "nested/nested_echo", "clean"];
-
-    let repo = TestRepo::new();
-    let workspace = repo.repo_root.join("workspace");
-    fs::create_dir(&workspace).unwrap();
-    let context = transist::TransistContext::with_home(&workspace, &repo.home_dir);
     let plugin_dir = repo.repo_root.join("plugin");
     fs::create_dir(&plugin_dir).unwrap();
     fs::write(
@@ -349,6 +340,22 @@ capabilities:
     )
     .unwrap();
     context.install_plugin_file(&manifest).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn network_policy_drift_blocks_checks_authorization_and_launch_without_probes() {
+    use std::fs;
+
+    const WORKFLOW: &str = "network.report@v1";
+    const CODE: &str = "network_allowlist_unsupported";
+    const BLOCKED: [&str; 3] = ["consume", "nested/nested_echo", "clean"];
+
+    let repo = TestRepo::new();
+    let workspace = repo.repo_root.join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let context = transist::TransistContext::with_home(&workspace, &repo.home_dir);
+    install_network_probe(&repo, &context);
     repo.write_flow(
         "child.yaml",
         "\
@@ -594,4 +601,213 @@ cleanup:
     assert_eq!(fs::read_dir(grants).unwrap().count(), 0);
     assert!(context.runs_list().unwrap().is_empty());
     assert!(!witness.exists(), "a blocked command started a plugin");
+}
+
+#[cfg(unix)]
+#[test]
+fn managed_reports_block_denials_and_plan_only_missing_tunnels_without_spawning() {
+    use std::{collections::BTreeMap, fs};
+
+    use serde_json::json;
+
+    const WORKFLOW: &str = "managed.report@v1";
+    let repo = TestRepo::new();
+    let workspace = repo.repo_root.join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let workspace = workspace.canonicalize().unwrap();
+    let context = transist::TransistContext::with_home(&workspace, &repo.home_dir);
+    install_network_probe(&repo, &context);
+    let workflow_path = repo.write_flow(
+        "managed.workflow.yaml",
+        &format!(
+            "\
+schema: transist.flow.v1
+id: managed.report
+version: v1
+plugins: {{network.probe: 0.1.0}}
+workspace: {{path: {}, access: full}}
+steps:
+  - id: consume
+    uses: process:network.probe/echo
+    with: {{message: managed}}
+    network:
+      mode: managed
+      allow_hosts: [zeta.example.test, alpha.example.test]
+      allow_ports: [8443, 443]
+      tls_required: true
+",
+            workspace.display()
+        ),
+    );
+    context.compile_flow_file(&workflow_path).unwrap();
+
+    let grants = repo.home_dir.join("policy/workflow-authorizations");
+    fs::create_dir_all(&grants).unwrap();
+    let config = repo.home_dir.join("config.yaml");
+    let mut policy = format!(
+        "\
+version: v1
+runtime:
+  mode: standalone
+policy:
+  profile: allowlist
+  sources: [workflow-authorizations]
+  allow:
+    plugin_grants: [{{plugin: network.probe@0.1.0, actions: [echo]}}]
+    capabilities:
+      - {{capability: filesystem, resource: 'workspace://{}', operations: [list, read, create, write, delete, rename]}}
+      - {{capability: filesystem, resource: 'run://artifacts', operations: [create, write]}}
+      - {{capability: filesystem, resource: 'run://evidence', operations: [create, write]}}
+      - {{capability: network, resource: 'https://alpha.example.test:443', operations: [tunnel]}}
+      - {{capability: network, resource: 'https://zeta.example.test:443', operations: [connect, redirect]}}
+",
+        workspace.display()
+    );
+    fs::write(&config, &policy).unwrap();
+
+    let command = |subcommand: &str, flags: &[&str], exit_code| {
+        let output = repo
+            .cli()
+            .current_dir(&workspace)
+            .args(["workflows", subcommand, WORKFLOW, "--format", "json"])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(exit_code),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["run_created"], false, "{report}");
+        report
+    };
+    let has_denial = |report: &Value, code: &str| {
+        report["checks"].as_array().unwrap().iter().any(|check| {
+            check["code"] == code && check["status"] == "failed" && check["step_path"] == "consume"
+        })
+    };
+    let assert_blocked_authorization = |report: &Value| {
+        assert_eq!(report["status"], "blocked", "{report}");
+        assert!(report["policy"].is_null(), "{report}");
+        assert!(report["policy_output"].is_null(), "{report}");
+        assert_eq!(report["readiness"]["run_created"], false, "{report}");
+    };
+    let assert_no_effects = || {
+        assert_eq!(fs::read_dir(&grants).unwrap().count(), 0);
+        assert!(context.runs_list().unwrap().is_empty());
+        assert!(
+            !workspace.join("probe-started").exists(),
+            "validation or authorization started the plugin"
+        );
+    };
+
+    let local = command("check", &["--local-only", "--live"], 1);
+    assert!(has_denial(&local, "managed_egress_local_only"), "{local}");
+    assert_eq!(local["diagnostics"]["authorization"]["eligible"], false);
+    assert_no_effects();
+
+    let validation = command("check", &[], 1);
+    if has_denial(&validation, "managed_egress_unavailable") {
+        let live = command("check", &["--live"], 1);
+        assert!(has_denial(&live, "managed_egress_unavailable"), "{live}");
+        for flag in ["--dry-run", "--approve"] {
+            let authorization = command("authorize", &[flag], 1);
+            assert_blocked_authorization(&authorization);
+            assert!(
+                has_denial(&authorization["readiness"], "managed_egress_unavailable"),
+                "{authorization}"
+            );
+        }
+    } else {
+        assert!(
+            has_denial(&validation, "capability_not_granted"),
+            "{validation}"
+        );
+        let dry_run = command("authorize", &["--dry-run"], 0);
+        assert_eq!(dry_run["status"], "planned", "{dry_run}");
+        assert_eq!(dry_run["readiness"]["run_created"], false);
+        let grant_sets = dry_run["policy"]["grant_sets"].as_object().unwrap();
+        assert_eq!(grant_sets.len(), 1);
+        let grant_set = grant_sets.values().next().unwrap();
+        assert!(grant_set["plugin_grants"].is_null(), "{grant_set}");
+        let missing_tunnels = json!([
+            {"capability": "network", "resource": "https://alpha.example.test:8443", "operations": ["tunnel"]},
+            {"capability": "network", "resource": "https://zeta.example.test:443", "operations": ["tunnel"]},
+            {"capability": "network", "resource": "https://zeta.example.test:8443", "operations": ["tunnel"]}
+        ]);
+        assert_eq!(grant_set["capabilities"], missing_tunnels, "{dry_run}");
+        assert_eq!(
+            dry_run["readiness"]["validation"]["missing_capabilities"],
+            missing_tunnels
+        );
+        assert_no_effects();
+
+        // Change the policy between review and apply.
+        let reviewed = context
+            .authorize_workflow(WORKFLOW, BTreeMap::new(), None, false)
+            .unwrap();
+        assert_eq!(reviewed.policy.as_ref(), Some(&dry_run["policy"]));
+        policy.push_str(
+            "      - {capability: network, resource: 'https://alpha.example.test:8443', operations: [tunnel]}\n",
+        );
+        fs::write(&config, &policy).unwrap();
+        let error = context
+            .apply_reviewed_workflow_authorization(BTreeMap::new(), &reviewed)
+            .expect_err("adding a grant must invalidate the reviewed set of missing tunnels");
+        assert!(
+            error.to_string().contains("changed since review"),
+            "{error:#}"
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), policy);
+        assert_no_effects();
+
+        policy.push_str(
+            "\
+      - {capability: network, resource: 'https://zeta.example.test:443', operations: [tunnel]}
+      - {capability: network, resource: 'https://zeta.example.test:8443', operations: [tunnel]}
+",
+        );
+        fs::write(&config, &policy).unwrap();
+        let validation = command("check", &[], 0);
+        assert_eq!(validation["validation_status"], "passed", "{validation}");
+        assert!(
+            validation["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|check| check["code"] != "adapter_handshake")
+        );
+        let authorization = command("authorize", &["--approve"], 0);
+        assert_eq!(
+            authorization["status"], "already_authorized",
+            "{authorization}"
+        );
+    }
+    assert_no_effects();
+
+    fs::write(
+        repo.home_dir.join("settings.yaml"),
+        "network_policy: {mode: none}\n",
+    )
+    .unwrap();
+    let authorization = command("authorize", &["--approve"], 1);
+    assert_blocked_authorization(&authorization);
+    assert!(
+        authorization["readiness"]["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|check| {
+                check["status"] == "failed"
+                    && check["message"].as_str().is_some_and(|message| {
+                        message.contains("managed_egress_invalid") && message.contains("consume")
+                    })
+            }),
+        "{authorization}"
+    );
+    assert_no_effects();
+    assert_eq!(fs::read_to_string(config).unwrap(), policy);
 }

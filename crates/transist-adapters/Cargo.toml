@@ -47,5 +47,5 @@ rcgen = { workspace = true }
 time = { workspace = true }
 transist-storage-local = { workspace = true }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true }

@@ -2,7 +2,9 @@
 //! MCP-adapter preflight probes.
 
 use super::super::*;
-use super::{PreflightChildGuard, PreparedLocalPreflightProbe, preflight_group_check};
+use super::{
+    PreflightChildGuard, PreparedLocalPreflightProbe, preflight_group_check, strip_probe_proxy_env,
+};
 
 pub(crate) fn run_mcp_preflight_probe(
     prepared: PreparedLocalPreflightProbe,
@@ -51,6 +53,9 @@ pub(crate) fn run_mcp_preflight_probe(
     cmd.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
     force_private_tmpdir(&mut cmd, &runtime_temp_environment.tmpdir);
     configure_child_process_group(&mut cmd);
+    if prepared.managed.is_some() {
+        strip_probe_proxy_env(&mut cmd);
+    }
 
     let timeout = request.timeout_ms.unwrap_or(30_000);
     let deadline = Instant::now() + Duration::from_millis(timeout);
@@ -61,9 +66,10 @@ pub(crate) fn run_mcp_preflight_probe(
                 target.manifest.id, command
             )
         })?;
-        transist_core::record_preflight_probe_batch(AdapterKind::Mcp, 0, 1);
         let child = Arc::new(Mutex::new(child));
-        let _child_guard = PreflightChildGuard::new(Arc::clone(&child));
+        let mut child_guard = PreflightChildGuard::new(Arc::clone(&child));
+        transist_core::record_preflight_probe_batch(AdapterKind::Mcp, 0, 1);
+        child_guard.finish_managed_setup(prepared.managed.as_ref(), deadline)?;
         let stdin = {
             let mut guard = child.lock().unwrap_or_else(|e| e.into_inner());
             McpStdin::new(guard.stdin.take().context("mcp stdin unavailable")?)

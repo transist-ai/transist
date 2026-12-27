@@ -5,13 +5,17 @@ use super::{Backend, LinuxNetworkMode, SandboxPlan};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SocketType};
 use rustix::net::{ipproto, recvmsg, sockopt};
-use std::io::{self, Error, ErrorKind, IoSliceMut, Write};
+#[cfg(test)]
+use std::io::Write;
+use std::io::{self, Error, ErrorKind, IoSliceMut};
 use std::mem::MaybeUninit;
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
 
 const SOCKET: &str = "/run/transist-managed.sock";
 
@@ -34,7 +38,10 @@ impl ManagedHandoff {
     /// Narrow a private loopback plan before constructing the launcher command.
     pub(super) fn prepare(&self, plan: &mut SandboxPlan) -> io::Result<()> {
         if plan.backend != Backend::Bwrap
-            || plan.launcher_network_mode != Some(LinuxNetworkMode::Loopback)
+            || !matches!(
+                plan.launcher_network_mode,
+                Some(LinuxNetworkMode::Loopback | LinuxNetworkMode::Managed)
+            )
         {
             return Err(Error::other("managed handoff needs private loopback"));
         }
@@ -49,6 +56,7 @@ impl ManagedHandoff {
     }
 
     /// Consume the channel and acknowledge only a verified private listener.
+    #[cfg(test)]
     pub(super) fn receive(self) -> io::Result<TcpListener> {
         let deadline = Instant::now() + Duration::from_secs(5);
         let (mut peer, listener) = self.accept_until(deadline)?;

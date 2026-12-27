@@ -95,13 +95,7 @@ impl WorkflowCheckSummary {
 
     pub(crate) fn invalid_definition(workflow: &str, error: &anyhow::Error) -> Self {
         let mut checks = CheckCollector::new(ReportDetail::Summary);
-        checks.push(validation_check(
-            "bound_validation",
-            ValidationStatus::Failed,
-            None,
-            error.to_string(),
-            None,
-        ));
+        checks.push(invalid_bound_validation_check(error));
         let mut summary = checks.summary(WorkflowCheckMode::Readiness, workflow.to_string());
         summary.readiness_status = Some(WorkflowReadinessStatus::InvalidDefinition);
         if let Some(binding) = error.downcast_ref::<WorkflowInputBindingError>() {
@@ -167,9 +161,48 @@ pub(super) fn validation_readiness_status(status: ValidationStatus) -> WorkflowR
 
 /// The exact authority-only rule used by authorization planning.
 pub(super) fn authority_failure_code(code: &str) -> bool {
-    matches!(
-        code,
-        "run_policy" | "step_policy" | "capability_not_granted"
+    code == "capability_not_granted"
+}
+
+pub(super) fn invalid_bound_validation_check(error: impl std::fmt::Display) -> ValidationCheck {
+    let message = error.to_string();
+    let Some(reason) = message.strip_prefix("managed_egress_invalid: ") else {
+        return validation_check(
+            "bound_validation",
+            ValidationStatus::Failed,
+            None,
+            message,
+            None,
+        );
+    };
+    // Managed pinning reports the root-relative path before the reason.
+    let step_path = reason
+        .split_once(": ")
+        .map(|(path, _)| path.to_owned())
+        .or_else(|| {
+            reason
+                .split_once(' ')
+                .filter(|(_, detail)| {
+                    detail.starts_with("must be a process")
+                        || detail.starts_with("conflicts with")
+                        || detail.starts_with("does not match")
+                        || detail.starts_with("is missing the pinned")
+                        || detail.starts_with("requires an explicit declaration")
+                })
+                .map(|(path, _)| path.to_owned())
+        })
+        .or_else(|| {
+            reason
+                .strip_suffix("network cannot be a workflow or module default")
+                .filter(|prefix| !prefix.is_empty())
+                .map(|prefix| prefix.trim_end_matches('/').to_owned())
+        });
+    validation_check(
+        "managed_egress_invalid",
+        ValidationStatus::Failed,
+        step_path,
+        message,
+        None,
     )
 }
 
@@ -563,6 +596,7 @@ pub(super) fn validate_bound_workflow_in_home_inner(
         Err(error) => checks.push(policy_error_check("run_policy", None, error)),
     }
     let policy_snapshot = crate::runtime_policy::load_capability_policy_snapshot(home_dir)?;
+    let enforce_capabilities = policy_snapshot.enforcement == "enforced";
     transist_plugins::record_validation_work(transist_plugins::ValidationWork::PolicyEvaluation);
     let (exact_grants, plugin_grants) =
         transist_policy::effective_grants_for_workflow(&policy_snapshot.allow, &root_workflow_ref)?;
@@ -570,26 +604,48 @@ pub(super) fn validate_bound_workflow_in_home_inner(
     let mut granted = BTreeSet::new();
     let mut descriptor_missing = BTreeSet::new();
     let mut blocked_network_paths = BTreeSet::new();
-    for (path, _) in transist_core::managed_invokes(&bound.recipe) {
-        let (code, message) = if local_only {
-            (
+    for (path, step) in transist_core::managed_invokes(&bound.recipe) {
+        if local_only {
+            checks.push(validation_check(
                 "managed_egress_local_only",
+                ValidationStatus::Failed,
+                Some(path.clone()),
                 "managed egress is not allowed in local-only mode",
-            )
-        } else {
-            (
-                "managed_egress_unavailable",
-                "no managed backend is enabled",
-            )
+                None,
+            ));
+            blocked_network_paths.insert(path);
+            continue;
+        }
+        let StepExecutionDescriptor::Invoke { adapter, .. } = &step.execution else {
+            continue;
         };
-        checks.push(validation_check(
-            code,
-            ValidationStatus::Failed,
-            Some(path.clone()),
-            format!("{code}: {message}"),
-            None,
-        ));
-        blocked_network_paths.insert(path);
+        let unavailable = if !transist_adapters::managed_egress_available(*adapter) {
+            Some("managed egress backend is unavailable")
+        } else if preflight.is_some_and(|port| !port.supports_managed_preflight(*adapter)) {
+            Some("live preflight does not support managed egress")
+        } else {
+            None
+        };
+        if let Some(reason) = unavailable {
+            blocked_network_paths.insert(path.clone());
+            checks.push(validation_check(
+                "managed_egress_unavailable",
+                ValidationStatus::Failed,
+                Some(path.clone()),
+                format!("{reason} for the {adapter} adapter"),
+                None,
+            ));
+        }
+        if policy_snapshot.profile != "allowlist" || !enforce_capabilities {
+            blocked_network_paths.insert(path.clone());
+            checks.push(validation_check(
+                "managed_egress_policy_required",
+                ValidationStatus::Failed,
+                Some(path),
+                "managed egress requires the allowlist profile with capability enforcement",
+                None,
+            ));
+        }
     }
     for violation in transist_core::network_policy_violations(&bound.recipe) {
         use transist_protocol::network_policy::UnsupportedNetworkAllowlist;
@@ -618,6 +674,7 @@ pub(super) fn validate_bound_workflow_in_home_inner(
         &root_workflow_ref,
         "",
         policy.as_ref(),
+        enforce_capabilities,
         &exact_grants,
         &plugin_grants,
         &mut invocations,
@@ -667,7 +724,7 @@ pub(super) fn validate_bound_workflow_in_home_inner(
         0,
         &mut workflow_stack,
     )?;
-    let missing_capabilities = if policy_snapshot.enforcement == "enforced" {
+    let missing_capabilities = if enforce_capabilities {
         projected_required
             .iter()
             .filter(|request| !projected_granted.contains(request))
@@ -731,6 +788,28 @@ pub(super) fn validate_bound_workflow_in_home_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_binding_failures_keep_the_reason_and_step_path() {
+        for (reason, path) in [
+            (
+                "nested/consume conflicts with an enclosing network policy",
+                Some("nested/consume"),
+            ),
+            ("cleanup: invalid tunnel destination", Some("cleanup")),
+            (
+                "nested/network cannot be a workflow or module default",
+                Some("nested"),
+            ),
+            ("managed cannot be a home default", None),
+        ] {
+            let message = format!("managed_egress_invalid: {reason}");
+            let check = invalid_bound_validation_check(&message);
+            assert_eq!(check.code, "managed_egress_invalid");
+            assert_eq!(check.message, message);
+            assert_eq!(check.step_path.as_deref(), path);
+        }
+    }
 
     #[test]
     fn fast_validation_does_not_compose_live_ports_or_full_summary_evidence() {
@@ -1266,10 +1345,7 @@ mod tests {
         ] {
             let mut summary = CheckCollector::new(ReportDetail::Summary);
             summary.push(check(code, ValidationStatus::Failed, "nested/step"));
-            let expected = matches!(
-                code,
-                "run_policy" | "step_policy" | "capability_not_granted"
-            );
+            let expected = code == "capability_not_granted";
             assert_eq!(summary.eligible(1), expected, "{code}");
             assert!(!summary.eligible(0));
         }
@@ -1407,10 +1483,7 @@ mod tests {
                         .checks
                         .iter()
                         .filter(|check| check.status == ValidationStatus::Failed)
-                        .all(|check| matches!(
-                            check.code.as_str(),
-                            "run_policy" | "step_policy" | "capability_not_granted"
-                        ))
+                        .all(|check| check.code == "capability_not_granted")
             );
             let mut expected = CheckCollector::new(ReportDetail::Summary);
             for check in full.checks {

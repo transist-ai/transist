@@ -680,13 +680,7 @@ impl WorkflowReadinessReport {
             evaluation_mode: WorkflowEvaluationMode::LiveReadiness,
             validation_status: ValidationStatus::Failed,
             run_created: false,
-            checks: vec![validation_check(
-                "bound_validation",
-                ValidationStatus::Failed,
-                None,
-                error.to_string(),
-                None,
-            )],
+            checks: vec![reports::invalid_bound_validation_check(error)],
             validation: None,
         }
     }
@@ -1188,6 +1182,7 @@ fn collect_static_recipe_validation(
     root_workflow_ref: &str,
     prefix: &str,
     policy: &dyn transist_core::PolicyPort,
+    enforce_capabilities: bool,
     exact_grants: &BTreeSet<CapabilityRequest>,
     plugin_grants: &BTreeSet<transist_policy::PluginCapabilityGrant>,
     invocations: &mut Vec<PreflightInvocation>,
@@ -1285,6 +1280,21 @@ fn collect_static_recipe_validation(
                 ) {
                     Ok(Some(mut prepared)) => {
                         prepared.request.step.id = step_path.clone();
+                        let requested = &prepared.request.requested_capabilities;
+                        if let Err(message) = validate_managed_capability_projection(
+                            step,
+                            &step_capabilities,
+                            requested,
+                        ) {
+                            checks.push(validation_check(
+                                "managed_egress_invalid",
+                                ValidationStatus::Failed,
+                                Some(step_path),
+                                message,
+                                None,
+                            ));
+                            continue;
+                        }
                         if let Err(error) = validation_reuse::check_source_assets(
                             &prepared.request.input,
                             recipe.source_dir.as_deref().map(Path::new),
@@ -1304,27 +1314,33 @@ fn collect_static_recipe_validation(
                             &prepared.request,
                             &prepared.secret_refs,
                         )?;
-                        match transist_policy::granted_capabilities_for_descriptor(
+                        let coverage = transist_policy::granted_capabilities_for_descriptor(
                             &descriptor,
-                            &step_capabilities,
+                            requested,
                             exact_grants,
                             plugin_grants,
-                        ) {
+                        );
+                        let missing_grants = match coverage {
                             Ok(step_grants) => {
                                 descriptor_missing.extend(
-                                    step_capabilities
+                                    requested
                                         .iter()
                                         .filter(|request| !step_grants.contains(*request))
                                         .cloned(),
                                 );
+                                let missing = step_grants.len() < requested.len();
                                 granted.extend(step_grants);
+                                enforce_capabilities && missing
                             }
-                            Err(error) => checks.push(policy_error_check(
-                                "step_policy",
-                                Some(step_path.clone()),
-                                error,
-                            )),
-                        }
+                            Err(error) => {
+                                checks.push(policy_error_check(
+                                    "step_policy",
+                                    Some(step_path.clone()),
+                                    error,
+                                ));
+                                false
+                            }
+                        };
                         let mut remote_secret_policy = RemoteSecretPolicy::default();
                         let mut policy_allowed = false;
                         match policy.validate_step_execution(
@@ -1334,27 +1350,13 @@ fn collect_static_recipe_validation(
                         ) {
                             Ok(decision) => {
                                 policy_allowed = decision.allowed;
-                                remote_secret_policy = decision.remote_secret_policy;
-                                checks.push(validation_check(
-                                    decision.reason_code.as_deref().unwrap_or("step_policy"),
-                                    if decision.allowed {
-                                        ValidationStatus::Passed
-                                    } else {
-                                        ValidationStatus::Failed
-                                    },
-                                    Some(step_path.clone()),
-                                    decision.message.unwrap_or_else(|| {
-                                        if decision.allowed {
-                                            "step execution is allowed by policy".to_string()
-                                        } else {
-                                            "step execution is denied by policy".to_string()
-                                        }
-                                    }),
-                                    (!decision.allowed).then(|| {
-                                        "apply the exact policy_suggestion fragment from this report"
-                                            .to_string()
-                                    }),
+                                checks.push(step_policy_check(
+                                    &decision,
+                                    "step_policy",
+                                    step_path.clone(),
+                                    missing_grants,
                                 ));
+                                remote_secret_policy = decision.remote_secret_policy;
                             }
                             Err(error) => checks.push(policy_error_check(
                                 "step_policy",
@@ -1364,7 +1366,13 @@ fn collect_static_recipe_validation(
                         }
                         let mut available_secret_refs = Vec::new();
                         let mut missing_secret = false;
-                        if let Some(secrets) = secrets {
+                        if let Some(secrets) = secrets.filter(|_| {
+                            step.effective_network_policy.mode
+                                != transist_protocol::NetworkAccessMode::Managed
+                                || (live_adapters
+                                    && policy_allowed
+                                    && !blocked_network_paths.contains(&step_path))
+                        }) {
                             for secret_ref in &prepared.secret_refs {
                                 match secrets.has_secret(secret_ref) {
                                     Ok(true) => available_secret_refs.push(secret_ref.clone()),
@@ -1509,6 +1517,7 @@ fn collect_static_recipe_validation(
                             root_workflow_ref,
                             &step_path,
                             policy,
+                            enforce_capabilities,
                             exact_grants,
                             plugin_grants,
                             invocations,
@@ -1532,7 +1541,7 @@ fn collect_static_recipe_validation(
                     root_workflow_ref,
                     &applicable_capabilities,
                 )?;
-                match transist_policy::granted_capabilities_for_descriptor(
+                let missing_grants = match transist_policy::granted_capabilities_for_descriptor(
                     &descriptor,
                     &applicable_capabilities,
                     exact_grants,
@@ -1545,30 +1554,25 @@ fn collect_static_recipe_validation(
                                 .filter(|request| !step_grants.contains(*request))
                                 .cloned(),
                         );
+                        let missing = step_grants.len() < applicable_capabilities.len();
                         granted.extend(step_grants);
+                        enforce_capabilities && missing
                     }
-                    Err(error) => checks.push(policy_error_check(
-                        "approval_policy",
-                        Some(step_path.clone()),
-                        error,
-                    )),
-                }
+                    Err(error) => {
+                        checks.push(policy_error_check(
+                            "approval_policy",
+                            Some(step_path.clone()),
+                            error,
+                        ));
+                        false
+                    }
+                };
                 match policy.validate_step_execution("static-validation", &step_path, &descriptor) {
-                    Ok(decision) => checks.push(validation_check(
-                        decision.reason_code.as_deref().unwrap_or("approval_policy"),
-                        if decision.allowed {
-                            ValidationStatus::Passed
-                        } else {
-                            ValidationStatus::Failed
-                        },
-                        Some(step_path),
-                        decision.message.unwrap_or_else(|| {
-                            "manual approval request capability is allowed".to_string()
-                        }),
-                        (!decision.allowed).then(|| {
-                            "apply the exact policy_suggestion fragment from this report"
-                                .to_string()
-                        }),
+                    Ok(decision) => checks.push(step_policy_check(
+                        &decision,
+                        "approval_policy",
+                        step_path,
+                        missing_grants,
                     )),
                     Err(error) => checks.push(policy_error_check(
                         "approval_policy",
@@ -1578,6 +1582,26 @@ fn collect_static_recipe_validation(
                 }
             }
             StepExecutionDescriptor::Control { .. } => {}
+        }
+    }
+    Ok(())
+}
+
+fn validate_managed_capability_projection(
+    step: &RecipeStep,
+    pinned: &[CapabilityRequest],
+    requested: &[CapabilityRequest],
+) -> std::result::Result<(), String> {
+    let network = &step.effective_network_policy;
+    if network.mode == transist_protocol::NetworkAccessMode::Managed {
+        let tunnels = network.tunnel_capabilities()?;
+        if requested != pinned
+            || requested
+                .iter()
+                .filter(|request| request.capability == CapabilityName::Network)
+                .ne(&tunnels)
+        {
+            return Err("generated authority does not match the pinned managed invoke".to_string());
         }
     }
     Ok(())
@@ -1604,11 +1628,17 @@ fn static_request_preparation_check(
     step_id: &str,
     error: impl std::fmt::Display,
 ) -> ValidationCheck {
+    let message = error.to_string();
+    let code = if message.starts_with("managed_egress_invalid: ") {
+        "managed_egress_invalid"
+    } else {
+        "request_preparation"
+    };
     validation_check(
-        "request_preparation",
+        code,
         ValidationStatus::Failed,
         Some(step_id.to_string()),
-        error.to_string(),
+        message,
         None,
     )
 }
@@ -1681,6 +1711,38 @@ fn policy_error_check(
     )
 }
 
+fn step_policy_check(
+    decision: &transist_core::ports::PolicyDecision,
+    fallback_code: &str,
+    step_path: String,
+    missing_grants: bool,
+) -> ValidationCheck {
+    let reason = decision.reason_code.as_deref().unwrap_or(fallback_code);
+    let fixable = !decision.allowed && reports::authority_failure_code(reason) && missing_grants;
+    let code = if reports::authority_failure_code(reason) && !fixable {
+        fallback_code
+    } else {
+        reason
+    };
+    validation_check(
+        code,
+        if decision.allowed {
+            ValidationStatus::Passed
+        } else {
+            ValidationStatus::Failed
+        },
+        Some(step_path),
+        decision.message.clone().unwrap_or_else(|| {
+            if decision.allowed {
+                "step execution is allowed by policy".to_string()
+            } else {
+                "step execution is denied by policy".to_string()
+            }
+        }),
+        fixable.then(|| "apply the exact policy_suggestion fragment from this report".to_string()),
+    )
+}
+
 fn subflow_recursion_check(
     step_path: &str,
     child_workflow_ref: &str,
@@ -1735,6 +1797,26 @@ fn validation_checks_from_preflight(check: transist_core::PreflightCheck) -> Vec
 #[cfg(test)]
 mod preflight_readiness_tests {
     use super::*;
+
+    #[test]
+    fn managed_policy_denial_requires_a_missing_grant_to_suggest_authorization() {
+        let decision = transist_core::ports::PolicyDecision {
+            allowed: false,
+            reason_code: Some("capability_not_granted".to_string()),
+            message: None,
+            payload: KernelValue::Null,
+            remote_secret_policy: RemoteSecretPolicy::default(),
+        };
+        let path = "nested/cleanup";
+        let denied = step_policy_check(&decision, "step_policy", path.to_string(), false);
+        assert_eq!(denied.code, "step_policy");
+        assert_eq!(denied.step_path.as_deref(), Some(path));
+        assert!(denied.remediation.is_none());
+
+        let missing = step_policy_check(&decision, "step_policy", path.to_string(), true);
+        assert_eq!(missing.code, "capability_not_granted");
+        assert!(missing.remediation.is_some());
+    }
 
     #[test]
     fn validation_checks_from_preflight_expands_grouped_checks_with_nested_paths() {

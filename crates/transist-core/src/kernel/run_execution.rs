@@ -2148,12 +2148,7 @@ impl RuntimeKernel {
             );
             return Err(anyhow::Error::new(violation.error).context(message));
         }
-        managed_egress::check_birth(
-            self.services.policy.as_ref(),
-            &workflow_ref,
-            &run_id,
-            &recipe,
-        )?;
+        managed_egress::check_birth(&self.services, &workflow_ref, &run_id, &recipe)?;
         // Every authored and persisted manual-gate id must satisfy the
         // identifier rule before the run record is created. Invalid gate ids
         // (traversal, leading punctuation, whitespace, non-ASCII) fail closed
@@ -3395,6 +3390,7 @@ impl RuntimeKernel {
             &descriptor,
         )?;
         let decision = managed_egress::check_decision(
+            &self.services,
             step,
             &prepared.request.requested_capabilities,
             decision,

@@ -559,6 +559,12 @@ pub struct PolicyDecision {
 
 /// Port used by the kernel to execute and optionally cancel step invocations.
 pub trait ExecutionPort: Send + Sync {
+    /// Reports whether this host can isolate managed calls for the given adapter.
+    /// This static check must not launch a process or perform network I/O.
+    fn supports_managed_execution(&self, _kind: AdapterKind) -> bool {
+        false
+    }
+
     /// Returns the adapter capabilities exposed through this execution port.
     fn capabilities(&self) -> AdapterCapabilities;
     /// Executes one prepared step invocation and returns the normalized result.
@@ -569,6 +575,11 @@ pub trait ExecutionPort: Send + Sync {
 
 /// Port used by the kernel to run preflight probes without executing workflow state changes.
 pub trait PreflightPort: Send + Sync {
+    /// Reports support for closed managed probes without launching a process.
+    fn supports_managed_preflight(&self, _kind: AdapterKind) -> bool {
+        false
+    }
+
     /// Checks static contracts and known input portions without probing. JSON-pointer
     /// masks identify unresolved data; an empty mask requires full schema validation.
     /// Masked logical document objects are deferred string paths: check known schema

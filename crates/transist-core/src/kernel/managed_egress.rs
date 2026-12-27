@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Network authority that must be fixed before binding any child inputs.
 
-use crate::ports::{PolicyDecision, PolicyPort};
+use crate::ports::PolicyDecision;
 use anyhow::{Context, Result, bail};
 use transist_protocol::{
     AdapterKind, CapabilityName, CapabilityRequest, KernelValue, NetworkAccessMode, NetworkPolicy,
@@ -171,14 +171,23 @@ fn check_grants(
     decision
 }
 
-/// Keep saved managed requests closed before any probe or secret lookup.
+fn supported(services: &super::RuntimeServices, adapter: AdapterKind) -> bool {
+    services.preflight.supports_managed_preflight(adapter)
+        && services.execution.supports_managed_execution(adapter)
+}
+
+/// Recheck both host ports before a probe, secret lookup or dispatch.
 pub(super) fn check_decision(
+    services: &super::RuntimeServices,
     step: &RecipeStep,
     requested: &[CapabilityRequest],
     decision: PolicyDecision,
 ) -> PolicyDecision {
     let mut decision = check_grants(step, requested, decision);
-    if decision.allowed && step.effective_network_policy.mode == NetworkAccessMode::Managed {
+    if decision.allowed
+        && step.effective_network_policy.mode == NetworkAccessMode::Managed
+        && !matches!(step.execution, StepExecutionDescriptor::Invoke { adapter, .. } if supported(services, adapter))
+    {
         decision.allowed = false;
         decision.reason_code = Some("managed_egress_unavailable".into());
         decision.message = Some("no managed backend is enabled".into());
@@ -189,7 +198,7 @@ pub(super) fn check_decision(
 /// Check the pinned projection before allocating a run, without resolving
 /// action inputs, secret values or invocation paths.
 pub(super) fn check_birth(
-    policy: &dyn PolicyPort,
+    services: &super::RuntimeServices,
     workflow_ref: &str,
     run_id: &str,
     recipe: &Recipe,
@@ -229,7 +238,9 @@ pub(super) fn check_birth(
             "requested_capabilities": requests,
             "network_policy": step.effective_network_policy,
         }));
-        let decision = policy.validate_step_execution(run_id, path, &descriptor)?;
+        let decision = services
+            .policy
+            .validate_step_execution(run_id, path, &descriptor)?;
         let decision = check_grants(step, &requests, decision);
         if !decision.allowed {
             bail!(
@@ -244,9 +255,9 @@ pub(super) fn check_birth(
                     .unwrap_or("managed egress denied")
             );
         }
-    }
-    if let Some((path, _)) = invokes.first() {
-        bail!("managed_egress_unavailable: step '{path}'");
+        if !supported(services, *adapter) {
+            bail!("managed_egress_unavailable: step '{path}'");
+        }
     }
     Ok(())
 }

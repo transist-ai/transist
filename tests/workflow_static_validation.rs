@@ -18,6 +18,121 @@ fn write_allowlist_config(home: &Path) {
 }
 
 #[test]
+fn managed_validation_reports_nested_step_denials_without_creating_runs() {
+    use transist_protocol::AdapterKind;
+
+    const WORKFLOW: &str = "managed.validation@v1";
+    const STEP: &str = "nested/consume";
+    let temp = tempfile::tempdir().expect("tempdir");
+    let workspace = temp.path().join("workspace");
+    let home = temp.path().join("home");
+    fs::create_dir(&workspace).unwrap();
+    init_home_dir_with_mode(&home, RuntimeOperatingMode::Standalone).unwrap();
+    write_allowlist_config(&home);
+    let context = TransistContext::with_home(&workspace, &home);
+    context
+        .install_plugin_file(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/shell/plugin.yaml"),
+        )
+        .unwrap();
+    fs::write(
+        temp.path().join("child.yaml"),
+        "\
+schema: transist.module.v1
+id: child
+version: v1
+steps:
+  - id: consume
+    uses: process:shell/echo
+    with: {args: [managed]}
+    network: {mode: managed, allow_hosts: [api.example.test], allow_ports: [8443], tls_required: true}
+",
+    )
+    .unwrap();
+    let workflow = temp.path().join("workflow.yaml");
+    fs::write(
+        &workflow,
+        format!(
+            "\
+schema: transist.flow.v1
+id: managed.validation
+version: v1
+plugins: {{shell: 0.1.0}}
+modules: {{child: {{path: child.yaml}}}}
+workspace: {{path: {}, access: read_only}}
+steps:
+  - id: nested
+    module: child
+",
+            workspace.display()
+        ),
+    )
+    .unwrap();
+    context.compile_flow_file(&workflow).unwrap();
+
+    let supported = transist_adapters::managed_egress_available(AdapterKind::Process);
+    let standard_denial = if supported {
+        "capability_not_granted"
+    } else {
+        "managed_egress_unavailable"
+    };
+    for (local_only, code) in [
+        (false, standard_denial),
+        (true, "managed_egress_local_only"),
+    ] {
+        let report = context
+            .workflow_validation_report(WORKFLOW, BTreeMap::new(), false, local_only)
+            .unwrap();
+        assert_eq!(report.validation_status, ValidationStatus::Failed);
+        assert!(!report.run_created);
+        assert!(
+            report.checks.iter().any(|check| {
+                check.code == code
+                    && check.status == ValidationStatus::Failed
+                    && check.step_path.as_deref() == Some(STEP)
+            }),
+            "{report:#?}"
+        );
+    }
+
+    if supported {
+        let validation = context
+            .validate_bound_workflow(WORKFLOW, BTreeMap::new(), false, false)
+            .unwrap();
+        let tunnels: Vec<_> = validation
+            .missing_capabilities
+            .iter()
+            .filter(|request| request.capability.as_str() == "network")
+            .collect();
+        assert_eq!(tunnels.len(), 1, "{validation:#?}");
+        assert_eq!(tunnels[0].resource, "https://api.example.test:8443");
+        assert_eq!(tunnels[0].operations, ["tunnel"]);
+    }
+
+    fs::write(home.join("settings.yaml"), "network_policy: {mode: none}\n").unwrap();
+    let authorization = context
+        .authorize_workflow(WORKFLOW, BTreeMap::new(), None, true)
+        .unwrap();
+    assert_eq!(
+        authorization.status,
+        transist::WorkflowAuthorizationStatus::Blocked
+    );
+    assert!(!authorization.run_created);
+    assert!(authorization.policy.is_none());
+    assert!(authorization.policy_output.is_none());
+    assert!(
+        authorization.readiness.checks.iter().any(|check| {
+            check.status == ValidationStatus::Failed
+                && check.message.contains("managed_egress_invalid")
+                && check.message.contains(STEP)
+        }),
+        "{authorization:#?}"
+    );
+    assert!(!home.join("policy").exists());
+    assert!(context.runs_list().unwrap().is_empty());
+}
+
+#[test]
 fn authored_validation_reports_required_inputs_without_binding_them() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("home");

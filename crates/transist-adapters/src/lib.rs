@@ -136,6 +136,13 @@ pub(crate) use secrets::{
 };
 pub(crate) use timing::*;
 
+/// Check the built-in adapter and its local sandbox without opening a socket or spawning.
+pub fn managed_egress_available(kind: AdapterKind) -> bool {
+    cfg!(test)
+        && matches!(kind, AdapterKind::Process | AdapterKind::Mcp)
+        && filesystem_sandbox::managed_backend_available()
+}
+
 // Check the mode before parsing fields so a malformed managed policy is also denied early.
 fn managed_egress_requested(request: &ExecutionRequest) -> bool {
     request.policy["network"]["mode"].as_str() == Some("managed")

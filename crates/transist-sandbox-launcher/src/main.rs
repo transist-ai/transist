@@ -26,6 +26,13 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
+// Read by static validation without executing this file. Keep the protocol
+// marker in the binary even when release packaging strips debug symbols.
+#[cfg(target_env = "musl")]
+const PROTOCOL: &str = concat!("transist-managed-v1:musl:", env!("CARGO_PKG_VERSION"), ";");
+#[cfg(not(target_env = "musl"))]
+const PROTOCOL: &str = concat!("transist-managed-v1:gnu:", env!("CARGO_PKG_VERSION"), ";");
+
 const HELP: &str = "Internal Linux network sandbox launcher.\n\
 Usage: transist-sandbox-launcher --network-mode <none|loopback|managed> <uid> <gid> <program> [args...]\n\
 Must be invoked by the runtime inside a fresh private network and user namespace.\n\
@@ -39,7 +46,7 @@ fn informational_output(args: &[std::ffi::OsString]) -> Option<String> {
         return None;
     }
     match args[0].to_str()? {
-        "--help" | "-h" => Some(HELP.to_string()),
+        "--help" | "-h" => Some(format!("{HELP}\n{PROTOCOL}")),
         "--version" | "-V" => Some(format!(
             "transist-sandbox-launcher {}",
             env!("CARGO_PKG_VERSION")

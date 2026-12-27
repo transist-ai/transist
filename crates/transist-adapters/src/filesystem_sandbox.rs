@@ -20,7 +20,9 @@ use crate::paths::{
     RUNTIME_TEMP_DIR_METADATA_KEY, home_dir_from_run_root, runtime_temp_visible_root,
 };
 
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod managed;
+pub(crate) use managed::{ManagedSandbox, managed_backend_available, prepare_managed_sandbox};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod managed_handoff;
 
 const LINUX_SYSTEM_BIND_PATHS: &[&str] = &["/usr", "/bin", "/lib", "/lib64", "/sbin"];
@@ -209,7 +211,7 @@ impl SandboxPlan {
 enum LinuxNetworkMode {
     None,
     Loopback,
-    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     Managed,
 }
 
@@ -218,7 +220,7 @@ impl LinuxNetworkMode {
         match self {
             Self::None => "none",
             Self::Loopback => "loopback",
-            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             Self::Managed => "managed",
         }
     }
@@ -253,6 +255,9 @@ pub(crate) fn validate_sandbox_plan(
     network_policy: &NetworkPolicy,
     context: &SandboxContext,
 ) -> Result<SandboxPlan, String> {
+    if network_policy.mode == NetworkAccessMode::Managed {
+        return managed::validate(filesystem_policy, network_policy, context);
+    }
     build_sandbox_plan_with_mount_policy(
         find_backend(),
         filesystem_policy,
@@ -298,6 +303,24 @@ fn build_sandbox_plan_with_mount_policy(
         .validate_local()
         .map_err(|e| e.to_string())?;
     let backend = backend.ok_or_else(strict_local_sandbox_failure_message)?;
+    let canonical_context = validate_context(filesystem_policy, context)?;
+    match backend {
+        Backend::SandboxExec => {
+            build_sandbox_exec_plan(&canonical_context, filesystem_policy, network_policy)
+        }
+        Backend::Bwrap => build_bwrap_plan(
+            &canonical_context,
+            filesystem_policy,
+            network_policy,
+            runtime_mount_policy,
+        ),
+    }
+}
+
+fn validate_context(
+    filesystem_policy: &FilesystemPolicy,
+    context: &SandboxContext,
+) -> Result<CanonicalSandboxContext, String> {
     if workspace_mode_unsupported(filesystem_policy) {
         return Err(format!(
             "{FILESYSTEM_CUSTOM_MODE_UNSUPPORTED}: workspace_access.mode 'custom' is not supported"
@@ -322,17 +345,7 @@ fn build_sandbox_plan_with_mount_policy(
     // at the workspace or one of its ancestors.
     validate_external_grants_against_workspace(filesystem_policy, &canonical_workspace)?;
     validate_external_grants_against_protected_roots(filesystem_policy, &canonical_context)?;
-    match backend {
-        Backend::SandboxExec => {
-            build_sandbox_exec_plan(&canonical_context, filesystem_policy, network_policy)
-        }
-        Backend::Bwrap => build_bwrap_plan(
-            &canonical_context,
-            filesystem_policy,
-            network_policy,
-            runtime_mount_policy,
-        ),
-    }
+    Ok(canonical_context)
 }
 
 #[derive(Debug, Clone)]
@@ -858,6 +871,9 @@ fn build_bwrap_plan(
         NetworkAccessMode::Allowlist => {
             return Err(transist_protocol::network_policy::UnsupportedNetworkAllowlist.to_string());
         }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        NetworkAccessMode::Managed => Some(LinuxNetworkMode::Managed),
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
         NetworkAccessMode::Managed => {
             return Err(crate::MANAGED_EGRESS_UNAVAILABLE_MESSAGE.to_string());
         }
@@ -1425,7 +1441,15 @@ fn make_bwrap_command(
     args: &[String],
     plan: &SandboxPlan,
 ) -> Result<Command, String> {
-    let mut cmd = Command::new("bwrap");
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    let managed = plan.launcher_network_mode == Some(LinuxNetworkMode::Managed);
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    let managed = false;
+    let mut cmd = Command::new(if managed {
+        managed::bwrap_path().ok_or(crate::MANAGED_EGRESS_UNAVAILABLE_MESSAGE)?
+    } else {
+        "bwrap"
+    });
     for arg in &plan.bwrap_args {
         cmd.arg(arg);
     }
@@ -1438,6 +1462,9 @@ fn make_bwrap_command(
         None
     };
     if let Some(launcher) = &launcher {
+        if managed && !managed::matching_launcher(&launcher.launcher_path) {
+            return Err(crate::MANAGED_EGRESS_UNAVAILABLE_MESSAGE.to_string());
+        }
         let launcher_in_sandbox = PathBuf::from(BWRAP_NETWORK_LAUNCHER_PATH);
         cmd.arg("--ro-bind");
         cmd.arg(&launcher.launcher_path);
@@ -3110,11 +3137,22 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (context, _, _) = bwrap_context(tmp.path(), NetworkAccessMode::None);
         let workspace = context.workspace_dir.canonicalize().unwrap();
-        let canonical = CanonicalSandboxContext::new(&context, workspace.clone()).unwrap();
 
         // Keep all listeners live through both runs. IPv6 and UDP deliberately
         // use the broker port so a port-only exception cannot pass this test.
-        let broker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let network = NetworkPolicy {
+            mode: NetworkAccessMode::Managed,
+            allow_hosts: vec!["api.example.test".to_owned()],
+            allow_ports: vec![443],
+            tls_required: true,
+            ..NetworkPolicy::default()
+        };
+        let (plan, sandbox) =
+            prepare_managed_sandbox(&policy(WorkspaceAccessMode::ReadOnly), &network, &context)
+                .unwrap();
+        let broker = sandbox
+            .finish_probe(std::time::Instant::now() + Duration::from_secs(5))
+            .unwrap();
         let port = broker.local_addr().unwrap().port();
         let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let ipv6 = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).unwrap();
@@ -3126,17 +3164,6 @@ mod tests {
         udp.set_nonblocking(true).unwrap();
         unix.set_nonblocking(true).unwrap();
 
-        // SBPL accepts the host token "localhost", not an IPv4 literal.
-        // Require IPv4 TCP as well as the assigned port.
-        let network = format!(
-            "(deny network*)\n\
-             (deny system-socket (socket-domain AF_INET6))\n\
-             (deny mach-lookup (global-name \"com.apple.dnssd.service\"))\n\
-             (allow network-outbound (require-all (socket-domain AF_INET) (remote tcp \"localhost:{port}\")))\n"
-        );
-        let plan =
-            sandbox_exec_profile(&canonical, &policy(WorkspaceAccessMode::ReadOnly), &network)
-                .unwrap();
         let script = context.plugin_dir.join("probe.py");
         std::fs::write(&script, MANAGED_MACOS_PROBE).unwrap();
         let python = Path::new("/usr/bin/env");

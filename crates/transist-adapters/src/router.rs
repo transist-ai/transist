@@ -89,6 +89,12 @@ fn registered_kinds_label(kinds: &[AdapterKind]) -> String {
 }
 
 impl ExecutionPort for AdapterRouter {
+    fn supports_managed_execution(&self, kind: AdapterKind) -> bool {
+        self.adapters
+            .get(&kind)
+            .is_some_and(|adapter| adapter.supports_managed_execution(kind))
+    }
+
     fn capabilities(&self) -> AdapterCapabilities {
         AdapterCapabilities {
             actions: self
@@ -142,6 +148,12 @@ impl ExecutionPort for AdapterRouter {
 }
 
 impl PreflightPort for AdapterRouter {
+    fn supports_managed_preflight(&self, kind: AdapterKind) -> bool {
+        self.preflight_adapters
+            .get(&kind)
+            .is_some_and(|adapter| adapter.supports_managed_preflight(kind))
+    }
+
     fn validate_deferred_input(
         &self,
         invocation: &PreflightInvocation,
@@ -156,6 +168,20 @@ impl PreflightPort for AdapterRouter {
         let mut grouped = BTreeMap::<AdapterKind, Vec<PreflightInvocation>>::new();
         let mut checks = Vec::new();
         for invocation in invocations {
+            if crate::managed_egress_requested(&invocation.request)
+                && !self.supports_managed_preflight(invocation.request.adapter_kind)
+            {
+                checks.push(preflight_check(
+                    "managed_egress_unavailable",
+                    transist_core::PreflightStatus::Failed,
+                    vec![invocation.request.step.id.clone()],
+                    Some(invocation.request.adapter_kind.to_string()),
+                    None,
+                    Some(invocation.request.action.clone()),
+                    crate::MANAGED_EGRESS_UNAVAILABLE_MESSAGE.to_string(),
+                ));
+                continue;
+            }
             if let Some(check) = managed_egress_preflight_failure(&invocation.request) {
                 checks.push(check);
                 continue;
@@ -230,6 +256,24 @@ fn router_failure_result(
 mod tests {
     use super::*;
     use transist_storage_local::LocalActiveRecordStore;
+
+    #[test]
+    fn managed_preflight_requires_both_registered_host_ports() {
+        let empty = AdapterRouter::empty();
+        let router = AdapterRouter::with_builtin_adapters_and_preflight_probe_concurrency(
+            Arc::new(LocalActiveRecordStore),
+            1,
+        )
+        .unwrap();
+        for kind in [AdapterKind::Process, AdapterKind::Mcp, AdapterKind::Http] {
+            assert!(!empty.supports_managed_preflight(kind));
+            assert!(!empty.supports_managed_execution(kind));
+            let supported =
+                kind != AdapterKind::Http && crate::filesystem_sandbox::managed_backend_available();
+            assert_eq!(router.supports_managed_preflight(kind), supported);
+            assert_eq!(router.supports_managed_execution(kind), supported);
+        }
+    }
 
     #[test]
     fn builtin_router_rejects_invalid_preflight_concurrency_before_registration() {

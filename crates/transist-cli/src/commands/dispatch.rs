@@ -2542,10 +2542,7 @@ pub(crate) fn readiness_authorization_available(report: &Value) -> bool {
         })
         .all(|check| {
             check["status"].as_str() == Some("failed")
-                && matches!(
-                    check["code"].as_str(),
-                    Some("run_policy" | "step_policy" | "capability_not_granted")
-                )
+                && check["code"].as_str() == Some("capability_not_granted")
         });
 
     report["status"] != "ready" && missing && only_authority_blockers

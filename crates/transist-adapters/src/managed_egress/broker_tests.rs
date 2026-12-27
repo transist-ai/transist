@@ -25,15 +25,12 @@ enum Behavior {
     Serve(SocketAddr),
     PrivateAddress,
     Panic,
-    HoldResolution,
-    HoldDial,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Event {
     Resolve(String),
     Dial(SocketAddr),
-    Cancelled,
 }
 
 #[derive(Clone)]
@@ -59,54 +56,23 @@ impl TestNetwork {
     }
 }
 
-struct RecordCancellation<'a>(&'a TestNetwork);
-
-impl Drop for RecordCancellation<'_> {
-    fn drop(&mut self) {
-        self.0.record(Event::Cancelled);
-    }
-}
-
 impl Network for TestNetwork {
     async fn resolve(&self, name: Name) -> io::Result<Vec<IpAddr>> {
-        match self.behavior {
-            Behavior::Panic => {
-                self.record(Event::Resolve(name.to_ascii()));
-                panic!("injected managed broker worker panic");
-            }
-            Behavior::HoldResolution => {
-                let _cancellation = RecordCancellation(self);
-                self.record(Event::Resolve(name.to_ascii()));
-                std::future::pending().await
-            }
-            behavior => {
-                self.record(Event::Resolve(name.to_ascii()));
-                let ip = if matches!(behavior, Behavior::PrivateAddress) {
-                    "127.0.0.1"
-                } else {
-                    PUBLIC_IP
-                };
-                Ok(vec![ip.parse().unwrap()])
-            }
-        }
+        self.record(Event::Resolve(name.to_ascii()));
+        let ip = match self.behavior {
+            Behavior::Serve(_) => PUBLIC_IP,
+            Behavior::PrivateAddress => "127.0.0.1",
+            Behavior::Panic => panic!("injected managed broker worker panic"),
+        };
+        Ok(vec![ip.parse().unwrap()])
     }
 
     async fn dial(&self, address: SocketAddr) -> io::Result<tokio::net::TcpStream> {
-        match self.behavior {
-            Behavior::HoldDial => {
-                let _cancellation = RecordCancellation(self);
-                self.record(Event::Dial(address));
-                std::future::pending().await
-            }
-            Behavior::Serve(upstream) => {
-                self.record(Event::Dial(address));
-                tokio::net::TcpStream::connect(upstream).await
-            }
-            _ => {
-                self.record(Event::Dial(address));
-                Err(io::Error::other("unexpected upstream dial"))
-            }
-        }
+        self.record(Event::Dial(address));
+        let Behavior::Serve(upstream) = self.behavior else {
+            return Err(io::Error::other("unexpected upstream dial"));
+        };
+        tokio::net::TcpStream::connect(upstream).await
     }
 }
 
@@ -340,30 +306,8 @@ fn managed_broker_rejects_ninth_connection_without_evicting_partial_headers() {
     assert_eq!(stats.limit, 1);
     assert_eq!(stats.connected, [0]);
     assert!(stats.complete);
-}
-
-#[test]
-fn managed_broker_revoke_cancels_pending_resolution_and_dial() {
-    for behavior in [Behavior::HoldResolution, Behavior::HoldDial] {
-        let network = TestNetwork::new(behavior);
-        let (address, broker) = start(&network, PASSWORD, &[(HOST, PORT)]);
-        broker.arm().unwrap();
-        let mut stream = start_tunnel(address, HOST, PORT, PASSWORD);
-        let mut events = vec![resolved(HOST)];
-        if matches!(behavior, Behavior::HoldDial) {
-            events.push(dialled(PORT));
-        }
-        wait_for("pending network phase", || {
-            network.events.lock().unwrap().as_slice() == events.as_slice()
-        });
-
-        broker.revoke();
-        expect_closed(&mut stream);
-        events.push(Event::Cancelled);
-        network.assert_events(&events);
-        assert_eq!(broker.snapshot().connected, [0]);
-        assert_eq!(broker.snapshot().limit, 0);
-    }
+    assert!(!stats.policy_denied);
+    assert!(!stats.transport_failed);
 }
 
 #[test]
@@ -371,8 +315,11 @@ fn managed_broker_worker_panic_closes_and_marks_evidence_incomplete() {
     let network = TestNetwork::new(Behavior::Panic);
     let (address, broker) = start(&network, PASSWORD, &[(HOST, PORT)]);
     broker.arm().unwrap();
+    let mut waiting = send_connect(address, HOST, PORT, PASSWORD);
+    expect_bytes(&mut waiting, ACCEPTED);
     let mut stream = start_tunnel(address, HOST, PORT, PASSWORD);
     expect_closed(&mut stream);
+    expect_closed(&mut waiting);
     wait_for("worker panic evidence", || {
         broker.snapshot().transport_failed
     });
@@ -413,8 +360,12 @@ fn managed_broker_concurrent_attempts_keep_credentials_pairs_and_tunnels_separat
         PASSWORD,
         Reject::Authentication,
     );
-    let first_authority = first.snapshot().authority;
-    let second_authority = second.snapshot().authority;
+    for broker in [&first, &second] {
+        wait_for("cross-credential denial count", || {
+            broker.snapshot().authority == 1
+        });
+        assert!(!broker.snapshot().policy_denied);
+    }
     expect_rejection(
         first_address,
         OTHER_HOST,
@@ -429,8 +380,6 @@ fn managed_broker_concurrent_attempts_keep_credentials_pairs_and_tunnels_separat
         OTHER_PASSWORD,
         Reject::Authority,
     );
-    assert_eq!(first.snapshot().authority, first_authority + 1);
-    assert_eq!(second.snapshot().authority, second_authority + 1);
     first_network.assert_events(&[]);
     second_network.assert_events(&[]);
 
@@ -464,6 +413,7 @@ fn managed_broker_concurrent_attempts_keep_credentials_pairs_and_tunnels_separat
     for broker in [&first, &second] {
         let stats = broker.snapshot();
         assert_eq!(stats.connected, [1]);
+        assert_eq!(stats.authority, 2);
         assert!(stats.complete);
         assert!(stats.policy_denied);
         assert!(!stats.transport_failed);

@@ -664,6 +664,7 @@ impl RuntimeKernel {
                             &decision_payload,
                         )?;
                         let decision = managed_egress::check_decision(
+                            &self.services,
                             step,
                             &prepared.request.requested_capabilities,
                             decision,

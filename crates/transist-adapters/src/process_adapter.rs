@@ -5,6 +5,10 @@ use crate::process_runtime::HandshakeReceiveError;
 use crate::*;
 
 impl ExecutionPort for ProcessAdapter {
+    fn supports_managed_execution(&self, kind: AdapterKind) -> bool {
+        kind == AdapterKind::Process && managed_egress_available(kind)
+    }
+
     fn capabilities(&self) -> AdapterCapabilities {
         AdapterCapabilities {
             actions: vec!["process".to_string()],
@@ -513,6 +517,10 @@ fn truncate_diagnostic_preview(value: &str, limit: usize) -> String {
 }
 
 impl PreflightPort for ProcessAdapter {
+    fn supports_managed_preflight(&self, kind: AdapterKind) -> bool {
+        kind == AdapterKind::Process && managed_egress_available(kind)
+    }
+
     fn validate_deferred_input(
         &self,
         invocation: &PreflightInvocation,

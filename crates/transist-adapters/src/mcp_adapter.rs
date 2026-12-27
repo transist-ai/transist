@@ -4,6 +4,10 @@
 use crate::*;
 
 impl ExecutionPort for McpAdapter {
+    fn supports_managed_execution(&self, kind: AdapterKind) -> bool {
+        kind == AdapterKind::Mcp && managed_egress_available(kind)
+    }
+
     fn capabilities(&self) -> AdapterCapabilities {
         AdapterCapabilities {
             actions: vec!["mcp".to_string()],
@@ -427,6 +431,10 @@ fn mcp_failure_or_cancelled(
 }
 
 impl PreflightPort for McpAdapter {
+    fn supports_managed_preflight(&self, kind: AdapterKind) -> bool {
+        kind == AdapterKind::Mcp && managed_egress_available(kind)
+    }
+
     fn validate_deferred_input(
         &self,
         invocation: &PreflightInvocation,

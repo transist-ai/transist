@@ -10,13 +10,14 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
+use std::net::TcpListener;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::process::Child;
+use std::process::{Child, Command};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tempfile::{Builder, TempDir};
 use transist_core::ports::PreflightInvocation;
 use transist_core::{PreflightCheck, PreflightStatus};
@@ -27,15 +28,16 @@ use transist_prerequisites::{
 };
 use transist_protocol::{ExecutionRequest, NetworkAccessMode};
 
+use crate::filesystem_sandbox::{ManagedSandbox, prepare_managed_sandbox};
 use crate::paths::RUNTIME_TEMP_DIR_METADATA_KEY;
 use crate::paths::home_dir_from_run_root;
 use crate::plugin_loader::load_plugin_from_request;
 use crate::{
     MANAGED_EGRESS_UNAVAILABLE, MANAGED_EGRESS_UNAVAILABLE_MESSAGE, SandboxPlan,
-    build_sandbox_plan, filesystem_policy_from_request, managed_egress_requested,
-    network_policy_from_request, project_action_input, sandbox_context_from_request,
-    strict_filesystem_policy_requested, strict_local_policy_requested,
-    strict_local_sandbox_backend_label,
+    build_sandbox_plan, filesystem_policy_from_request, managed_egress_available,
+    managed_egress_requested, network_policy_from_request, project_action_input,
+    sandbox_context_from_request, strict_filesystem_policy_requested,
+    strict_local_policy_requested, strict_local_sandbox_backend_label,
 };
 
 const PREFLIGHT_PROBE_CONCURRENCY_ENV: &str = "TRANSIST_PREFLIGHT_PROBE_CONCURRENCY";
@@ -157,17 +159,38 @@ impl Drop for RuntimeTempRoot {
 
 pub(crate) struct PreparedLocalPreflightProbe {
     pub(crate) group: PreflightProbeGroup,
+    pub(crate) managed: Option<ManagedSandbox>,
     pub(crate) private: PrivatePreflightRequest,
     pub(crate) sandbox_plan: SandboxPlan,
 }
 
 pub(crate) struct PreflightChildGuard {
     child: Arc<Mutex<Child>>,
+    // Keep this port reserved until Drop has torn down the child process group.
+    _closed_listener: Option<TcpListener>,
 }
 
 impl PreflightChildGuard {
     pub(crate) fn new(child: Arc<Mutex<Child>>) -> Self {
-        Self { child }
+        Self {
+            child,
+            _closed_listener: None,
+        }
+    }
+
+    /// Completes sandbox setup and reserves the listener without serving it.
+    fn finish_managed_setup(
+        &mut self,
+        managed: Option<&ManagedSandbox>,
+        deadline: Instant,
+    ) -> Result<()> {
+        self._closed_listener = managed
+            .map(|sandbox| sandbox.finish_probe(deadline))
+            .transpose()
+            .map_err(|error| {
+                anyhow!("failed completing managed preflight sandbox setup: {error}")
+            })?;
+        Ok(())
     }
 }
 
@@ -188,7 +211,9 @@ enum PreparedLocalPreflightOutcome {
 fn prepare_local_preflight_probe(
     group: PreflightProbeGroup,
 ) -> Result<PreparedLocalPreflightOutcome> {
-    if managed_egress_requested(&group.target.request) {
+    if managed_egress_requested(&group.target.request)
+        && !managed_egress_available(group.target.request.adapter_kind)
+    {
         return Ok(PreparedLocalPreflightOutcome::Check(
             managed_egress_group_failure(&group),
         ));
@@ -218,25 +243,62 @@ fn prepare_local_preflight_probe(
         }
     };
     let sandbox_context = sandbox_context_from_request(request, &group.target.plugin_dir);
-    let sandbox_plan =
-        match build_sandbox_plan(&filesystem_policy, &network_policy, &sandbox_context) {
-            Ok(plan) => plan,
-            Err(error) => {
-                return Ok(PreparedLocalPreflightOutcome::Check(preflight_group_check(
-                    &group,
-                    "adapter_handshake",
-                    PreflightStatus::Failed,
-                    error,
-                )));
-            }
-        };
+    let plan = if network_policy.mode == NetworkAccessMode::Managed {
+        prepare_managed_sandbox(&filesystem_policy, &network_policy, &sandbox_context)
+            .map(|(plan, managed)| (plan, Some(managed)))
+    } else {
+        build_sandbox_plan(&filesystem_policy, &network_policy, &sandbox_context)
+            .map(|plan| (plan, None))
+    };
+    let (sandbox_plan, managed) = match plan {
+        Ok(plan) => plan,
+        Err(error) => {
+            return Ok(PreparedLocalPreflightOutcome::Check(preflight_group_check(
+                &group,
+                "adapter_handshake",
+                PreflightStatus::Failed,
+                error,
+            )));
+        }
+    };
     Ok(PreparedLocalPreflightOutcome::Ready(Box::new(
         PreparedLocalPreflightProbe {
             group,
+            managed,
             private,
             sandbox_plan,
         },
     )))
+}
+
+fn is_proxy_env_name(name: &OsStr) -> bool {
+    let name = name.as_encoded_bytes();
+    name[name.len().saturating_sub(6)..].eq_ignore_ascii_case(b"_proxy")
+}
+
+fn declares_proxy_env(entrypoint: &PluginEntrypoint) -> bool {
+    match entrypoint {
+        PluginEntrypoint::Process { env, .. } | PluginEntrypoint::Mcp { env, .. } => {
+            env.keys().any(|name| is_proxy_env_name(OsStr::new(name)))
+        }
+        _ => false,
+    }
+}
+
+/// Removes inherited or explicitly propagated proxy variables from the probe child.
+fn strip_probe_proxy_env(command: &mut Command) {
+    let explicit_names: Vec<_> = command
+        .get_envs()
+        .map(|(name, _)| name)
+        .filter(|name| is_proxy_env_name(name))
+        .map(OsStr::to_os_string)
+        .collect();
+    for (name, _) in std::env::vars_os().filter(|(name, _)| is_proxy_env_name(name)) {
+        command.env_remove(name);
+    }
+    for name in explicit_names {
+        command.env_remove(name);
+    }
 }
 
 pub(crate) fn run_local_preflight_probe_groups(
@@ -264,8 +326,11 @@ pub(crate) fn run_local_preflight_probe_groups(
                 run_prepared_probe_batch(&mut eligible, concurrency, adapter_kind, &mut results)?;
                 results[slot] = Some(check);
             }
+            // Managed preparation already reserves a socket. Run it in this
+            // slot so waiting groups never accumulate open listeners.
             PreparedLocalPreflightOutcome::Ready(probe)
-                if probe.sandbox_plan.preflight_concurrency_eligible() =>
+                if probe.managed.is_none()
+                    && probe.sandbox_plan.preflight_concurrency_eligible() =>
             {
                 eligible.push((slot, *probe));
             }
@@ -979,6 +1044,15 @@ fn validate_static_preflight_target_with_catalog(
         catalog,
         deferred_paths,
     )?;
+    if managed_egress_requested(&target.request) && declares_proxy_env(&target.manifest.entrypoint)
+    {
+        return Err(Box::new(preflight_check_for_request(
+            &target.request,
+            "managed_egress_invalid",
+            PreflightStatus::Failed,
+            "managed egress entrypoints cannot declare *_proxy environment variables",
+        )));
+    }
     let group = PreflightProbeGroup {
         step_ids: vec![target.request.step.id.clone()],
         target: target.clone(),
@@ -1083,18 +1157,20 @@ pub fn validate_deferred_preflight_input(
     )
 }
 
-/// Rejects a managed request before plugin validation or probing.
+/// Rejects managed requests on unsupported adapters or hosts before plugin validation or probing.
 pub(crate) fn managed_egress_preflight_failure(
     request: &ExecutionRequest,
 ) -> Option<PreflightCheck> {
-    managed_egress_requested(request).then(|| {
-        preflight_check_for_request(
-            request,
-            MANAGED_EGRESS_UNAVAILABLE,
-            PreflightStatus::Failed,
-            MANAGED_EGRESS_UNAVAILABLE_MESSAGE,
-        )
-    })
+    (managed_egress_requested(request) && !managed_egress_available(request.adapter_kind)).then(
+        || {
+            preflight_check_for_request(
+                request,
+                MANAGED_EGRESS_UNAVAILABLE,
+                PreflightStatus::Failed,
+                MANAGED_EGRESS_UNAVAILABLE_MESSAGE,
+            )
+        },
+    )
 }
 
 fn managed_egress_group_failure(group: &PreflightProbeGroup) -> PreflightCheck {
@@ -1344,7 +1420,7 @@ pub(crate) fn filesystem_policy_static_check(
 /// Validates network sandbox construction without creating a staging area.
 pub(crate) fn network_policy_static_check(group: &PreflightProbeGroup) -> Option<PreflightCheck> {
     let request = &group.target.request;
-    if managed_egress_requested(request) {
+    if managed_egress_requested(request) && !managed_egress_available(request.adapter_kind) {
         return Some(managed_egress_group_failure(group));
     }
     if request.adapter_kind == AdapterKind::Http
@@ -1369,7 +1445,11 @@ pub(crate) fn network_policy_static_check(group: &PreflightProbeGroup) -> Option
         Err(error) => {
             return Some(preflight_group_check(
                 group,
-                "network_egress_boundary",
+                if managed_egress_requested(request) {
+                    "managed_egress_invalid"
+                } else {
+                    "network_egress_boundary"
+                },
                 PreflightStatus::Failed,
                 error,
             ));
@@ -1380,7 +1460,7 @@ pub(crate) fn network_policy_static_check(group: &PreflightProbeGroup) -> Option
         NetworkAccessMode::None => "none",
         NetworkAccessMode::Loopback => "loopback",
         NetworkAccessMode::Allowlist => "allowlist",
-        NetworkAccessMode::Managed => return Some(managed_egress_group_failure(group)),
+        NetworkAccessMode::Managed => "managed",
     };
     let filesystem_policy = filesystem_policy_from_request(request)
         .ok()
@@ -1484,6 +1564,15 @@ fn scope_prerequisite_checks(
 
 #[cfg(test)]
 mod handshake_diagnostics;
+
+#[cfg(all(
+    test,
+    any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "linux", target_arch = "x86_64"),
+    ),
+))]
+mod managed_tests;
 
 #[cfg(test)]
 mod tests {
