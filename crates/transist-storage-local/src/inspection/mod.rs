@@ -29,8 +29,8 @@ pub use cache::{
 };
 pub use evidence::{
     EvidenceReadCode, EvidenceReadError, EvidenceReadSource, ExecutionReadIssue,
-    RecordedTransferDispatch, RunEvidenceRead, SavedRecordingFlags, TransferFileIssue,
-    TransferFileIssueCode, TransferFileScan,
+    ManagedAttemptRead, ManagedEgressScan, RecordedTransferDispatch, RunEvidenceRead,
+    SavedRecordingFlags, TransferFileIssue, TransferFileIssueCode, TransferFileScan,
 };
 
 /// Persisted blob family exposed through inspection queries.

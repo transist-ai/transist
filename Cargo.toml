@@ -44,6 +44,7 @@ criterion = { version = "0.8", features = ["html_reports"] }
 ctrlc = "3.4"
 dialoguer = "0.12"
 ed25519-dalek = "3.0"
+getrandom = "0.4"
 hex = "0.4"
 hickory-resolver = "0.25.2"
 hostname = "0.4"

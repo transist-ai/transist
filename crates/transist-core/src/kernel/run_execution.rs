@@ -570,6 +570,7 @@ enum LoadedInvokeSecretResolution {
 }
 
 struct LoadedInvokeDispatched {
+    managed: Option<crate::ports::ManagedEgressEvidence>,
     request: ExecutionRequest,
     result: ExecutionResult,
     staging: Box<dyn InvocationStagingPort>,
@@ -584,12 +585,14 @@ struct LoadedStepExecution {
 
 #[derive(Default)]
 struct LoadedResultValidationMetadata {
+    managed: Option<crate::ports::ManagedEgressEvidence>,
     filesystem_denial: Option<crate::filesystem_policy::FilesystemDenial>,
     trusted_result_file_mismatch: Option<String>,
     sandbox_failure: Option<serde_json::Value>,
 }
 
 struct LoadedInvokeResultValidationInput<'a> {
+    managed: Option<crate::ports::ManagedEgressEvidence>,
     request: &'a ExecutionRequest,
     result: ExecutionResult,
     workspace_root: &'a Path,
@@ -2907,6 +2910,7 @@ impl RuntimeKernel {
         if needs_validation {
             if let Some(request) = step_state.last_request.as_ref() {
                 match self.validate_loaded_invoke_result(LoadedInvokeResultValidationInput {
+                    managed: None,
                     request,
                     result,
                     workspace_root: paths.repo_root,
@@ -2961,6 +2965,7 @@ impl RuntimeKernel {
             step_state.last_request.as_ref(),
             persisted_record,
             &mut result,
+            validation.managed.as_ref(),
         )?;
         if dispatch_outcome == DispatchOutcome::Dispatched {
             self.append_external_transfer_evidence(
@@ -3189,6 +3194,7 @@ impl RuntimeKernel {
         match self.stage_and_execute_loaded_invoke(&authorized, secret_values, paths) {
             LoadedInvokeAdapterResult::Dispatched(dispatched) => {
                 let LoadedInvokeDispatched {
+                    managed,
                     request,
                     result,
                     staging,
@@ -3196,6 +3202,7 @@ impl RuntimeKernel {
                 } = *dispatched;
                 let validated =
                     self.validate_loaded_invoke_result(LoadedInvokeResultValidationInput {
+                        managed,
                         request: &request,
                         result,
                         workspace_root: paths.repo_root,
@@ -3608,7 +3615,7 @@ impl RuntimeKernel {
         let mut adapter_request = authorized.request.clone();
         let mut redaction_values = secret_values.values().cloned().collect::<Vec<_>>();
         redaction_values.extend(staging.transient_redaction_values());
-        let redactor = Redactor::from_secrets(redaction_values.iter().map(String::as_str));
+        let mut redactor = Redactor::from_secrets(redaction_values.iter().map(String::as_str));
         if let Err(error) =
             self.stage_request_documents(staging.as_ref(), &mut adapter_request, paths.home_dir)
         {
@@ -3658,8 +3665,16 @@ impl RuntimeKernel {
             secret_values,
             remote_secret_policy: authorized.remote_secret_policy,
         };
-        match self.services.execution.execute_step(&invocation) {
+        let mut managed = None;
+        match managed_egress::dispatch(
+            self.services.execution.as_ref(),
+            &authorized.request,
+            &invocation,
+            &mut redactor,
+            &mut managed,
+        ) {
             Ok(result) => LoadedInvokeAdapterResult::Dispatched(Box::new(LoadedInvokeDispatched {
+                managed,
                 request: adapter_request,
                 result,
                 staging,
@@ -3684,6 +3699,7 @@ impl RuntimeKernel {
             .filter(|value| value.is_object())
             .cloned();
         let mut metadata = LoadedResultValidationMetadata {
+            managed: input.managed,
             sandbox_failure,
             ..Default::default()
         };
@@ -5158,6 +5174,7 @@ impl RuntimeKernel {
         request: Option<&ExecutionRequest>,
         record: &PersistedRunRecord,
         result: &mut ExecutionResult,
+        managed: Option<&crate::ports::ManagedEgressEvidence>,
     ) -> Result<()> {
         let Some(request) = request else {
             return Ok(());
@@ -5284,6 +5301,9 @@ impl RuntimeKernel {
                 serde_json::Value::from(result.metrics_validation_errors),
             ),
         ]);
+        if let Some(managed) = managed {
+            payload.insert("managed_egress".to_string(), serde_json::to_value(managed)?);
+        }
         if let Some(plugin_id) = plugin_id {
             payload.insert(
                 "plugin_id".to_string(),
@@ -5347,9 +5367,10 @@ impl RuntimeKernel {
             );
         }
 
-        let payload = serde_json::Value::Object(payload);
-        let body =
-            serde_json::to_vec_pretty(&payload).context("serialize runtime invoke evidence")?;
+        // Hash exactly what ArtifactPort writes, including nested map ordering.
+        let payload = KernelValue::from_json(serde_json::Value::Object(payload));
+        let body = serde_json::to_vec_pretty(&serde_json::Value::from(payload.clone()))
+            .context("serialize runtime invoke evidence")?;
         let path = self
             .services
             .artifacts
@@ -5358,7 +5379,7 @@ impl RuntimeKernel {
                 step_id: result.step_id.clone(),
                 execution: result.execution,
                 logical_path: "evidence/transist_runtime_invoke_evidence.json".to_string(),
-                payload: payload.into(),
+                payload,
             })?;
         result.evidence.push(FileRef {
             path: path.display().to_string(),

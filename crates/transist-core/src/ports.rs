@@ -16,6 +16,11 @@ use transist_protocol::{
 #[path = "ports/active_record.rs"]
 mod active_record;
 pub use active_record::{ActiveRecordPort, ActiveRecordWrite};
+mod managed_egress;
+pub use managed_egress::{
+    ManagedBackend, ManagedDenials, ManagedEgressEvidence, ManagedEgressPermit,
+    ManagedExecutionResult, ManagedPairCount,
+};
 
 /// Borrowed run identifier used by observer hooks.
 pub type RunId = str;
@@ -569,6 +574,16 @@ pub trait ExecutionPort: Send + Sync {
     fn capabilities(&self) -> AdapterCapabilities;
     /// Executes one prepared step invocation and returns the normalized result.
     fn execute_step(&self, invocation: &ExecutionInvocation) -> Result<ExecutionResult>;
+    /// Consume kernel authority for one attempt and return independent host evidence.
+    /// A host without this boundary must never fall back to ordinary execution.
+    fn execute_managed_step(
+        &self,
+        _invocation: &ExecutionInvocation,
+        _permit: ManagedEgressPermit,
+    ) -> Result<ManagedExecutionResult> {
+        anyhow::bail!("managed_egress_unavailable: host does not support managed execution")
+    }
+
     /// Attempts to cancel an in-flight execution previously started by this port.
     fn cancel_step(&self, request: &ExecutionCancelRequest) -> Result<ExecutionCancelResult>;
 }

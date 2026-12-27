@@ -19,7 +19,9 @@ use std::sync::Arc;
 use transist_core::{PersistedRunRecord, RunProvenanceRecord, StepExecutionRecord};
 use transist_protocol::{IdentifierKind, Recipe, validate_identifier};
 
+mod managed_egress;
 mod transfers;
+pub use managed_egress::{ManagedAttemptRead, ManagedEgressScan};
 pub use transfers::{
     RecordedTransferDispatch, TransferFileIssue, TransferFileIssueCode, TransferFileScan,
 };
@@ -422,6 +424,8 @@ fn read_step_executions(
     records
 }
 
+#[cfg(test)]
+mod managed_egress_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

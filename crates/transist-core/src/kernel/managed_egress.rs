@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Network authority that must be fixed before binding any child inputs.
 
-use crate::ports::PolicyDecision;
+use crate::Redactor;
+use crate::ports::{
+    ExecutionInvocation, ExecutionPort, ManagedEgressEvidence, ManagedEgressPermit, PolicyDecision,
+};
 use anyhow::{Context, Result, bail};
+use std::sync::{Arc, OnceLock};
 use transist_protocol::{
-    AdapterKind, CapabilityName, CapabilityRequest, KernelValue, NetworkAccessMode, NetworkPolicy,
-    NetworkPolicySource, Recipe, RecipeStep, StepExecutionDescriptor,
+    AdapterKind, CapabilityName, CapabilityRequest, ExecutionRequest, ExecutionResult, KernelValue,
+    NetworkAccessMode, NetworkPolicy, NetworkPolicySource, Recipe, RecipeStep,
+    StepExecutionDescriptor,
 };
 
 /// Detect a fresh declaration even under a partially resolved module call.
@@ -15,6 +20,80 @@ pub(super) fn needs_settings(recipe: &Recipe) -> bool {
             && step.network_policy.as_ref().is_some_and(|p| p.mode == NetworkAccessMode::Managed))
             || matches!(&step.execution, StepExecutionDescriptor::Subflow { recipe } if needs_settings(recipe))
     })
+}
+
+/// Cross the host boundary only after the caller has checked grant, secret
+/// delivery and the exact staged document revisions. Staging may change paths
+/// but cannot change the approved network authority or attempt identity.
+pub(super) fn dispatch(
+    host: &dyn ExecutionPort,
+    approved: &ExecutionRequest,
+    invocation: &ExecutionInvocation,
+    redactor: &mut Redactor,
+    evidence: &mut Option<ManagedEgressEvidence>,
+) -> Result<ExecutionResult> {
+    let request = &invocation.request;
+    let network = &approved.policy["network"];
+    if network["mode"] != "managed" {
+        return host.execute_step(invocation);
+    }
+    let policy: NetworkPolicy = serde_json::from_value(network.clone())?;
+    let pairs = policy.managed_pairs();
+    if pairs.is_empty()
+        || !matches!(
+            approved.adapter_kind,
+            AdapterKind::Process | AdapterKind::Mcp
+        )
+        || network["source"] != "step"
+        || approved.invoke_id != request.invoke_id
+        || approved.adapter_kind != request.adapter_kind
+        || approved.requested_capabilities != request.requested_capabilities
+        || network != &request.policy["network"]
+        || !host.supports_managed_execution(request.adapter_kind)
+    {
+        bail!("managed_egress_unavailable: managed invocation no longer matches authorization");
+    }
+    let url = Arc::new(OnceLock::new());
+    let permit = ManagedEgressPermit::mint(approved, pairs.clone(), url.clone())?;
+    redactor.register(permit.password());
+    // Redactor also registers padded and unpadded Basic encodings.
+    redactor.register(&format!("transist:{}", permit.password()));
+    let response = host.execute_managed_step(invocation, permit);
+    if let Some(url) = url.get() {
+        redactor.register(url);
+    }
+    let response = response?;
+    if response
+        .evidence
+        .connected_by_pair
+        .iter()
+        .map(|count| (&count.host, count.port))
+        .ne(pairs.iter().map(|(host, port)| (host, *port)))
+    {
+        bail!("managed host returned evidence for different destinations");
+    }
+    *evidence = Some(response.evidence);
+    let mut result = response.result;
+    if result.invoke_id != approved.invoke_id
+        || result.run_id != approved.run_id
+        || result.step_id != approved.step.id
+        || result.execution != approved.step.execution
+        || result.artifacts.iter().chain(&result.evidence).any(|file| {
+            // Staging checks each relative name. Its private directory is
+            // itself a redaction value, so do not scan the absolute path.
+            std::path::Path::new(&file.path)
+                .file_name()
+                .is_some_and(|name| name == "transist_runtime_invoke_evidence.json")
+        })
+    {
+        return Ok(super::execution_failed_result(
+            approved,
+            "invalid managed invoke response".into(),
+        ));
+    }
+    // Redact before extracting diagnostics, sandbox events or any output keys.
+    redactor.redact_execution_result(&mut result);
+    Ok(result)
 }
 
 /// Check every scope, including cleanup and children with deferred inputs.

@@ -6,6 +6,8 @@ use transist_protocol::{
     NetworkPolicySource, ProviderKind, RecipeCleanupStep,
 };
 
+mod managed_evidence;
+
 const UNSUPPORTED: &str = "network_allowlist_unsupported";
 
 fn write_network_default(home: &Path, mode: &str) {

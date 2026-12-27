@@ -428,6 +428,13 @@ This contract protects the local runtime behavior that must not drift silently w
   `managed` is an explicit request for brokered tunnels. A network `connect`
   or `redirect` grant cannot authorize a `tunnel`. If the managed backend is
   unavailable, reject the request before launch or authorization writes.
+  The kernel checks the pinned pairs, current allowlist grants, secret delivery
+  and exact document review before it issues a one-use managed execution permit.
+  The permit binds the invoke ID, adapter and destinations. Each retry, cleanup
+  or replayed invoke needs a fresh permit and credential. Neither is serialized.
+  The ordinary execution port must reject managed requests. The host returns
+  broker counters separately from plugin output. The kernel saves these counters
+  in runtime invoke evidence regardless of external-transfer recording mode.
 - **Invocation Metadata Identity**: The private `TRANSIST_RUNTIME_METADATA_FILE`
   JSON includes additive `run: {id: ...}` copied exactly from the owning
   `ExecutionRequest.run_id`. Contained runs expose their current child identity;

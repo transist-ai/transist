@@ -509,6 +509,12 @@ Exports read-only evidence for the selected run and its validated descendants.
 - `--format json` returns the selected run's `provenance`, the rendered
   `markdown`, and `run_tree_transfer_summary`. The latter matches
   [`runs show --transfers`](#run-tree-transfer-report) exactly.
+- The optional `managed_egress_summary` counts upstream TCP connections and
+  denials across managed attempts, including retries and cleanup. The report
+  lists verified counts by host and port, with gaps for missing or incomplete
+  evidence. When `completeness` is `partial`, `total_connections` is `null`.
+  `verified_connections` includes only attempts with complete evidence.
+  Disabling external-transfer recording does not disable these counters.
 - An unreadable child can yield a partial export. The Markdown marks its gate
   evidence as unavailable. An unusable selected run or selected provenance
   fails the export. Failure to verify a required signed receipt also fails

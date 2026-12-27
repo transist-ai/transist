@@ -66,7 +66,7 @@ impl RunTreeTransferSummary {
     }
 }
 
-fn label(value: impl Serialize) -> String {
+pub(super) fn label(value: impl Serialize) -> String {
     serde_json::to_string(&value)
         .expect("transfer report enums serialize as strings")
         .trim_matches('"')

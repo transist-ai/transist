@@ -7,12 +7,23 @@ use transist_protocol::ExecutionResult;
 const REDACTED: &str = "[REDACTED]";
 
 /// Redacts known secret values from raw text and structured JSON payloads.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Redactor {
     patterns: Vec<String>,
 }
 
+impl std::fmt::Debug for Redactor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Redactor").finish_non_exhaustive()
+    }
+}
+
 impl Redactor {
+    pub(crate) fn register(&mut self, secret: &str) {
+        self.patterns.extend(Self::from_secrets([secret]).patterns);
+        self.patterns.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    }
+
     /// Constructs a redactor from secret values.
     ///
     /// Secrets are normalized by dropping empty values, de-duplicating, and
