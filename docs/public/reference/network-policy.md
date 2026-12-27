@@ -62,6 +62,11 @@ over 64 KiB. It looks up the absolute name, checks all A and AAAA answers,
 and connects once to the first checked address. Any local or special-purpose
 answer blocks the tunnel. Clients must verify the server certificate.
 
+Each attempt has its own broker. It accepts up to eight connections at once.
+Headers, ClientHello, DNS and connect each have a five-second limit. An idle
+tunnel closes after 30 seconds. An earlier action deadline takes priority.
+The broker stays closed during discovery and shuts down before child teardown.
+
 ## Resolution
 
 - `mode` uses whole-policy replacement: step -> workflow/module -> global -> builtin.
