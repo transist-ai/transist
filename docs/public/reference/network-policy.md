@@ -21,6 +21,12 @@ Global home defaults live under `<home>/settings.yaml` as `network_policy:`.
 
 ## Managed destinations
 
+Use `managed` when a local action needs to reach specific HTTPS destinations.
+The OS blocks direct external connections. A runtime proxy (the broker) checks
+each new tunnel for the action and its children.
+
+### Declare and review the destinations
+
 Declare managed destinations directly on a `process` or `mcp` invoke.
 This includes module and cleanup invokes. Do not set `managed` on HTTP,
 control steps, module calls, profiles, workflows or home defaults.
@@ -33,10 +39,11 @@ network: {mode: managed, allow_hosts: [api.example.com], allow_ports: [443], tls
 List 1–32 unique lowercase ASCII DNS names and 1–8 unique ports (1–65535).
 Each name needs at least two labels. IP addresses, URLs, wildcards, templates,
 whitespace and trailing dots are invalid. Require TLS and omit `max_redirects`
-or set it to zero. Review every host and port combination.
+or set it to zero. Invalid names, limits or scope give `managed_egress_invalid`.
+Review every combination: two names and two ports require four grants.
 
 The `network` capability uses a separate `tunnel` operation for each pair.
-Use `policy.profile: allowlist` and include the exact grant under
+Use `policy.profile: allowlist` with capability checks enabled. Include the exact grant under
 `policy.allow.capabilities`:
 
 ```yaml
@@ -44,10 +51,26 @@ Use `policy.profile: allowlist` and include the exact grant under
 ```
 
 Plugin grants and existing `connect` or `redirect` grants do not cover a tunnel.
+Without capability enforcement, validation reports `managed_egress_policy_required`.
 Missing or revoked grants fail with `capability_not_granted`. `--local-only`
 rejects managed egress with `managed_egress_local_only` for both local and
 external providers. An unsupported or missing backend blocks authorization
 and execution with `managed_egress_unavailable`.
+
+Run `transist workflows authorize <id>@<version> --dry-run` with the intended
+inputs. Compare the missing grants with the pairs in the workflow explanation.
+Review the policy output path before applying. If inputs or grants change,
+review the new plan. Authorization cannot repair an unsupported client or host.
+
+### Host and client requirements
+
+- **Apple Silicon macOS:** `sandbox-exec` allows outbound IPv4 TCP to the
+  reserved loopback port only. It also blocks delegated DNS.
+- **Linux x86-64, GNU or musl:** Bubblewrap must create private user, network
+  and PID namespaces. Use the matching `transist-sandbox-launcher` from the
+  same build. The launcher passes the private listener to the broker, drops
+  capabilities and applies a seccomp filter before starting the plugin.
+- Other targets reject this mode. The runtime has no unrestricted fallback.
 
 The runtime sets `HTTPS_PROXY` and `https_proxy` for the action and its
 children. It removes inherited `*_proxy` variables, including `NO_PROXY`,
@@ -67,12 +90,21 @@ over 64 KiB. It looks up the absolute name, checks all A and AAAA answers,
 and connects once to the first checked address. Any local or special-purpose
 answer blocks the tunnel. Clients must verify the server certificate.
 
+The broker does not terminate TLS. A matching ClientHello does not prove a
+completed handshake. The broker cannot see later HTTP authorities, paths,
+redirects or content inside the tunnel. It cannot stop an approved service
+from forwarding data. A redirect that opens a new tunnel must pass every
+check again. `max_redirects` does not limit redirects inside a managed tunnel.
+
+### Lifecycle and outcomes
+
 Each attempt has its own broker. It accepts up to eight connections at once.
 Headers, ClientHello, DNS and connect each have a five-second limit. An idle
 tunnel closes after 30 seconds. An earlier action deadline takes priority.
-The broker stays closed during discovery and shuts down before child teardown.
+The broker opens only for APP invoke or MCP `tools/call`. It revokes access
+on a terminal result, failure, cancellation, timeout or child exit.
 An authenticated policy denial overrides a successful plugin result with
-`PolicyDenied`. A broker transport failure gives `TransportError`. Cancellation
+`policy_denied`. A broker transport failure gives `transport_error`. Cancellation
 and timeout keep their own outcomes. The broker does not retry the request.
 
 Static validation and `workflows authorize` check the local backend without
@@ -80,6 +112,30 @@ starting the plugin, binding a listener, querying DNS or loading secret values.
 Linux requires a matching `transist-sandbox-launcher` and Bubblewrap. Live
 preflight runs APP handshake or MCP discovery with upstream access disabled.
 `deferred_to_dispatch` means the runtime still needs the step's resolved inputs.
+For a process `$document` read with `reviewed_by`, approval must cover that
+exact revision. Rewriting the same bytes creates a revision that needs review.
+
+### Inspect dispatches and connections
+
+```bash
+transist runs show root --transfers
+transist --format json runs evidence export root
+```
+
+Both reports cover the selected run and its descendants. The first command
+counts recorded external-provider dispatches. The export includes that same
+`run_tree_transfer_summary` and a separate `managed_egress_summary`. The
+selected run's `provenance.json` ledger remains run-local.
+
+A local provider without `--local-only` can record zero external dispatches
+and open two managed connections. One external dispatch can open none.
+The broker counts a successful upstream TCP connect even if TLS later fails.
+Neither count proves delivery.
+
+Check each report's completeness separately. A complete broker zero means
+no managed connections. A partial zero means none were verified and the total
+is unknown (`null`). Turning off transfer recording does not disable broker
+evidence. See [Storage Layout](storage-layout.md) for the evidence files.
 
 ## Resolution
 
@@ -110,6 +166,8 @@ handshake, health probe, invoke, redirect, and cancellation request.
 
 ## Enforcement Matrix
 
+For the HTTP adapter:
+
 - `mode: any`: unrestricted initial destination subject to normal TLS validation; cross-authority redirects remain denied and must be enumerated under `allowlist`.
 - `mode: allowlist`: the HTTP adapter requires the resolved scheme, normalized host, effective port, and TLS requirement to match the authored policy. Every redirect is checked again.
 - `mode: none`: the HTTP adapter opens no connection, including to loopback.
@@ -125,6 +183,7 @@ expiry, hostname, or signature validation.
 | Resolved mode | Normal run | Local provider with `--local-only` |
 |---|---|---|
 | `allowlist` | Reject | Reject before narrowing |
+| `managed` | Approved tunnels only | Reject before narrowing |
 | `any` | Unrestricted outbound | Loopback only |
 | `loopback` | Loopback only | Loopback only |
 | `none` | No outbound connections | No outbound connections |
@@ -137,7 +196,7 @@ Platform support:
 
 For `process` and `mcp`, the resolved `mode: allowlist` is rejected with
 `network_allowlist_unsupported`, even when the host and port lists are empty.
-Neither local sandbox filters destinations. The check applies before local-only
+The sandbox alone cannot enforce an HTTP allowlist. The check applies before local-only
 narrowing, regardless of provider declaration, trust, or capability grants.
 `policy.profile: allowlist` is a separate capability policy.
 
@@ -154,8 +213,13 @@ or hosted result is evidence only for the host and revision tested.
 
 ## Migration example
 
-If a local process or MCP action needs destination filtering, move that work to
-an HTTP plugin action. For example, apply this network block to that HTTP step:
+For a process or stdio MCP client that supports authenticated CONNECT, use the
+[managed declaration and grant](#managed-destinations). Adapt raw-socket plugins
+first. SSH, QUIC and clients that ignore the proxy have no direct external route.
+Check the actual client and its children before migrating.
+
+If you need the host to check HTTP requests and redirects, use an HTTP plugin
+action. For example, apply this network block to that HTTP step:
 
 ```yaml
 network:
@@ -184,6 +248,12 @@ captures and signatures, and a fresh home if the same version conflicts. Do not
 edit stored recipes. Existing history remains inspectable; pending affected
 work is denied and replay cannot create a new run from the unsupported recipe.
 
+For managed runs, retry and resume use the pinned destinations and current
+grants. A new attempt gets a fresh broker and password. Resume preserves
+committed work. Replay starts a separate run and does not undo prior effects.
+To stop access, revoke the grants and cancel active invocations. Revocation
+alone does not close an existing tunnel.
+
 ## Local-Only Behavior
 
 For `--local-only` runs, HTTP invoke steps are always capped at
@@ -194,8 +264,8 @@ loopback ceiling, and prevents proxies and non-loopback DNS results.
 
 Local process and MCP steps whose effective `provider_kind` is `local` are
 also capped at `loopback` under `--local-only`. Resolved `any` is narrowed
-to `loopback`; `none` and `loopback` are preserved. Resolved `allowlist` is
-rejected before this narrowing. This ensures local plugin processes cannot make
+to `loopback`; `none` and `loopback` are preserved. Both `allowlist` and
+`managed` are rejected before this narrowing. This ensures local plugin processes cannot make
 non-loopback connections even when the workflow author declares a wider
 network policy. The effective `source` becomes `builtin` when the runtime
 narrows the policy.

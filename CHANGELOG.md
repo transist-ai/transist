@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- Add opt-in [managed egress](docs/public/reference/network-policy.md#managed-destinations)
+  for process and stdio MCP steps on Apple Silicon macOS and x86-64 Linux
+  (GNU and musl). Each destination needs a `tunnel` grant and a client that
+  uses authenticated CONNECT and verifies TLS. `--local-only` rejects this mode.
+  `runs evidence export` reports managed connections and denials separately
+  from external-provider dispatches.
+
 - Show recorded external dispatches and recording gaps across a run tree with
   `runs show --transfers` and `runs evidence export`.
 

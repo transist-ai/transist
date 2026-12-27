@@ -125,3 +125,10 @@ socket. The host checks the listener and its network namespace before it
 acknowledges the handoff. The plugin and its children inherit the socket and
 namespace restrictions through seccomp. Launcher unit tests alone cannot
 prove that this works on the host kernel.
+
+Run `bash scripts/ci/run_network_assurance.sh` with the same launcher on
+Linux. On Alpine, add `--target x86_64-unknown-linux-musl`. On Apple Silicon
+run the script without a launcher. The script requires named passes for the
+OS boundary, TLS delivery by process and MCP clients, and shutdown after
+cancellation or runtime death. The TLS fixtures use a local CA and server.
+The test resolver and dialer never contact a public service.

@@ -165,6 +165,17 @@ with `network_allowlist_unsupported`, including inherited defaults and cleanup.
 It is not fixed by a grant. Live readiness does not probe when this blocker is
 present. See the [migration example](network-policy.md#migration-example).
 
+Explicit `managed` mode on a process or stdio MCP invoke requires an available
+native backend and `policy.profile: allowlist` with capability enforcement.
+Validation reports `managed_egress_invalid` for invalid declarations,
+`managed_egress_unavailable` for a missing backend,
+`managed_egress_policy_required` for missing policy enforcement, and
+`managed_egress_local_only` when `--local-only` is set, even for local providers.
+Static checks do not start plugins, bind a proxy, resolve DNS, or resolve secrets.
+Live checks can probe the sandboxed plugin, but the broker blocks upstream
+connections during APP handshake and MCP discovery. See
+[Managed destinations](network-policy.md#managed-destinations).
+
 Declared output dependencies and managed document paths appear as
 `deferred_to_dispatch` findings in CLI,
 TUI, full reports, and summaries. They permit preparation when all static and
@@ -315,9 +326,17 @@ reviewed plan. Any change aborts without writes and requires another review.
 Authorization success is not live readiness; use `check --live` or `--output`
 when live readiness evidence is needed. Preparation always checks live readiness.
 
+For managed egress, review the exact missing `network` / `tunnel` grants in
+`--dry-run`, one `https://host:port` resource per missing pair. The generated
+fragment binds the grants to the selected workflow ID and version. Plugin
+grants and HTTP `connect` or `redirect` grants do not authorize tunnels.
+Missing or revoked tunnel grants fail with `capability_not_granted`. A blocked
+managed declaration or backend leaves policy unchanged.
+
 ```bash
 transist workflows authorize my_flow@0.1.0 --inputs-file inputs.json
 transist workflows authorize my_flow@0.1.0 --input repo_path=/path/to/repo
+transist workflows authorize my_flow@0.1.0 --inputs-file inputs.json --dry-run
 ```
 
 `--input` is repeatable and overrides a same-named value loaded from
@@ -509,12 +528,17 @@ Exports read-only evidence for the selected run and its validated descendants.
 - `--format json` returns the selected run's `provenance`, the rendered
   `markdown`, and `run_tree_transfer_summary`. The latter matches
   [`runs show --transfers`](#run-tree-transfer-report) exactly.
-- The optional `managed_egress_summary` counts upstream TCP connections and
-  denials across managed attempts, including retries and cleanup. The report
-  lists verified counts by host and port, with gaps for missing or incomplete
-  evidence. When `completeness` is `partial`, `total_connections` is `null`.
-  `verified_connections` includes only attempts with complete evidence.
-  Disabling external-transfer recording does not disable these counters.
+- The optional `managed_egress_summary` and Markdown **Managed egress** section
+  report upstream TCP connections by host and port, denials by reason, and
+  per-attempt counts for both provider kinds. Each `(run_id, step_id, execution)`
+  appears once, including retries and cleanup. Resume counts committed attempts
+  once; replay has a separate tree and excludes the source run's attempts.
+- Broker completeness is independent of transfer completeness. Missing, invalid,
+  or incomplete broker evidence leaves that attempt's counts unknown.
+  `verified_connections` sums only complete, verified attempts. A complete
+  `total_connections: 0` covers managed connections only. A partial report has
+  `total_connections: null` even if `verified_connections` is zero.
+  Disabling transfer recording does not disable broker evidence.
 - An unreadable child can yield a partial export. The Markdown marks its gate
   evidence as unavailable. An unusable selected run or selected provenance
   fails the export. Failure to verify a required signed receipt also fails
@@ -666,6 +690,9 @@ inspection-sync setup remain `transist` CLI or `transist-admin` operations.
 
 With `--local-only`, `prepare`, `workflows run`, and `runs start` deny any invoke step whose effective plugin-action `provider_kind` is `external` before dispatch. Locality is declared in the plugin manifest; it is not inferred from `adapter` or `execution_kind`. HTTP, local process, and local MCP steps are additionally capped at `policy.network.mode = loopback`. HTTP `any` and `allowlist` are narrowed to `loopback`; local process and MCP `any` is narrowed to `loopback`, but `allowlist` is rejected before narrowing. `none` is preserved. This ceiling cannot be widened by workflow policy, DNS, or proxies. Local-only runs persist `state.json.local_only_mode = true`, emit a `local_only` preflight check, and keep `provenance.json.external_transfer_summary.count = 0` because no external step is allowed to dispatch.
 
+Local-only mode rejects `managed` with `managed_egress_local_only` before
+network narrowing, including cleanup and replay.
+
 ---
 
 ## Managing Runs
@@ -718,16 +745,22 @@ relative locators and content links.
 
 `runs show <run-id> --transfers` reports recorded external-provider dispatches
 for the selected run and its descendants. Selecting a child limits the report
-to that subtree. JSON is the
-default; `--format plain` renders the same report as Markdown. YAML is not
-supported. Do not combine `--transfers` with `--failed`, `--success`, `--all`,
-or `--tui`.
+to that subtree. The provenance ledger in evidence export describes only the
+selected run. JSON is the default for `--transfers`; `--format plain` renders
+the same report as Markdown. YAML is not supported. Do not combine
+`--transfers` with `--failed`, `--success`, `--all`, or `--tui`.
 
 ```bash
 transist runs show root --transfers
+transist runs evidence export root
 transist --format plain runs show root --transfers
 transist --format json runs evidence export root
 ```
+
+Both commands inspect saved records without running work, repairing evidence,
+or changing the run files. Compare the JSON from `--transfers` with
+`run_tree_transfer_summary` in the export for the same finalized run or child.
+The export also includes broker evidence when available.
 
 The report contains:
 
@@ -770,9 +803,17 @@ For example:
 | The two-dispatch `child` becomes unreadable | 0 / 0 / 0 | `partial`; the child is listed with `unknown` recording. |
 | A finalized local-only run has no dispatches | 0 / 0 / 0 | `complete` when it has no gaps; recording was enabled. |
 
-The report checks saved evidence. It does not measure delivery, transport
-bytes, or other network traffic. See
-[Run Provenance and Evidence](known-limitations.md#run-provenance-and-evidence).
+For a finalized run with one managed invoke and complete broker evidence:
+
+| Provider | Transfer recording | `total_count` / `completeness` | Broker `total_connections` |
+| --- | --- | --- | ---: |
+| External | Enabled | 1 / `complete` | 3 |
+| External | Enabled | 1 / `complete` | 0 |
+| Local (without `--local-only`) | Enabled | 0 / `complete` | 2 |
+| External | Disabled | 0 / `partial` | 1 |
+
+Neither report measures delivery, transport bytes, or other network traffic.
+See [Run Provenance and Evidence](known-limitations.md#run-provenance-and-evidence).
 
 ### `runs tail <run-id>`
 

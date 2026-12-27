@@ -5,15 +5,29 @@ the recorded evidence can tell you afterward.
 
 ## Network Policy
 
-**Local sandboxes do not filter destinations.** Resolved `allowlist` policies
-for `process` and `mcp` are rejected with `network_allowlist_unsupported`,
-including under `--local-only`. The HTTP adapter enforces its allowlist and
-checks each redirect. See the [migration example](network-policy.md#migration-example).
+**Local destination filtering requires managed egress.** Resolved `allowlist`
+policies for `process` and `mcp` still fail with `network_allowlist_unsupported`,
+including under `--local-only`. The HTTP adapter enforces its own allowlist
+and checks each redirect. See the
+[migration example](network-policy.md#migration-example). Use `none` to block
+outbound connections or `loopback` to limit them to loopback.
 
-For local plugins, use `none` to block outbound connections or `loopback` to
-limit them to loopback. `--local-only` rejects declared external providers
-before dispatch and caps HTTP, local process and local MCP steps at `loopback`.
-It preserves a stricter `none` policy. See [Network Policy](network-policy.md).
+- **Managed egress requires a proxy-aware HTTPS client.** The action and its
+  children must use authenticated HTTP CONNECT and verify the server
+  certificate. Raw TCP, SSH, QUIC, and clients that ignore the proxy have no
+  direct route. Raw-socket plugins need adaptation.
+- **The broker checks each new tunnel.** It checks the CONNECT host and port,
+  the visible TLS server name, and the resolved addresses. It does not
+  terminate TLS or verify that the handshake completes. It cannot inspect
+  HTTP authorities, paths, redirects, or content inside the tunnel, or control
+  forwarding by an approved service.
+- **`--local-only` rejects managed egress** with `managed_egress_local_only`
+  for either provider kind. For other supported modes, it rejects declared
+  external providers and caps HTTP and local process and MCP steps at
+  `loopback`. It preserves a stricter `none` policy.
+
+See [Network Policy](network-policy.md) for exact grants, proxy limits and
+client requirements.
 
 ## Run Provenance and Evidence
 
@@ -44,6 +58,11 @@ confirm delivery or measure network traffic.
   omits `bytes_sent` because it does not measure transport bytes.
   `redaction_applied` is always `false` in `transist.external_transfer.v1`.
   The ledger provides no data loss prevention or compliance guarantee.
+- **Managed connections are counted separately.** A declared local provider
+  can have zero recorded external dispatches and two broker connections.
+  The evidence export counts successful upstream TCP connections even if TLS
+  later fails. A complete broker zero covers only managed connections; a
+  partial zero leaves the total unknown.
 
 ## Approval Evidence
 
@@ -92,6 +111,11 @@ Plugin installation, signing and verification accept a plugin directory or
 ## Platform Support
 
 - Official release targets are `x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-gnu`, and `aarch64-unknown-linux-musl`.
+- Managed egress supports only `aarch64-apple-darwin` (Apple Silicon),
+  `x86_64-unknown-linux-gnu` (glibc), and `x86_64-unknown-linux-musl` (Alpine).
+  It requires `sandbox-exec` on macOS, or Bubblewrap and a matching
+  `transist-sandbox-launcher` on Linux. An unsupported or missing backend fails
+  with `managed_egress_unavailable`; there is no fallback.
 - Required workspace tests run on the Linux glibc PR gate and are repeated by
   the local/default- and all-feature release readiness gates on Linux
   release-staging hosts. Mainline validation builds and smokes Linux glibc,

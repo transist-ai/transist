@@ -16,6 +16,10 @@ Artifact identity is the Rust target triple, not a runner or Linux distribution.
 | `aarch64-unknown-linux-gnu` | Linux | ARM64 | glibc |
 | `aarch64-unknown-linux-musl` | Linux | ARM64 | musl |
 
+[Managed egress](network-policy.md#managed-destinations) is available on three
+targets: Apple Silicon macOS and x86-64 Linux with glibc or musl. The other
+archives reject `network.mode: managed` with `managed_egress_unavailable`.
+
 ## Build And Validation Environments
 
 | Target triple | Native build environment | Native archive validation environment |

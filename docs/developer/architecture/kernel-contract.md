@@ -425,16 +425,37 @@ This contract protects the local runtime behavior that must not drift silently w
   HTTP destination filtering and local-only narrowing retain their own rules.
   Static preflight verifies a plan, not native isolation; adapters enforce the
   supported modes using the platform sandbox.
-  `managed` is an explicit request for brokered tunnels. A network `connect`
-  or `redirect` grant cannot authorize a `tunnel`. If the managed backend is
-  unavailable, reject the request before launch or authorization writes.
-  The kernel checks the pinned pairs, current allowlist grants, secret delivery
-  and exact document review before it issues a one-use managed execution permit.
-  The permit binds the invoke ID, adapter and destinations. Each retry, cleanup
-  or replayed invoke needs a fresh permit and credential. Neither is serialized.
-  The ordinary execution port must reject managed requests. The host returns
-  broker counters separately from plugin output. The kernel saves these counters
-  in runtime invoke evidence regardless of external-transfer recording mode.
+- **Managed Egress Authority**: Only explicit `process` and stdio `mcp` invoke
+  steps, including module and cleanup invokes, may request `managed`. Non-default
+  enclosing policy conflicts at binding. Each step pins all combinations of its
+  declared hosts and ports, sorted by host and then port. The kernel requires
+  exact `network` requests for
+  `https://host:port` with operation `tunnel` and current allowlist proof for
+  those requests. `connect`, `redirect`, plugin grants, and package trust do not
+  supply tunnel authority. `--local-only` denies either provider kind.
+  Invalid scope or policy fails with `managed_egress_invalid`; missing authority
+  fails with `capability_not_granted`; local-only fails with
+  `managed_egress_local_only`. An unavailable backend fails with
+  `managed_egress_unavailable` before launch or authorization writes.
+- **Managed Host Boundary**: Managed preflight and execution support default
+  to false. Static validation and grant review open no sockets and run no probes.
+  Live readiness uses native isolation with upstream access disabled. The kernel
+  issues a one-use permit only after checking pinned authority, current grants,
+  secret delivery, and any required exact document review. The permit binds
+  the invoke ID, adapter, and exact pairs; neither it nor its credential is
+  serialized. The credential and proxy URL are registered for redaction.
+  The ordinary `execute_step` port rejects managed requests.
+  `execute_managed_step` consumes the permit and returns host observations
+  separately from plugin output. The host owns the listener, native sandbox,
+  DNS, and sockets; see [Network Policy](../../public/reference/network-policy.md).
+- **Managed Broker Lifetime**: The host arms the broker only at the APP invoke
+  or MCP `tools/call`, after handshake or discovery. It checks each new CONNECT
+  and matching visible TLS server name, then dials one checked public address.
+  It does not terminate TLS or inspect HTTP inside the tunnel. A broker policy
+  denial on an authenticated request, or a broker transport failure, can
+  override plugin success; cancellation and timeout outcomes are preserved.
+  Revocation stops intake and closes streams before process teardown. Result,
+  failure, cancellation, timeout, and child exit end the attempt's authority.
 - **Invocation Metadata Identity**: The private `TRANSIST_RUNTIME_METADATA_FILE`
   JSON includes additive `run: {id: ...}` copied exactly from the owning
   `ExecutionRequest.run_id`. Contained runs expose their current child identity;
@@ -481,6 +502,14 @@ This contract protects the local runtime behavior that must not drift silently w
   and replay for new primary work from the pinned snapshot.
 - **Boundary Failures Are Terminal**: Canonical `protocol_error` and `adapter_internal_error` never enter automatic retry wait, even when `retry_max` remains. This applies to main and cleanup executions; explicit operator recovery remains available. Adapters own process lifecycle validation and its evidence, not the kernel.
 - **Lineage in Replay**: `runs replay` creates a *new*, independently leased root run from an old recipe. The replay's `source_run_id` links it to the source in lineage history, while its `root_run_id` is the new run id; it starts fresh from the beginning.
+- **Managed Egress Recovery**: Retry, resume, cleanup, and replay recheck current
+  grants for the pinned destinations before issuing a new permit and credential
+  for each new attempt. Revoked grants block the next dispatch. Recovery keeps
+  committed attempts and gives replacement attempts a new execution ordinal.
+  Missing evidence for an interrupted attempt stays unknown. Replay starts a
+  separate run tree and excludes the source run's counters. To adopt managed
+  egress or change its pinned destinations, start a fresh run from the updated
+  workflow; do not edit the saved recipe. Recovery never rolls back remote effects.
 - **Behaviors That Must Not Drift Silently**: Registry recipes are content-immutable at `<workflow-id, version>` except for the reserved test version `v0`, fresh runs capture resolved source-backed prompt and shell `source://` assets under private `workflow_assets/` storage, run records persist asset locks for pinned plugins and authored `prompt_file` references, re-entry verifies `prompt_file` locks before dispatch even for `v0`, normal workflow versions also verify pinned-plugin locks, trusted workflow installs retain an explicitly selected detached-signature source for future verification (or use the conventional adjacent sidecar when none was selected), the plugins install index is immutable at `<plugin-id, version>`, and legacy pre-lock runs are rejected for re-entry instead of being silently trusted.
 
 ### 4. Artifacts & Evidence
@@ -492,6 +521,22 @@ This contract protects the local runtime behavior that must not drift silently w
   bytes persisted by the artifact store. Serialization-order corrections apply
   only to newly generated evidence; historical references remain immutable. See
   the [evidence and timing change record](evidence-and-timing-change-record.md).
+- **Managed Egress Evidence**: The kernel records host-owned `managed_egress`
+  in `transist_runtime_invoke_evidence.json` per attempt, regardless of
+  external-transfer recording. It records the backend, successful upstream TCP
+  connections by approved pair, and denial counts (`authority`, `hello`,
+  `address`, `limit`). The reader checks completeness, the committed file
+  reference and bytes, attempt identity, and pinned pairs. Plugin files cannot
+  substitute for this evidence.
+  `runs evidence export <run-id>` can report `managed_egress_summary` for the
+  selected run and its descendants, including retry and cleanup attempts. Missing,
+  invalid, or incomplete evidence makes the summary partial and leaves affected
+  counts unknown; verified counts from healthy branches remain visible.
+  `runs show <run-id> --transfers` counts recorded external-provider dispatches
+  in that subtree from run-local records. Its completeness is separate. A local
+  provider can record zero external dispatches and open two broker connections.
+  A complete broker zero covers only managed connections; a partial zero leaves
+  the total unknown. Neither counter proves delivery.
 - **Read-Through Inspection Cache**: Inspection surfaces may use a process-local, in-memory read-through cache for performance, but persisted on-disk state remains authoritative and cache entries are always derived from file fingerprints. Small run-summary projections use content fingerprints over the same captured bytes parsed on a miss, so independent readers detect same-length atomic replacements even within one filesystem timestamp tick. Summary rebuilds bypass cached state/recipe/blob inputs, including caches warmed by other readers, before publishing their derived projection. Unchanged summary reads reuse parsed records; artifact/evidence payloads are not content-hashed for summary lookups.
 
 ---
