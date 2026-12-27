@@ -71,7 +71,7 @@ class Runner(unittest.TestCase):
     """Test argument/ref selection, stage barriers, and truthful summaries."""
 
     def test_linux_probes_match_runtime_namespace_contract(self) -> None:
-        """Require user/network isolation without unrelated nested PID proc mounts."""
+        """Require the user, network and PID namespaces used for managed actions."""
         with patch.object(ci.sys, "platform", "linux"), patch.object(
             ci, "require_tools"
         ), patch.object(ci, "execute") as run:
@@ -79,13 +79,14 @@ class Runner(unittest.TestCase):
         argv = run.call_args.args[0]
         self.assertIn("--unshare-user", argv)
         self.assertIn("--unshare-net", argv)
+        self.assertIn("--unshare-pid", argv)
         self.assertNotIn("--unshare-all", argv)
         for source in (
             ci.CONTAINER_ENTRY,
             (ci.ROOT / "scripts/ci/run_platform_smoke.sh").read_text(),
         ):
             self.assertIn(
-                "bwrap --die-with-parent --unshare-user --unshare-net", source
+                "bwrap --die-with-parent --unshare-user --unshare-net --unshare-pid", source
             )
             self.assertNotIn("bwrap --die-with-parent --unshare-all", source)
 
@@ -1019,12 +1020,26 @@ if name == "rustc":
     else:
         pathlib.Path(args[args.index("-o") + 1]).write_bytes(os.environ.get("TEST_BINARY", "musl").encode())
 elif name == "bwrap":
+    if not {"--unshare-user", "--unshare-net", "--unshare-pid"}.issubset(args):
+        sys.exit("managed namespace missing")
     sys.exit(int(os.environ.get("TEST_ISOLATION_FAILURE", "0")))
 else:
     with open(os.environ["TRACE"], "a") as trace:
         trace.write(name + " " + " ".join(args) + " launcher=" + os.environ.get("TRANSIST_SANDBOX_LAUNCHER", "") + "\\n")
+    failure = os.environ.get("TEST_ASSURANCE_FAILURE", "")
+    if "managed_macos_boundary" in args or "managed_linux_boundary" in args:
+        if failure == "boundary-command":
+            sys.exit(1)
+        if failure != "boundary":
+            if "managed_macos_boundary" in args:
+                print("test sandbox::managed_macos_boundary ... ok")
+            else:
+                print("test sandbox::managed_linux_boundary_parent_and_execed_child ... ok")
+                if failure != "descriptor":
+                    print("test sandbox::managed_linux_boundary_rejects_bad_descriptors_before_ack ... ok")
+                if failure != "setup":
+                    print("test sandbox::managed_linux_boundary_setup_failures_do_not_start_plugin ... ok")
     if "network_assurance_" in args:
-        failure = os.environ.get("TEST_ASSURANCE_FAILURE", "")
         if failure == "command":
             sys.exit(1)
         if failure == "ignored":
@@ -1032,6 +1047,10 @@ else:
         if failure != "zero":
             if "--lib" in args and failure != "ignored":
                 print("test sandbox::network_assurance_process_and_mcp ... ok")
+                if failure != "managed":
+                    print("test sandbox::network_assurance_managed_process_and_mcp ... ok")
+                if failure != "orphan":
+                    print("test sandbox::network_assurance_managed_orphan_cannot_reconnect ... ok")
                 if failure != "launcher":
                     print("test sandbox::network_assurance_launcher_failure ... ok")
             elif failure != "rejection":
@@ -1104,17 +1123,19 @@ else:
         )
 
     def test_assurance_runs_before_smoke_on_all_profiles(self) -> None:
-        """Both selectors use the correct launcher and target before quickstart."""
+        """All selectors use the correct launcher and target before quickstart."""
         for profile in ("linux", "macos", "alpine"):
             with self.subTest(profile=profile):
                 result, trace = self.smoke(profile)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 lines = trace.splitlines()
-                tests = [line for line in lines if "network_assurance_" in line]
-                self.assertEqual(len(tests), 2)
+                tests = [line for line in lines if "-p transist-adapters" in line]
+                self.assertEqual(len(tests), 3)
                 self.assertIn("--lib network_assurance_", tests[0])
-                self.assertIn("--test host_adapters network_assurance_", tests[1])
-                self.assertLess(lines.index(tests[1]), next(
+                backend = "macos" if profile == "macos" else "linux"
+                self.assertIn(f"--lib managed_{backend}_boundary", tests[1])
+                self.assertIn("--test host_adapters network_assurance_", tests[2])
+                self.assertLess(lines.index(tests[2]), next(
                     i for i, line in enumerate(lines) if line.startswith("smoke ")
                 ))
                 launcher = {
@@ -1129,9 +1150,12 @@ else:
     def test_assurance_failures_prevent_smoke(self) -> None:
         """Failures, zero matches and missing required cases never reach quickstart."""
         for profile in ("linux", "macos", "alpine"):
-            failures = ["command", "zero", "ignored", "rejection"]
+            failures = [
+                "command", "zero", "ignored", "rejection", "managed", "orphan",
+                "boundary", "boundary-command",
+            ]
             if profile != "macos":
-                failures.append("launcher")
+                failures.extend(["launcher", "descriptor", "setup"])
             for failure in failures:
                 with self.subTest(profile=profile, failure=failure):
                     result, trace = self.smoke(profile, TEST_ASSURANCE_FAILURE=failure)
@@ -1291,7 +1315,7 @@ elif name == "cargo":
                         result.returncode, 0, result.stdout + result.stderr
                     )
                     self.assertIn("rustc -vV", trace)
-                    self.assertIn("bwrap --die-with-parent", trace)
+                    self.assertEqual(trace.count("bwrap --die-with-parent --unshare-user --unshare-net --unshare-pid"), 2)
                     self.assertNotIn("cargo ", trace)
                     self.assertEqual("bootstrap\n" in trace, install)
                     self.assertEqual("rustup toolchain install" in trace, install)

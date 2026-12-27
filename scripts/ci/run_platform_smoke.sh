@@ -23,9 +23,8 @@ host="$(rustc -vV | sed -n 's/^host: //p')"
 if [[ "$profile" != macos ]]; then
   command -v bwrap >/dev/null || { echo "FAIL: bubblewrap is required" >&2; exit 1; }
   # Fail before compiling when Docker/host security prevents real namespaces.
-  # Mirror the runtime's actual user/network namespaces, not unrelated PID/IPC
-  # isolation. Docker can forbid nested PID proc mounts while supporting both.
-  bwrap --die-with-parent --unshare-user --unshare-net --ro-bind / / --proc /proc --dev /dev -- /bin/true || {
+  # Managed actions also require a private PID namespace and its own proc mount.
+  bwrap --die-with-parent --unshare-user --unshare-net --unshare-pid --ro-bind / / --proc /proc --dev /dev -- /bin/true || {
     echo "FAIL: bubblewrap isolation is unavailable" >&2; exit 1;
   }
 fi
