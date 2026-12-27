@@ -231,7 +231,8 @@ impl NetworkPolicy {
     }
 }
 
-fn is_managed_dns_name(host: &str) -> bool {
+/// Checks an exact DNS name against the managed policy and CONNECT grammar.
+pub fn is_managed_dns_name(host: &str) -> bool {
     let Some((_, final_label)) = host.rsplit_once('.') else {
         return false;
     };

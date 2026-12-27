@@ -74,6 +74,8 @@ mod handshake;
 mod hints;
 mod http_adapter;
 mod http_runtime;
+#[cfg(test)]
+mod managed_egress;
 mod mcp_adapter;
 mod mcp_runtime;
 mod paths;

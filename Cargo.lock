@@ -3587,12 +3587,15 @@ name = "transist-adapters"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
+ "httparse",
  "libc",
  "rcgen",
  "reqwest",
  "rustix",
  "serde",
  "serde_json",
+ "subtle",
  "tempfile",
  "time",
  "transist-core",

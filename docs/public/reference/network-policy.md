@@ -49,6 +49,12 @@ rejects managed egress with `managed_egress_local_only` for both local and
 external providers. This build rejects managed execution with
 `managed_egress_unavailable` even when grants are complete.
 
+The client must send one HTTP/1.1 `CONNECT host:port` request with a matching
+`Host` and preemptive Basic proxy authentication. Headers are limited to
+8 KiB and 32 fields. Do not send a body, transfer framing, or any tunnel
+bytes before the proxy responds. The proxy closes the connection on malformed
+requests (400), missing or incorrect credentials (407), or denied pairs (403).
+
 ## Resolution
 
 - `mode` uses whole-policy replacement: step -> workflow/module -> global -> builtin.
