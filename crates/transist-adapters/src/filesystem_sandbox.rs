@@ -1545,6 +1545,9 @@ fn find_system_launcher() -> Result<PathBuf, String> {
 #[path = "filesystem_sandbox_document_review.rs"]
 mod document_review;
 
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+pub(crate) use tests::managed_tests::{configure_managed_test_launcher, managed_test_launcher};
+
 #[cfg(test)]
 #[path = "filesystem_sandbox"]
 mod tests {
@@ -1554,7 +1557,7 @@ mod tests {
     use transist_protocol::{AdapterKind, ExecutionRequest, InvokePaths, InvokeStep};
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    mod managed_tests;
+    pub(crate) mod managed_tests;
 
     // Ordinary fixtures stay crate-local. Runtime-temporary boundary fixtures
     // explicitly use runtime_temp_parent(), independent of checkout placement.

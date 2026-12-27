@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 #[path = "support/gov_demo.rs"]
 mod gov_demo_support;
+#[path = "runtime_critical_paths/managed_reporting.rs"]
+mod managed_reporting;
 #[path = "support/mod.rs"]
 mod runtime_test_support;
 

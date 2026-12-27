@@ -44,6 +44,8 @@ nix = { workspace = true }
 
 [dev-dependencies]
 rcgen = { workspace = true }
+rustix = { workspace = true, features = ["fs"] }
+rustls = { workspace = true }
 time = { workspace = true }
 transist-storage-local = { workspace = true }
 

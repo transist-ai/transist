@@ -9,9 +9,17 @@ mod connect;
 mod connect_tests;
 mod destination;
 pub(crate) mod execution;
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(
+    test,
+    any(target_os = "macos", all(target_os = "linux", target_arch = "x86_64"))
+))]
 mod execution_tests;
 mod hello;
+#[cfg(all(
+    test,
+    any(target_os = "macos", all(target_os = "linux", target_arch = "x86_64"))
+))]
+mod orphan_tests;
 mod relay;
 #[cfg(test)]
 mod shutdown_tests;

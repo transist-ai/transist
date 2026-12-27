@@ -65,6 +65,38 @@ fn gate_split_signoff_skips_in_standalone_but_does_not_authorize_reviewed_consum
 #[path = "document_gate_loop_cap_routing/mod.rs"]
 mod loop_cap_routing;
 
+#[cfg(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        any(target_env = "gnu", target_env = "musl")
+    )
+))]
+#[path = "revised_authoring_document_gates/managed.rs"]
+mod managed;
+
+#[test]
+fn managed_document_paths_remain_process_only() {
+    let f = Fixture::new();
+    for (adapter, network) in [
+        ("http", ""),
+        (
+            "mcp",
+            "    network: {mode: managed, allow_hosts: [api.example.test], allow_ports: [443], tls_required: true}\n",
+        ),
+    ] {
+        let consumer = CONSUME.replace("uses: process:", &format!("uses: {adapter}:"));
+        let flow = f.flow("", &format!("{GATE}{consumer}{network}"));
+        let error = f.ctx.compile_flow_file(&flow).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("$document bindings support process invoke actions only"),
+            "{adapter}: {error:#}"
+        );
+    }
+    assert!(f.ctx.runs_list().unwrap().is_empty());
+}
+
 struct Fixture {
     _temp: tempfile::TempDir,
     root: PathBuf,
@@ -80,6 +112,9 @@ impl Fixture {
         Self::with_mode(RuntimeOperatingMode::Governed)
     }
     fn with_mode(mode: RuntimeOperatingMode) -> Self {
+        Self::with_process_script(mode, None)
+    }
+    fn with_process_script(mode: RuntimeOperatingMode, process_script: Option<&str>) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(temp.path()).unwrap();
         let home = root.join("home");
@@ -104,6 +139,9 @@ impl Fixture {
                 plugin.join(name),
             )
             .unwrap();
+        }
+        if let Some(script) = process_script {
+            fs::write(plugin.join("plugin.py"), script).unwrap();
         }
         #[cfg(unix)]
         {
@@ -315,22 +353,40 @@ fn gate_evidence_export_reverifies_receipt_on_each_read() {
         .unwrap()
         .unwrap()
         .path();
-    fs::remove_file(&path).unwrap();
-    let before = gate_split_version_snapshot(&f.home);
-    let error = f.ctx.run_evidence_export("run").unwrap_err();
-    assert!(
-        format!("{error:#}").contains("missing receipt"),
-        "{error:#}"
-    );
-    assert_eq!(gate_split_version_snapshot(&f.home), before);
-    fs::write(&path, b"{}").unwrap();
-    let before = gate_split_version_snapshot(&f.home);
-    let error = f.ctx.run_evidence_export("run").unwrap_err();
-    assert!(
-        format!("{error:#}").contains("invalid signed gate receipt"),
-        "{error:#}"
-    );
-    assert_eq!(gate_split_version_snapshot(&f.home), before);
+    assert_gate_evidence_export_rejects_bad_receipt(&f, &path, &["run"]);
+}
+
+fn assert_gate_evidence_export_rejects_bad_receipt(f: &Fixture, path: &Path, selections: &[&str]) {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    let assert_rejected = |expected: &str| {
+        let before = gate_split_version_snapshot(&f.home);
+        for &selected in selections {
+            let error = f.ctx.run_evidence_export(selected).unwrap_err();
+            assert!(
+                format!("{error:#}").contains(expected),
+                "{selected}: {error:#}"
+            );
+            assert_eq!(gate_split_version_snapshot(&f.home), before);
+        }
+    };
+
+    let mut receipt = read(path);
+    let mut signed: Value =
+        serde_json::from_str(receipt["signed_decision"].as_str().unwrap()).unwrap();
+    let mut signature = STANDARD
+        .decode(signed["signature"].as_str().unwrap())
+        .unwrap();
+    signature[0] ^= 1;
+    signed["signature"] = STANDARD.encode(signature).into();
+    receipt["signed_decision"] = serde_json::to_string(&signed).unwrap().into();
+    write(path, &receipt);
+    assert_rejected("invalid signed gate receipt");
+
+    fs::remove_file(path).unwrap();
+    assert_rejected("missing receipt");
+    fs::write(path, b"{}").unwrap();
+    assert_rejected("invalid signed gate receipt");
 }
 
 fn gate_evidence_export_signed_child() -> (Fixture, String) {
@@ -362,11 +418,13 @@ fn gate_evidence_export_nested_signed_receipt_is_always_verified() {
     let (f, child_id) = gate_evidence_export_signed_child();
     let child = f.ctx.run_root(&child_id).unwrap();
     let before = gate_split_version_snapshot(&f.home);
-    let export = f.ctx.run_evidence_export("run").unwrap();
-    assert!(export.markdown.contains("verified sign-off"));
-    let json = serde_json::to_value(&export).unwrap();
-    assert_eq!(json["run_tree_transfer_summary"]["run_id"], "run");
-    assert_eq!(gate_split_version_snapshot(&f.home), before);
+    for selected in ["run", child_id.as_str()] {
+        let export = f.ctx.run_evidence_export(selected).unwrap();
+        assert!(export.markdown.contains("verified sign-off"));
+        let json = serde_json::to_value(&export).unwrap();
+        assert_eq!(json["run_tree_transfer_summary"]["run_id"], selected);
+        assert_eq!(gate_split_version_snapshot(&f.home), before);
+    }
 
     let receipt = fs::read_dir(child.join("gates/accepted"))
         .unwrap()
@@ -374,23 +432,7 @@ fn gate_evidence_export_nested_signed_receipt_is_always_verified() {
         .unwrap()
         .unwrap()
         .path();
-    fs::remove_file(&receipt).unwrap();
-    let before = gate_split_version_snapshot(&f.home);
-    let error = f.ctx.run_evidence_export("run").unwrap_err();
-    assert!(
-        format!("{error:#}").contains("missing receipt"),
-        "{error:#}"
-    );
-    assert_eq!(gate_split_version_snapshot(&f.home), before);
-
-    fs::write(&receipt, b"{}").unwrap();
-    let before = gate_split_version_snapshot(&f.home);
-    let error = f.ctx.run_evidence_export("run").unwrap_err();
-    assert!(
-        format!("{error:#}").contains("invalid signed gate receipt"),
-        "{error:#}"
-    );
-    assert_eq!(gate_split_version_snapshot(&f.home), before);
+    assert_gate_evidence_export_rejects_bad_receipt(&f, &receipt, &["run", &child_id]);
 }
 
 #[test]

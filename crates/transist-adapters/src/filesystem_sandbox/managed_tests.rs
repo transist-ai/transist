@@ -18,6 +18,19 @@ const LAUNCHER_ENV: &str = "TRANSIST_SANDBOX_LAUNCHER";
 const NAMESPACES: [&str; 3] = ["net", "pid", "user"];
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Pass the matching launcher to an isolated test process.
+pub(crate) fn configure_managed_test_launcher(command: &mut Command) {
+    let _lock = LAUNCHER_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    command.env(LAUNCHER_ENV, find_sandbox_launcher_for_test());
+}
+
+/// Keep launcher selection stable across concurrent positive and negative probes.
+pub(crate) fn managed_test_launcher() -> impl Sized {
+    let lock = LAUNCHER_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let guard = select_launcher(&find_sandbox_launcher_for_test());
+    (guard, lock)
+}
+
 fn select_launcher(path: &Path) -> EnvGuard {
     let guard = EnvGuard {
         key: LAUNCHER_ENV,

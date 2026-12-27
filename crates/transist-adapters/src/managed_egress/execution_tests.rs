@@ -2,21 +2,20 @@
 //! Native APP and MCP execution with an offline test broker.
 
 use super::{destination::Network, execution::execute_fixture};
-use crate::{CancelOutcome, McpAdapter, ProcessAdapter, cancel_active_invocations_on_disk};
+use crate::{McpAdapter, ProcessAdapter};
 use serde_json::json;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+#[cfg(target_os = "macos")]
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 use std::{collections::BTreeMap, fs};
-use transist_core::ports::{
-    ActiveRecordPort, ExecutionInvocation, ManagedBackend, ManagedExecutionResult, ManagedPairCount,
-};
+use transist_core::ports::{ExecutionInvocation, ManagedBackend, ManagedExecutionResult};
 use transist_protocol::{AdapterKind, CanonicalErrorCode};
 use transist_storage_local::LocalActiveRecordStore;
 
@@ -24,8 +23,12 @@ const PASSWORD: &str = "0123456789abcdef0123456789abcdef0123456789abcdef01234567
 const HOST: &str = "api.example.test";
 const FIXTURE_ADAPTERS: [AdapterKind; 2] = [AdapterKind::Process, AdapterKind::Mcp];
 
+mod assurance;
+
+#[cfg(target_os = "macos")]
 struct Offline;
 
+#[cfg(target_os = "macos")]
 impl Network for Offline {
     async fn resolve(&self, _: hickory_resolver::Name) -> io::Result<Vec<IpAddr>> {
         unreachable!("these fixtures must never resolve an upstream name")
@@ -36,8 +39,10 @@ impl Network for Offline {
     }
 }
 
+#[cfg(target_os = "macos")]
 struct FailedDial(Arc<AtomicUsize>);
 
+#[cfg(target_os = "macos")]
 impl Network for FailedDial {
     async fn resolve(&self, name: hickory_resolver::Name) -> io::Result<Vec<IpAddr>> {
         assert_eq!(name.to_ascii(), format!("{HOST}."));
@@ -53,6 +58,7 @@ impl Network for FailedDial {
 
 struct Fixture {
     _root: tempfile::TempDir,
+    #[cfg(target_os = "macos")]
     run: PathBuf,
     workspace: PathBuf,
     invocation: ExecutionInvocation,
@@ -106,7 +112,14 @@ impl Fixture {
         .unwrap();
         fs::write(plugin.join("schema.json"), r#"{"type":"object"}"#).unwrap();
         let executable = plugin.join("plugin");
-        fs::write(&executable, include_str!("execution_tests/child.py")).unwrap();
+        let script = if mode == "tls" {
+            include_str!("execution_tests/tls.py")
+        } else {
+            include_str!("execution_tests/child.py")
+        };
+        #[cfg(target_os = "linux")]
+        let script = script.replace("#!/usr/bin/env python3", "#!/usr/bin/python3");
+        fs::write(&executable, script).unwrap();
         fs::set_permissions(executable, fs::Permissions::from_mode(0o755)).unwrap();
 
         let mut policy = json!({
@@ -134,12 +147,13 @@ impl Fixture {
             "paths": {"run_root": run, "artifacts_dir": artifacts,
                 "evidence_dir": evidence, "workspace_dir": workspace},
             "requested_capabilities": [],
-            "timeout_ms": if mode == "timeout" { 2_500 } else { 8_000 },
+            "timeout_ms": match mode { "timeout" => 2_500, "tls" => 60_000, _ => 8_000 },
             "policy": policy, "metadata": {"plugin_id": "plugin", "plugin_version": "1.0.0"},
         }))
         .expect("fixture request");
         Self {
             _root: root,
+            #[cfg(target_os = "macos")]
             run,
             workspace,
             invocation: ExecutionInvocation {
@@ -165,267 +179,276 @@ impl Fixture {
         }
         .expect("managed execution result")
     }
+}
 
-    fn assert_finished(&self, observation: &ManagedExecutionResult, authority_denials: u64) {
-        let kind = self.invocation.request.adapter_kind;
-        assert_eq!(
-            fs::read_to_string(self.workspace.join("phases")).unwrap_or_default(),
-            if kind == AdapterKind::Process {
-                "startup\nhandshake\ninvoke\n"
-            } else {
-                "startup\ninitialize\ndiscovery\ninvoke\n"
-            },
-            "{kind}: {:?}",
-            observation.result
-        );
-        let port: u16 = fs::read_to_string(self.workspace.join("proxy-port"))
-            .expect("child saw managed proxy")
-            .parse()
-            .expect("child recorded the proxy port");
-        let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        assert_eq!(
-            TcpStream::connect_timeout(&endpoint, Duration::from_secs(1))
-                .expect_err("broker must stop listening before adapter return")
-                .kind(),
-            io::ErrorKind::ConnectionRefused
-        );
-        let pid = fs::read_to_string(self.workspace.join("fixture-pid"))
-            .expect("child PID")
-            .parse::<u32>()
-            .expect("numeric child PID");
-        let status = Command::new("/bin/ps")
-            .args(["-o", "stat=", "-p", &pid.to_string()])
-            .output()
-            .expect("inspect child process");
-        assert!(status.status.success() || status.status.code() == Some(1));
-        let state = std::str::from_utf8(&status.stdout).unwrap().trim();
-        assert!(
-            state.is_empty() || state.starts_with('Z'),
-            "{kind} child survived adapter return: PID {pid}, state {state}"
-        );
-        assert!(
-            LocalActiveRecordStore
-                .list_records(&self.run)
-                .unwrap()
-                .is_empty()
-        );
-        assert!(
-            !LocalActiveRecordStore
-                .cancel_sentinel_exists(&self.run, &self.invocation.request.invoke_id,)
-        );
-        let evidence = &observation.evidence;
-        assert_eq!(evidence.backend, ManagedBackend::SandboxExec);
-        assert!(evidence.complete, "{kind}: {evidence:?}");
-        assert_eq!(evidence.denied_by_reason.authority, authority_denials);
-        assert_eq!(evidence.denied_by_reason.hello, 0);
-        assert_eq!(evidence.denied_by_reason.address, 0);
-        assert_eq!(evidence.denied_by_reason.limit, 0);
-        assert_eq!(
-            evidence.connected_by_pair,
-            [ManagedPairCount {
-                host: HOST.into(),
-                port: 443,
-                connections: 0,
-            }]
-        );
-    }
+#[cfg(target_os = "macos")]
+mod lifecycle {
+    use super::*;
+    use crate::{CancelOutcome, cancel_active_invocations_on_disk};
+    use transist_core::ports::{ActiveRecordPort, ManagedPairCount};
 
-    fn cancel_when_ready(&self) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !self.workspace.join("cancel-ready").is_file() {
+    impl Fixture {
+        fn assert_finished(&self, observation: &ManagedExecutionResult, authority_denials: u64) {
+            let kind = self.invocation.request.adapter_kind;
+            assert_eq!(
+                fs::read_to_string(self.workspace.join("phases")).unwrap_or_default(),
+                if kind == AdapterKind::Process {
+                    "startup\nhandshake\ninvoke\n"
+                } else {
+                    "startup\ninitialize\ndiscovery\ninvoke\n"
+                },
+                "{kind}: {:?}",
+                observation.result
+            );
+            let port: u16 = fs::read_to_string(self.workspace.join("proxy-port"))
+                .expect("child saw managed proxy")
+                .parse()
+                .expect("child recorded the proxy port");
+            let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+            assert_eq!(
+                TcpStream::connect_timeout(&endpoint, Duration::from_secs(1))
+                    .expect_err("broker must stop listening before adapter return")
+                    .kind(),
+                io::ErrorKind::ConnectionRefused
+            );
+            let pid = fs::read_to_string(self.workspace.join("fixture-pid"))
+                .expect("child PID")
+                .parse::<u32>()
+                .expect("numeric child PID");
+            let status = Command::new("/bin/ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output()
+                .expect("inspect child process");
+            assert!(status.status.success() || status.status.code() == Some(1));
+            let state = std::str::from_utf8(&status.stdout).unwrap().trim();
             assert!(
-                Instant::now() < deadline,
-                "child never reached the active call"
+                state.is_empty() || state.starts_with('Z'),
+                "{kind} child survived adapter return: PID {pid}, state {state}"
             );
-            thread::sleep(Duration::from_millis(10));
+            assert!(
+                LocalActiveRecordStore
+                    .list_records(&self.run)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                !LocalActiveRecordStore
+                    .cancel_sentinel_exists(&self.run, &self.invocation.request.invoke_id,)
+            );
+            let evidence = &observation.evidence;
+            assert_eq!(evidence.backend, ManagedBackend::SandboxExec);
+            assert!(evidence.complete, "{kind}: {evidence:?}");
+            assert_eq!(evidence.denied_by_reason.authority, authority_denials);
+            assert_eq!(evidence.denied_by_reason.hello, 0);
+            assert_eq!(evidence.denied_by_reason.address, 0);
+            assert_eq!(evidence.denied_by_reason.limit, 0);
+            assert_eq!(
+                evidence.connected_by_pair,
+                [ManagedPairCount {
+                    host: HOST.into(),
+                    port: 443,
+                    connections: 0,
+                }]
+            );
         }
-        let outcome = cancel_active_invocations_on_disk(
-            &LocalActiveRecordStore,
-            &self.run,
-            &self.invocation.request.step.id,
-            Duration::from_millis(500),
-        )
-        .expect("external cancellation");
-        assert_eq!(outcome.len(), 1, "{outcome:?}");
-        assert!(
-            matches!(
-                outcome[0].outcome,
-                CancelOutcome::Terminated | CancelOutcome::Killed
-            ),
-            "{outcome:?}"
+
+        fn cancel_when_ready(&self) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !self.workspace.join("cancel-ready").is_file() {
+                assert!(
+                    Instant::now() < deadline,
+                    "child never reached the active call"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            let outcome = cancel_active_invocations_on_disk(
+                &LocalActiveRecordStore,
+                &self.run,
+                &self.invocation.request.step.id,
+                Duration::from_millis(500),
+            )
+            .expect("external cancellation");
+            assert_eq!(outcome.len(), 1, "{outcome:?}");
+            assert!(
+                matches!(
+                    outcome[0].outcome,
+                    CancelOutcome::Terminated | CancelOutcome::Killed
+                ),
+                "{outcome:?}"
+            );
+        }
+    }
+
+    // Other tests change HOME. Set HOME and proxy inputs only in this test process.
+    fn isolated(f: impl FnOnce(SocketAddr)) {
+        const CHILD: &str = "TRANSIST_MANAGED_EXECUTION_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let operator_home = tempfile::tempdir().unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", thread::current().name().unwrap(), "--nocapture"])
+                .env(CHILD, "1")
+                .env("HOME", operator_home.path())
+                .env("HTTPS_PROXY", "ambient-uppercase")
+                .env("https_proxy", "ambient-lowercase")
+                .env("http_proxy", "ambient-http")
+                .env("No_PrOxY", "ambient-no-proxy")
+                .env("FIXTURE_PROXY", "ambient-custom")
+                .output()
+                .expect("isolated execution test");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}{stderr}"
+            );
+            return;
+        }
+
+        let direct = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("direct control listener");
+        let endpoint = direct.local_addr().unwrap();
+        let control = TcpStream::connect_timeout(&endpoint, Duration::from_secs(1)).unwrap();
+        direct
+            .accept()
+            .expect("direct endpoint is reachable from the host");
+        drop(control);
+        direct.set_nonblocking(true).unwrap();
+        f(endpoint);
+        assert_eq!(
+            direct.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
         );
     }
-}
 
-// Other tests change HOME. Set HOME and proxy inputs only in this test process.
-fn isolated(f: impl FnOnce(SocketAddr)) {
-    const CHILD: &str = "TRANSIST_MANAGED_EXECUTION_TEST_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let operator_home = tempfile::tempdir().unwrap();
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", thread::current().name().unwrap(), "--nocapture"])
-            .env(CHILD, "1")
-            .env("HOME", operator_home.path())
-            .env("HTTPS_PROXY", "ambient-uppercase")
-            .env("https_proxy", "ambient-lowercase")
-            .env("http_proxy", "ambient-http")
-            .env("No_PrOxY", "ambient-no-proxy")
-            .env("FIXTURE_PROXY", "ambient-custom")
-            .output()
-            .expect("isolated execution test");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "{stdout}{stderr}"
-        );
-        return;
-    }
-
-    let direct = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("direct control listener");
-    let endpoint = direct.local_addr().unwrap();
-    let control = TcpStream::connect_timeout(&endpoint, Duration::from_secs(1)).unwrap();
-    direct
-        .accept()
-        .expect("direct endpoint is reachable from the host");
-    drop(control);
-    direct.set_nonblocking(true).unwrap();
-    f(endpoint);
-    assert_eq!(
-        direct.accept().unwrap_err().kind(),
-        io::ErrorKind::WouldBlock
-    );
-}
-
-#[test]
-fn managed_execution_proxy_is_closed_until_app_invoke_or_mcp_tools_call() {
-    isolated(|endpoint| {
-        for kind in FIXTURE_ADAPTERS {
-            let fixture = Fixture::new(kind, "success", endpoint.port());
-            let observation = fixture.execute(Offline);
-            assert_eq!(
-                observation.result.status, "success",
-                "{kind}: {:?}",
-                observation.result
-            );
-            assert_eq!(
-                observation.result.output,
-                json!({"value": "fixture-success"})
-            );
-            assert!(observation.result.error.is_none());
-            assert!(observation.result.stderr.contains("fixture-redaction:"));
-            assert!(!observation.result.stderr.contains(PASSWORD));
-            assert!(!observation.result.stderr.contains("http://transist:"));
-            // The armed broker counted an unauthenticated request, without
-            // letting it override the successful plugin result.
-            fixture.assert_finished(&observation, 1);
-        }
-    });
-}
-
-#[test]
-fn managed_execution_authenticated_pair_denial_overrides_app_and_mcp_success() {
-    isolated(|endpoint| {
-        for kind in FIXTURE_ADAPTERS {
-            let fixture = Fixture::new(kind, "denied", endpoint.port());
-            let observation = fixture.execute(Offline);
-            assert_failure(&observation, CanonicalErrorCode::PolicyDenied);
-            assert_eq!(observation.result.output, json!({}));
-            fixture.assert_finished(&observation, 1);
-        }
-    });
-}
-
-#[test]
-fn managed_execution_terminal_result_revokes_an_open_tunnel_before_child_exit() {
-    isolated(|endpoint| {
-        for kind in FIXTURE_ADAPTERS {
-            let fixture = Fixture::new(kind, "terminal", endpoint.port());
-            let observation = fixture.execute(Offline);
-            assert_eq!(
-                observation.result.status, "success",
-                "{kind}: {:?}",
-                observation.result
-            );
-            assert!(fixture.workspace.join("tunnel-revoked").is_file(), "{kind}");
-            fixture.assert_finished(&observation, 0);
-        }
-    });
-}
-
-#[test]
-fn managed_execution_broker_transport_failure_overrides_app_and_mcp_success() {
-    isolated(|endpoint| {
-        for kind in FIXTURE_ADAPTERS {
-            let fixture = Fixture::new(kind, "transport", endpoint.port());
-            let dials = Arc::new(AtomicUsize::new(0));
-            let observation = fixture.execute(FailedDial(dials.clone()));
-            assert_failure(&observation, CanonicalErrorCode::TransportError);
-            assert_eq!(dials.load(Ordering::SeqCst), 1);
-            assert_eq!(observation.result.output, json!({}));
-            fixture.assert_finished(&observation, 0);
-        }
-    });
-}
-
-#[test]
-fn managed_execution_app_and_mcp_revoke_on_protocol_failure_crash_and_timeout() {
-    isolated(|endpoint| {
-        for kind in FIXTURE_ADAPTERS {
-            for mode in ["malformed", "crash", "timeout"] {
-                let fixture = Fixture::new(kind, mode, endpoint.port());
+    #[test]
+    fn managed_execution_proxy_is_closed_until_app_invoke_or_mcp_tools_call() {
+        isolated(|endpoint| {
+            for kind in FIXTURE_ADAPTERS {
+                let fixture = Fixture::new(kind, "success", endpoint.port());
                 let observation = fixture.execute(Offline);
-                let expected = match (mode, kind) {
-                    ("malformed", _) | ("crash", AdapterKind::Mcp) => {
-                        CanonicalErrorCode::ProtocolError
-                    }
-                    ("crash", AdapterKind::Process) | ("timeout", _) => {
-                        CanonicalErrorCode::TimeoutError
-                    }
-                    _ => unreachable!(),
-                };
-                assert_failure(&observation, expected);
+                assert_eq!(
+                    observation.result.status, "success",
+                    "{kind}: {:?}",
+                    observation.result
+                );
+                assert_eq!(
+                    observation.result.output,
+                    json!({"value": "fixture-success"})
+                );
+                assert!(observation.result.error.is_none());
+                assert!(observation.result.stderr.contains("fixture-redaction:"));
+                assert!(!observation.result.stderr.contains(PASSWORD));
+                assert!(!observation.result.stderr.contains("http://transist:"));
+                // The armed broker counted an unauthenticated request, without
+                // letting it override the successful plugin result.
                 fixture.assert_finished(&observation, 1);
             }
-        }
-    });
-}
+        });
+    }
 
-#[test]
-fn managed_execution_external_cancel_revokes_app_and_mcp_brokers() {
-    isolated(|endpoint| {
-        for kind in FIXTURE_ADAPTERS {
-            let fixture = Fixture::new(kind, "cancel", endpoint.port());
-            let observation = thread::scope(|scope| {
-                let cancel = scope.spawn(|| fixture.cancel_when_ready());
-                let result = fixture.execute(Offline);
-                cancel.join().unwrap();
-                result
-            });
-            assert_eq!(
-                observation.result.status, "cancelled",
-                "{kind}: {:?}",
-                observation.result
-            );
-            assert_eq!(
-                observation.result.error.as_ref().map(|error| error.code),
-                Some(CanonicalErrorCode::Cancelled)
-            );
-            fixture.assert_finished(&observation, 1);
-        }
-    });
-}
+    #[test]
+    fn managed_execution_authenticated_pair_denial_overrides_app_and_mcp_success() {
+        isolated(|endpoint| {
+            for kind in FIXTURE_ADAPTERS {
+                let fixture = Fixture::new(kind, "denied", endpoint.port());
+                let observation = fixture.execute(Offline);
+                assert_failure(&observation, CanonicalErrorCode::PolicyDenied);
+                assert_eq!(observation.result.output, json!({}));
+                fixture.assert_finished(&observation, 1);
+            }
+        });
+    }
 
-fn assert_failure(observation: &ManagedExecutionResult, code: CanonicalErrorCode) {
-    assert_eq!(
-        observation.result.status, "failed",
-        "{:?}",
-        observation.result
-    );
-    assert_eq!(
-        observation.result.error.as_ref().map(|error| error.code),
-        Some(code),
-        "{:?}",
-        observation.result
-    );
+    #[test]
+    fn managed_execution_terminal_result_revokes_an_open_tunnel_before_child_exit() {
+        isolated(|endpoint| {
+            for kind in FIXTURE_ADAPTERS {
+                let fixture = Fixture::new(kind, "terminal", endpoint.port());
+                let observation = fixture.execute(Offline);
+                assert_eq!(
+                    observation.result.status, "success",
+                    "{kind}: {:?}",
+                    observation.result
+                );
+                assert!(fixture.workspace.join("tunnel-revoked").is_file(), "{kind}");
+                fixture.assert_finished(&observation, 0);
+            }
+        });
+    }
+
+    #[test]
+    fn managed_execution_broker_transport_failure_overrides_app_and_mcp_success() {
+        isolated(|endpoint| {
+            for kind in FIXTURE_ADAPTERS {
+                let fixture = Fixture::new(kind, "transport", endpoint.port());
+                let dials = Arc::new(AtomicUsize::new(0));
+                let observation = fixture.execute(FailedDial(dials.clone()));
+                assert_failure(&observation, CanonicalErrorCode::TransportError);
+                assert_eq!(dials.load(Ordering::SeqCst), 1);
+                assert_eq!(observation.result.output, json!({}));
+                fixture.assert_finished(&observation, 0);
+            }
+        });
+    }
+
+    #[test]
+    fn managed_execution_app_and_mcp_revoke_on_protocol_failure_crash_and_timeout() {
+        isolated(|endpoint| {
+            for kind in FIXTURE_ADAPTERS {
+                for mode in ["malformed", "crash", "timeout"] {
+                    let fixture = Fixture::new(kind, mode, endpoint.port());
+                    let observation = fixture.execute(Offline);
+                    let expected = match (mode, kind) {
+                        ("malformed", _) | ("crash", AdapterKind::Mcp) => {
+                            CanonicalErrorCode::ProtocolError
+                        }
+                        ("crash", AdapterKind::Process) | ("timeout", _) => {
+                            CanonicalErrorCode::TimeoutError
+                        }
+                        _ => unreachable!(),
+                    };
+                    assert_failure(&observation, expected);
+                    fixture.assert_finished(&observation, 1);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn managed_execution_external_cancel_revokes_app_and_mcp_brokers() {
+        isolated(|endpoint| {
+            for kind in FIXTURE_ADAPTERS {
+                let fixture = Fixture::new(kind, "cancel", endpoint.port());
+                let observation = thread::scope(|scope| {
+                    let cancel = scope.spawn(|| fixture.cancel_when_ready());
+                    let result = fixture.execute(Offline);
+                    cancel.join().unwrap();
+                    result
+                });
+                assert_eq!(
+                    observation.result.status, "cancelled",
+                    "{kind}: {:?}",
+                    observation.result
+                );
+                assert_eq!(
+                    observation.result.error.as_ref().map(|error| error.code),
+                    Some(CanonicalErrorCode::Cancelled)
+                );
+                fixture.assert_finished(&observation, 1);
+            }
+        });
+    }
+
+    fn assert_failure(observation: &ManagedExecutionResult, code: CanonicalErrorCode) {
+        assert_eq!(
+            observation.result.status, "failed",
+            "{:?}",
+            observation.result
+        );
+        assert_eq!(
+            observation.result.error.as_ref().map(|error| error.code),
+            Some(code),
+            "{:?}",
+            observation.result
+        );
+    }
 }
