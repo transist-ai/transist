@@ -45,12 +45,14 @@ ctrlc = "3.4"
 dialoguer = "0.12"
 ed25519-dalek = "3.0"
 hex = "0.4"
+hickory-resolver = "0.25.2"
 hostname = "0.4"
 httparse = "1.10.1"
 jsonschema = { version = "=0.63.2", default-features = false }
 libc = "0.2"
 lru = "0.19"
 mime_guess = "2.0"
+nix = { version = "0.31.3", features = ["net"] }
 rand = "0.10"
 ratatui = "0.30"
 ratatui-textarea = "0.9.4"
@@ -69,6 +71,7 @@ subtle = "2.6.1"
 tempfile = "3.10"
 thiserror = "2"
 time = { version = "0.3.47", features = ["formatting"] }
+tls-parser = "0.12.2"
 tokio = { version = "1.44", features = ["macros", "rt-multi-thread", "time"] }
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"

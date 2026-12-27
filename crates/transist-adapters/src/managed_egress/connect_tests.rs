@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use super::connect::{Reject, parse};
@@ -70,6 +72,10 @@ fn managed_connect_enforces_the_header_byte_limit() {
 
     assert_eq!(at_limit.len(), limit);
     assert_eq!(over_limit.len(), limit + 1);
+    assert_eq!(
+        parse(&at_limit.as_bytes()[..limit - 1], PASSWORD, &pairs),
+        Ok(None)
+    );
     assert_eq!(parse(at_limit.as_bytes(), PASSWORD, &pairs), Ok(Some(1)));
     assert_eq!(
         parse(over_limit.as_bytes(), PASSWORD, &pairs),
@@ -77,6 +83,10 @@ fn managed_connect_enforces_the_header_byte_limit() {
     );
 
     let oversized_fragment = format!("{}{}", &at_limit[..limit - 4], "aaaaa");
+    assert_eq!(
+        parse(&oversized_fragment.as_bytes()[..limit], PASSWORD, &pairs),
+        Err(Reject::Malformed)
+    );
     assert_eq!(
         parse(oversized_fragment.as_bytes(), PASSWORD, &pairs),
         Err(Reject::Malformed)
@@ -229,6 +239,8 @@ fn managed_connect_rejects_body_framing() {
         "Content-Length: 1\r\n",
         "Transfer-Encoding: chunked\r\n",
         "Transfer-Encoding: identity\r\n",
+        "Trailer: X-Test\r\n",
+        "Expect: 100-continue\r\n",
         "Content-Length: 0\r\nTransfer-Encoding: chunked\r\n",
     ] {
         let input = request(TARGET, TARGET, PASSWORD, headers);
@@ -335,6 +347,11 @@ fn managed_connect_error_responses_use_fixed_status_and_do_not_echo_input() {
         assert_eq!(reject, expected);
         let response = std::str::from_utf8(reject.response()).unwrap();
         assert_eq!(response.split_ascii_whitespace().nth(1), Some(status));
+        assert!(
+            response
+                .split("\r\n")
+                .any(|line| line.eq_ignore_ascii_case("Connection: close"))
+        );
 
         for marker in [
             target,

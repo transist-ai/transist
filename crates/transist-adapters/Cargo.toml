@@ -21,6 +21,7 @@ legacy-curl = []
 [dependencies]
 anyhow = { workspace = true }
 base64 = { workspace = true }
+hickory-resolver = { workspace = true }
 httparse = { workspace = true }
 libc = { workspace = true }
 reqwest = { workspace = true, features = ["blocking"] }
@@ -34,7 +35,12 @@ transist-prerequisites = { workspace = true }
 transist-protocol = { workspace = true }
 transist-trust-digest = { workspace = true }
 tempfile = { workspace = true }
+tls-parser = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "net", "sync"] }
 url = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true }
 
 [dev-dependencies]
 rcgen = { workspace = true }

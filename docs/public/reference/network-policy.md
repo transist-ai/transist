@@ -55,6 +55,13 @@ The client must send one HTTP/1.1 `CONNECT host:port` request with a matching
 bytes before the proxy responds. The proxy closes the connection on malformed
 requests (400), missing or incorrect credentials (407), or denied pairs (403).
 
+`200 Connection Established` means the proxy is ready for the first TLS
+ClientHello. The proxy checks one visible server name (SNI) against the
+CONNECT name before DNS. It rejects encrypted names, early data and hellos
+over 64 KiB. It looks up the absolute name, checks all A and AAAA answers,
+and connects once to the first checked address. Any local or special-purpose
+answer blocks the tunnel. Clients must verify the server certificate.
+
 ## Resolution
 
 - `mode` uses whole-policy replacement: step -> workflow/module -> global -> builtin.
