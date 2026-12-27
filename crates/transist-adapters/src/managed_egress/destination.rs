@@ -2,10 +2,13 @@
 //! Resolve an absolute name once and dial only a checked numeric address.
 
 use super::address::is_public;
+use hickory_resolver::TokioResolver;
 use hickory_resolver::config::{ResolveHosts, ResolverConfig};
-use hickory_resolver::name_server::TokioConnectionProvider;
-use hickory_resolver::proto::{ProtoErrorKind, op::ResponseCode, rr::RecordType};
-use hickory_resolver::{Name, TokioResolver};
+use hickory_resolver::net::{DnsError, NetError, runtime::TokioRuntimeProvider};
+use hickory_resolver::proto::{
+    op::ResponseCode,
+    rr::{Name, RecordType},
+};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use tokio::net::TcpStream;
@@ -52,18 +55,26 @@ impl Network for HostNetwork {
 }
 
 fn resolver() -> io::Result<TokioResolver> {
-    let (system, mut options) = hickory_resolver::system_conf::read_system_conf()
+    let (system, options) = hickory_resolver::system_conf::read_system_conf()
         .map_err(|_| io::Error::other("DNS configuration unavailable"))?;
+    resolver_for(system, options)
+}
+
+fn resolver_for(
+    system: ResolverConfig,
+    mut options: hickory_resolver::config::ResolverOpts,
+) -> io::Result<TokioResolver> {
     let config = ResolverConfig::from_parts(None, vec![], system.name_servers().to_vec());
     options.use_hosts_file = ResolveHosts::Never;
     options.cache_size = 0;
     options.attempts = 1;
     options.num_concurrent_reqs = 1;
-    Ok(
-        TokioResolver::builder_with_config(config, TokioConnectionProvider::default())
-            .with_options(options)
-            .build(),
-    )
+    // Check the whole answer set in pin(), including mixed public/private answers.
+    options.deny_answers.clear();
+    TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
+        .with_options(options)
+        .build()
+        .map_err(|_| io::Error::other("DNS resolver unavailable"))
 }
 
 async fn answers(
@@ -73,19 +84,14 @@ async fn answers(
 ) -> io::Result<Vec<IpAddr>> {
     match resolver.lookup(name, kind).await {
         Ok(records) => Ok(records
+            .answers()
             .iter()
-            .filter_map(|record| record.ip_addr())
+            .filter_map(|record| record.data.ip_addr())
             .collect()),
         // NODATA is a valid reply for a single-stack destination. NXDOMAIN,
         // timeouts and all other lookup errors invalidate both families.
-        Err(error)
-            if matches!(
-                error.proto().map(|error| error.kind()),
-                Some(ProtoErrorKind::NoRecordsFound {
-                    response_code: ResponseCode::NoError,
-                    ..
-                })
-            ) =>
+        Err(NetError::Dns(DnsError::NoRecordsFound(details)))
+            if details.response_code == ResponseCode::NoError =>
         {
             Ok(Vec::new())
         }
@@ -101,4 +107,69 @@ pub(super) async fn pin(network: &impl Network, host: &str, port: u16) -> Result
         return Err(());
     }
     Ok(SocketAddr::new(*records.first().ok_or(())?, port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hickory_resolver::config::{NameServerConfig, ResolverOpts};
+    use hickory_resolver::proto::{
+        op::Message,
+        rr::{RData, Record, rdata::A},
+    };
+    use std::time::Duration;
+    use tokio::net::UdpSocket;
+
+    #[tokio::test]
+    async fn managed_dns_resolver_keeps_mixed_answers_and_distinguishes_nodata() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = socket.local_addr().unwrap();
+        let mut server = NameServerConfig::udp(endpoint.ip());
+        server.connections[0].port = endpoint.port();
+        let config = ResolverConfig::from_parts(None, vec![], vec![server]);
+        let resolver = resolver_for(config, ResolverOpts::default()).unwrap();
+        let name = Name::from_ascii("api.example.com.").unwrap();
+        for (kind, code) in [
+            (RecordType::A, ResponseCode::NoError),
+            (RecordType::AAAA, ResponseCode::NoError),
+            (RecordType::AAAA, ResponseCode::NXDomain),
+        ] {
+            let reply = async {
+                let mut buf = [0; 1024];
+                let (size, peer) = socket.recv_from(&mut buf).await.unwrap();
+                let query = Message::from_vec(&buf[..size]).unwrap();
+                assert_eq!(query.queries[0].name, name);
+                assert_eq!(query.queries[0].query_type, kind);
+                let mut reply = Message::response(query.metadata.id, query.metadata.op_code);
+                reply.queries = query.queries;
+                reply.metadata.recursion_available = true;
+                reply.metadata.response_code = code;
+                if kind == RecordType::A {
+                    for ip in [A::new(93, 184, 216, 34), A::new(10, 0, 0, 1)] {
+                        reply.add_answer(Record::from_rdata(name.clone(), 60, RData::A(ip)));
+                    }
+                }
+                socket
+                    .send_to(&reply.to_vec().unwrap(), peer)
+                    .await
+                    .unwrap();
+            };
+            let lookup = answers(&resolver, name.clone(), kind);
+            let (records, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(lookup, reply)
+            })
+            .await
+            .unwrap();
+            if code == ResponseCode::NXDomain {
+                assert!(records.is_err());
+            } else if kind == RecordType::AAAA {
+                assert!(records.unwrap().is_empty());
+            } else {
+                let records = records.unwrap();
+                assert_eq!(records.len(), 2);
+                assert!(records.contains(&IpAddr::from([93, 184, 216, 34])));
+                assert!(records.contains(&IpAddr::from([10, 0, 0, 1])));
+            }
+        }
+    }
 }

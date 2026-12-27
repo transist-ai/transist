@@ -18,7 +18,7 @@ struct LocalNetwork {
 }
 
 impl Network for LocalNetwork {
-    async fn resolve(&self, name: hickory_resolver::Name) -> io::Result<Vec<IpAddr>> {
+    async fn resolve(&self, name: hickory_resolver::proto::rr::Name) -> io::Result<Vec<IpAddr>> {
         self.lookups.fetch_add(1, Ordering::SeqCst);
         assert_eq!(name.to_ascii(), format!("{HOST}."));
         Ok(vec![IpAddr::from(PUBLIC)])

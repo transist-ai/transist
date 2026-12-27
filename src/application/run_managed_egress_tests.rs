@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+//! Synthetic on-disk runs for read-only managed egress export.
 use crate::application::runs::execution::export_run_evidence;
 use crate::application::runs::transfers::{
     RunTreeTransferSummary, run_tree_transfer_summary, tests::run,

@@ -3006,7 +3006,7 @@ fn authorization_diagnostics_distinguish_ready_grants_from_unavailable_destinati
         "readiness": {
             "workflow": "demo@v1",
             "status": "not_deliverable",
-            "checks": [{"code": "run_policy", "status": "failed", "message": "capability not granted"}],
+            "checks": [{"code": "capability_not_granted", "status": "failed", "message": "capability not granted"}],
             "validation": {"missing_capabilities": [{"capability": "plugin", "resource": "shell", "operations": ["load"]}]}
         }
     });
@@ -3028,7 +3028,7 @@ fn readiness_plain_rendering_suggests_authorization_only_for_exact_authority_gap
         "workflow": "demo@v1",
         "status": "not_deliverable",
         "run_created": false,
-        "checks": [{"code": "step_policy", "status": "failed", "message": "capability not granted"}],
+        "checks": [{"code": "capability_not_granted", "status": "failed", "message": "capability not granted"}],
         "validation": {
             "missing_capabilities": [{"capability": "action", "resource": "shell/exec", "operations": ["execute"]}]
         }
@@ -3040,6 +3040,35 @@ fn readiness_plain_rendering_suggests_authorization_only_for_exact_authority_gap
     assert!(
         text.contains("Next: review exact missing authority with `transist workflows authorize")
     );
+}
+
+#[test]
+fn readiness_blocks_authorization_when_a_missing_tunnel_grant_is_not_the_only_failure() {
+    for code in [
+        "run_policy",
+        "step_policy",
+        "managed_egress_local_only",
+        "managed_egress_unavailable",
+        "managed_egress_policy_required",
+        "managed_egress_invalid",
+    ] {
+        let mut report = serde_json::json!({
+            "workflow": "demo@v1",
+            "status": "not_deliverable",
+            "checks": [
+                {"code": "capability_not_granted", "status": "failed", "message": "missing tunnel grant"},
+                {"code": code, "status": "failed", "message": "blocked"}
+            ],
+            "validation": {"missing_capabilities": [
+                {"capability": "network", "resource": "https://api.example.com:443", "operations": ["tunnel"]}
+            ]}
+        });
+        add_readiness_diagnostics(&mut report);
+        let diagnostics = &report["diagnostics"]["authorization"];
+        assert_eq!(diagnostics["eligible"], false, "{code}");
+        assert_eq!(diagnostics["blocking_codes"], serde_json::json!([code]));
+        assert!(!render_readiness_text(&report).contains("workflows authorize"));
+    }
 }
 
 #[test]

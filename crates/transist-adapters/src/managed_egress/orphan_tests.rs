@@ -25,7 +25,7 @@ const PASSWORD: &str = "0123456789abcdef0123456789abcdef0123456789abcdef01234567
 struct Offline;
 
 impl Network for Offline {
-    async fn resolve(&self, _: hickory_resolver::Name) -> io::Result<Vec<IpAddr>> {
+    async fn resolve(&self, _: hickory_resolver::proto::rr::Name) -> io::Result<Vec<IpAddr>> {
         unreachable!("the fixture must not resolve an upstream name")
     }
 

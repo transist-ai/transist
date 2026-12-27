@@ -353,5 +353,5 @@ fn denial_counts(denials: ManagedDenials) -> String {
 }
 
 #[cfg(test)]
-#[path = "managed_egress_tests.rs"]
+#[path = "../../run_managed_egress_tests.rs"]
 mod tests;

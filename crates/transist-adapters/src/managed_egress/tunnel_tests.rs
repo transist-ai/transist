@@ -3,7 +3,7 @@ use super::destination::{HostNetwork, Network};
 use super::tunnel::{Failure, establish};
 use super::{connect, hello};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use hickory_resolver::Name;
+use hickory_resolver::proto::rr::Name;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;

@@ -30,7 +30,7 @@ struct Offline;
 
 #[cfg(target_os = "macos")]
 impl Network for Offline {
-    async fn resolve(&self, _: hickory_resolver::Name) -> io::Result<Vec<IpAddr>> {
+    async fn resolve(&self, _: hickory_resolver::proto::rr::Name) -> io::Result<Vec<IpAddr>> {
         unreachable!("these fixtures must never resolve an upstream name")
     }
 
@@ -44,7 +44,7 @@ struct FailedDial(Arc<AtomicUsize>);
 
 #[cfg(target_os = "macos")]
 impl Network for FailedDial {
-    async fn resolve(&self, name: hickory_resolver::Name) -> io::Result<Vec<IpAddr>> {
+    async fn resolve(&self, name: hickory_resolver::proto::rr::Name) -> io::Result<Vec<IpAddr>> {
         assert_eq!(name.to_ascii(), format!("{HOST}."));
         Ok(vec![IpAddr::from([93, 184, 216, 34])])
     }
