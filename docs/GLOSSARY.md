@@ -84,6 +84,12 @@ location. Validation reports `deferred_to_dispatch` for input-dependent work;
 policy, authority, prerequisites, and secret checks still run before preparation.
 Complete input validation and deferred probes run before consumer invocation.
 
+## Managed Egress
+
+Outbound connections from a sandboxed process or MCP action through a
+runtime-owned proxy. Each permitted DNS name and port needs an explicit
+`tunnel` grant. See [Network Policy](public/reference/network-policy.md#managed-destinations).
+
 ## Managed Document
 
 A root-declared bounded `file` or `tree` whose exact intermediate content is owned

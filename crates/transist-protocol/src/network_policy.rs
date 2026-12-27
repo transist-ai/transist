@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Network policy types for workflow-scoped network governance.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeSet;
 
 /// Network access mode for a workflow or step.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -16,6 +17,8 @@ pub enum NetworkAccessMode {
     Allowlist,
     /// Deny all egress.
     None,
+    /// Allow only reviewed TLS destinations through the runtime proxy.
+    Managed,
 }
 
 /// Local process and MCP sandboxes cannot filter individual destinations.
@@ -32,37 +35,110 @@ impl UnsupportedNetworkAllowlist {
 }
 
 impl NetworkAccessMode {
-    /// Reject modes that a process or MCP sandbox cannot enforce.
-    /// Call this before applying the local-only ceiling.
+    /// Reject the legacy HTTP allowlist before applying the local-only ceiling.
+    /// Managed egress support must be checked separately.
     pub fn validate_local(self) -> Result<(), UnsupportedNetworkAllowlist> {
         match self {
             Self::Allowlist => Err(UnsupportedNetworkAllowlist),
-            Self::Any | Self::Loopback | Self::None => Ok(()),
+            Self::Any | Self::Loopback | Self::None | Self::Managed => Ok(()),
         }
     }
 }
 
 /// Network policy attached to a workflow or step.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
 pub struct NetworkPolicy {
     /// Network access mode.
-    #[serde(default)]
     pub mode: NetworkAccessMode,
-    /// Cooperative host allow-list metadata.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Host allowlist metadata. Managed mode requires exact DNS names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub allow_hosts: Vec<String>,
-    /// Cooperative port allow-list metadata.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Port allowlist metadata. Managed mode requires explicit ports.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub allow_ports: Vec<u16>,
-    /// Whether plugins should require TLS for remote destinations.
-    #[serde(default)]
+    /// Whether TLS is required for remote destinations. Must be true in managed mode.
     pub tls_required: bool,
-    /// Cooperative redirect limit for plugins that support redirects.
-    #[serde(default)]
+    /// Redirect limit for plugins that support redirects. Must be unset (zero) in managed mode.
     pub max_redirects: u32,
 }
 
+impl<'de> Deserialize<'de> for NetworkPolicy {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename = "NetworkPolicy")]
+        struct RawNetworkPolicy {
+            #[serde(default)]
+            mode: NetworkAccessMode,
+            #[serde(default)]
+            allow_hosts: Vec<String>,
+            #[serde(default)]
+            allow_ports: Vec<u16>,
+            #[serde(default)]
+            tls_required: bool,
+            #[serde(default)]
+            max_redirects: u32,
+        }
+
+        let raw = RawNetworkPolicy::deserialize(deserializer)?;
+        let policy = Self {
+            mode: raw.mode,
+            allow_hosts: raw.allow_hosts,
+            allow_ports: raw.allow_ports,
+            tls_required: raw.tls_required,
+            max_redirects: raw.max_redirects,
+        };
+        policy
+            .validate_managed()
+            .map_err(serde::de::Error::custom)?;
+        Ok(policy)
+    }
+}
+
 impl NetworkPolicy {
+    /// Checks the managed egress fields and returns an error if they are invalid.
+    /// Other modes keep their existing field rules.
+    pub fn validate_managed(&self) -> Result<(), String> {
+        if self.mode != NetworkAccessMode::Managed {
+            return Ok(());
+        }
+        if !(1..=32).contains(&self.allow_hosts.len()) {
+            return Err("managed network allow_hosts must contain 1 to 32 names".into());
+        }
+        let mut hosts = BTreeSet::new();
+        for host in &self.allow_hosts {
+            if !is_managed_dns_name(host) {
+                return Err(
+                    "managed network allow_hosts must use lowercase ASCII DNS names".into(),
+                );
+            }
+            if !hosts.insert(host) {
+                return Err("managed network allow_hosts must be unique".into());
+            }
+        }
+        if !(1..=8).contains(&self.allow_ports.len()) {
+            return Err("managed network allow_ports must contain 1 to 8 ports".into());
+        }
+        let mut ports = BTreeSet::new();
+        for &port in &self.allow_ports {
+            if port == 0 {
+                return Err("managed network allow_ports must use ports from 1 to 65535".into());
+            }
+            if !ports.insert(port) {
+                return Err("managed network allow_ports must be unique".into());
+            }
+        }
+        if !self.tls_required {
+            return Err("managed network requires tls_required: true".into());
+        }
+        if self.max_redirects != 0 {
+            return Err("managed network max_redirects must be omitted or zero".into());
+        }
+        Ok(())
+    }
+
     /// Returns true when the policy is the builtin default.
     pub fn is_default(&self) -> bool {
         self.mode == NetworkAccessMode::Any
@@ -114,6 +190,27 @@ impl NetworkPolicy {
     }
 }
 
+fn is_managed_dns_name(host: &str) -> bool {
+    let Some((_, final_label)) = host.rsplit_once('.') else {
+        return false;
+    };
+    // URL parsers can treat a numeric final label as part of an IPv4 address.
+    let numeric_final_label = final_label.bytes().all(|byte| byte.is_ascii_digit())
+        || final_label
+            .strip_prefix("0x")
+            .is_some_and(|digits| digits.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    !numeric_final_label
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        })
+}
+
 fn merge_strings<const N: usize>(levels: [Option<&[String]>; N]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut merged = Vec::new();
@@ -160,7 +257,7 @@ mod tests {
 
     #[test]
     fn network_policy_local_support_is_distinct_from_parsing() {
-        for name in ["none", "loopback", "any", "allowlist"] {
+        for name in ["none", "loopback", "any", "allowlist", "managed"] {
             let mode: NetworkAccessMode = serde_json::from_value(name.into()).unwrap();
             if name == "allowlist" {
                 let err = mode.validate_local().unwrap_err();
@@ -188,6 +285,154 @@ mod tests {
             tls_required,
             max_redirects,
         }
+    }
+
+    #[test]
+    fn managed_contract_round_trips_example() {
+        let authored = serde_json::json!({
+            "mode": "managed",
+            "allow_hosts": ["api.example.com"],
+            "allow_ports": [443],
+            "tls_required": true
+        });
+        let managed: NetworkPolicy = serde_json::from_value(authored.clone()).unwrap();
+        assert_eq!(
+            managed,
+            policy(
+                NetworkAccessMode::Managed,
+                &["api.example.com"],
+                &[443],
+                true,
+                0,
+            )
+        );
+        let mut canonical = authored;
+        canonical["max_redirects"] = 0.into();
+        assert_eq!(serde_json::to_value(&managed).unwrap(), canonical);
+        assert_eq!(
+            serde_json::from_value::<NetworkPolicy>(canonical).unwrap(),
+            managed,
+        );
+    }
+
+    fn assert_invalid_managed(policy: &NetworkPolicy, field: &str) {
+        let error = policy.validate_managed().unwrap_err();
+        assert!(error.contains(field), "{error}");
+        let encoded = serde_json::to_value(policy).unwrap();
+        let error = serde_json::from_value::<NetworkPolicy>(encoded).unwrap_err();
+        assert!(error.to_string().contains(field), "{error}");
+    }
+
+    #[test]
+    fn managed_contract_rejects_invalid_host_names() {
+        let long_label = format!("{}.example", "a".repeat(64));
+        let label = "a".repeat(63);
+        let long_name = format!("{label}.{label}.{label}.{label}");
+        for host in [
+            "",
+            "localhost",
+            "api..example",
+            ".example",
+            "api.example.",
+            "-api.example",
+            "api.example-",
+            "API.example",
+            "é.example",
+            "api_test.example",
+            "*.example",
+            "https://api.example",
+            "api.example:443",
+            "api.example/path",
+            "api%2eexample.com",
+            " api.example",
+            "api.\texample",
+            "${{ inputs.host }}",
+            "127.0.0.1",
+            "127.1",
+            "2130706433",
+            "[::1]",
+            "::1",
+            "example.65535",
+            "127.0x1",
+            "example.0xdeadbeef",
+            "example.0x",
+            &long_label,
+            &long_name,
+        ] {
+            let managed = policy(NetworkAccessMode::Managed, &[host], &[443], true, 0);
+            assert_invalid_managed(&managed, "allow_hosts");
+        }
+    }
+
+    #[test]
+    fn managed_contract_checks_list_counts_and_duplicates() {
+        let mut managed = policy(NetworkAccessMode::Managed, &[], &[], true, 0);
+        assert_invalid_managed(&managed, "allow_hosts");
+        managed.allow_hosts = vec!["api.example".into(); 2];
+        assert_invalid_managed(&managed, "allow_hosts");
+        managed.allow_hosts = (1..=33)
+            .map(|index| format!("api-{index}.example"))
+            .collect();
+        assert_invalid_managed(&managed, "allow_hosts");
+        managed.allow_hosts.truncate(32);
+        let label = "a".repeat(63);
+        managed.allow_hosts[0] = format!("{label}.{label}.{label}.{}", "a".repeat(61));
+        assert_invalid_managed(&managed, "allow_ports");
+        managed.allow_ports = vec![443, 443];
+        assert_invalid_managed(&managed, "allow_ports");
+        managed.allow_ports = vec![0];
+        assert_invalid_managed(&managed, "allow_ports");
+        managed.allow_ports = (1..=9).collect();
+        assert_invalid_managed(&managed, "allow_ports");
+        managed.allow_ports.truncate(8);
+        managed.allow_ports[7] = u16::MAX;
+        managed.validate_managed().unwrap();
+        let encoded = serde_json::to_value(&managed).unwrap();
+        assert_eq!(
+            serde_json::from_value::<NetworkPolicy>(encoded.clone()).unwrap(),
+            managed,
+        );
+        for invalid_port in [serde_json::json!(-1), serde_json::json!(65536)] {
+            let mut authored = encoded.clone();
+            authored["allow_ports"][0] = invalid_port;
+            assert!(serde_json::from_value::<NetworkPolicy>(authored).is_err());
+        }
+    }
+
+    #[test]
+    fn managed_contract_requires_tls_and_no_redirect_limit() {
+        let mut managed = policy(
+            NetworkAccessMode::Managed,
+            &["api.example"],
+            &[443],
+            false,
+            0,
+        );
+        assert_invalid_managed(&managed, "tls_required");
+        let mut authored = serde_json::to_value(&managed).unwrap();
+        authored.as_object_mut().unwrap().remove("tls_required");
+        let error = serde_json::from_value::<NetworkPolicy>(authored).unwrap_err();
+        assert!(error.to_string().contains("tls_required"));
+        managed.tls_required = true;
+        managed.max_redirects = 1;
+        assert_invalid_managed(&managed, "max_redirects");
+    }
+
+    #[test]
+    fn managed_contract_preserves_legacy_wire_bytes_and_defaults() {
+        let default: NetworkPolicy = serde_json::from_str("{}").unwrap();
+        assert!(default.is_default());
+        assert_eq!(
+            serde_json::to_string(&default).unwrap(),
+            r#"{"mode":"any","tls_required":false,"max_redirects":0}"#,
+        );
+        let legacy = concat!(
+            r#"{"mode":"allowlist","allow_hosts":["localhost","127.0.0.1","localhost"],"#,
+            r#""allow_ports":[80,80],"tls_required":false,"max_redirects":3}"#,
+        );
+        let legacy_policy: NetworkPolicy = serde_json::from_str(legacy).unwrap();
+        legacy_policy.validate_managed().unwrap();
+        assert_eq!(serde_json::to_string(&legacy_policy).unwrap(), legacy);
     }
 
     #[test]

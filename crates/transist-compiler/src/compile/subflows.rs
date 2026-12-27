@@ -158,6 +158,7 @@ fn validate_network_narrowing(
             )
         }
         NetworkAccessMode::None => child.mode == NetworkAccessMode::None,
+        NetworkAccessMode::Managed => false,
     };
     let parent_hosts = parent.allow_hosts.iter().collect::<BTreeSet<_>>();
     let parent_ports = parent.allow_ports.iter().collect::<BTreeSet<_>>();

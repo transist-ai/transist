@@ -657,6 +657,152 @@ cleanup:
     transist_compiler::validate_flow_in_home(&home_dir, &flow).expect("rust validate");
 }
 
+/// Returns the managed egress example as an authored workflow.
+fn managed_egress_workflow() -> Value {
+    yaml_serde::from_str(
+        r#"
+schema: transist.flow.v1
+id: managed_egress
+version: 0.1.0
+steps:
+  - id: invoke
+    uses: process:example/request
+    network: {mode: managed, allow_hosts: [api.example.com], allow_ports: [443], tls_required: true}
+"#,
+    )
+    .expect("parse managed egress example")
+}
+
+#[test]
+fn managed_egress_schema_accepts_example_and_limits() {
+    use serde_json::json;
+
+    let schema = compile_schema(&schema_dir().join("workflow.schema.json"));
+    let mut workflow = managed_egress_workflow();
+    assert_valid(&schema, &workflow, "managed egress example");
+
+    let mut hosts: Vec<_> = (0..29).map(|i| format!("api-{i}.example.com")).collect();
+    hosts.push("1.a".into());
+    hosts.push("api.0x0net".into());
+    let label = "a".repeat(63);
+    hosts.push(format!("{label}.{label}.{label}.{}", "b".repeat(61)));
+    let network = &mut workflow["steps"][0]["network"];
+    network["allow_hosts"] = json!(hosts);
+    network["allow_ports"] = json!([1, 80, 443, 8000, 8080, 8443, 9000, 65535]);
+    network["max_redirects"] = json!(0);
+    assert_valid(&schema, &workflow, "managed egress at allowed limits");
+}
+
+#[test]
+fn managed_egress_schema_rejects_invalid_hosts() {
+    use serde_json::json;
+
+    let schema = compile_schema(&schema_dir().join("workflow.schema.json"));
+    let mut workflow = managed_egress_workflow();
+    let long_label = format!("{}.example.com", "a".repeat(64));
+    let label = "a".repeat(63);
+    let long_name = format!("{label}.{label}.{label}.{}", "b".repeat(62));
+    for host in [
+        "",
+        "localhost",
+        "Api.example.com",
+        "café.example.com",
+        "api_example.com",
+        "-api.example.com",
+        "api-.example.com",
+        "api.-com",
+        "api.com-",
+        ".api.example.com",
+        "api..example.com",
+        "api.example.com.",
+        "*.example.com",
+        "https://api.example.com",
+        "api.example.com:443",
+        "api.example.com/path",
+        " api.example.com",
+        "api.example.com\n",
+        "api. example.com",
+        "{{inputs.host}}",
+        "127.0.0.1",
+        "127.1",
+        "2130706433",
+        "0177.0.0.01",
+        "0x7f.0x1",
+        "0x7f000001",
+        "api.123",
+        "api.09",
+        "api.0x7f",
+        "api.0x",
+        "::1",
+        "[::1]",
+        &long_label,
+        &long_name,
+    ] {
+        workflow["steps"][0]["network"]["allow_hosts"] = json!([host]);
+        assert!(!schema.is_valid(&workflow), "accepted host {host:?}");
+    }
+}
+
+#[test]
+fn managed_egress_schema_requires_lists_tls_and_no_redirects() {
+    use serde_json::json;
+
+    let schema = compile_schema(&schema_dir().join("workflow.schema.json"));
+    let valid = managed_egress_workflow();
+    for field in ["allow_hosts", "allow_ports", "tls_required"] {
+        let mut workflow = valid.clone();
+        workflow["steps"][0]["network"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(!schema.is_valid(&workflow), "accepted missing {field}");
+    }
+
+    let too_many_hosts: Vec<_> = (0..33).map(|i| format!("api-{i}.example.com")).collect();
+    for (field, value) in [
+        ("allow_hosts", json!([])),
+        ("allow_hosts", json!(["api.example.com", "api.example.com"])),
+        ("allow_hosts", json!(too_many_hosts)),
+        ("allow_ports", json!([])),
+        ("allow_ports", json!([443, 443])),
+        ("allow_ports", json!([1, 2, 3, 4, 5, 6, 7, 8, 9])),
+        ("allow_ports", json!([0])),
+        ("allow_ports", json!([65536])),
+        ("allow_ports", json!(["443"])),
+        ("tls_required", json!(false)),
+        ("max_redirects", json!(1)),
+        ("max_redirects", Value::Null),
+    ] {
+        let mut workflow = valid.clone();
+        workflow["steps"][0]["network"][field] = value.clone();
+        assert!(!schema.is_valid(&workflow), "accepted {field}: {value}");
+    }
+}
+
+#[test]
+fn managed_egress_schema_preserves_other_network_modes() {
+    use serde_json::json;
+
+    let schema = compile_schema(&schema_dir().join("workflow.schema.json"));
+    let mut workflow = managed_egress_workflow();
+    for network in [
+        json!({}),
+        json!({"mode": "any", "allow_ports": []}),
+        json!({"mode": "loopback"}),
+        json!({
+            "mode": "allowlist",
+            "allow_hosts": ["*.EXAMPLE.com", "*.EXAMPLE.com"],
+            "allow_ports": [443, 443],
+            "tls_required": false,
+            "max_redirects": 4
+        }),
+        json!({"mode": "none"}),
+    ] {
+        workflow["steps"][0]["network"] = network;
+        assert_valid(&schema, &workflow, "legacy network policy");
+    }
+}
+
 #[test]
 fn workflow_schema_accepts_governed_declarations_and_rejects_version_ranges() {
     let schema = compile_schema(

@@ -425,6 +425,9 @@ This contract protects the local runtime behavior that must not drift silently w
   HTTP destination filtering and local-only narrowing retain their own rules.
   Static preflight verifies a plan, not native isolation; adapters enforce the
   supported modes using the platform sandbox.
+  `managed` is an explicit request for brokered tunnels. A network `connect`
+  or `redirect` grant cannot authorize a `tunnel`. If the managed backend is
+  unavailable, reject the request before launch or authorization writes.
 - **Invocation Metadata Identity**: The private `TRANSIST_RUNTIME_METADATA_FILE`
   JSON includes additive `run: {id: ...}` copied exactly from the owning
   `ExecutionRequest.run_id`. Contained runs expose their current child identity;

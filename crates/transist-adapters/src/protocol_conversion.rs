@@ -252,6 +252,23 @@ pub(crate) fn failure_result(
     }
 }
 
+/// Rejects a managed request before adapter setup.
+pub(crate) fn managed_egress_failure(
+    request: &ExecutionRequest,
+    timer: &crate::InvocationTimer,
+) -> Option<ExecutionResult> {
+    crate::managed_egress_requested(request).then(|| {
+        failure_result(
+            request,
+            CanonicalErrorCode::PolicyDenied,
+            crate::MANAGED_EGRESS_UNAVAILABLE_MESSAGE,
+            String::new(),
+            Some(2),
+            timer.snapshot(),
+        )
+    })
+}
+
 /// Creates a failure result for sandbox setup failures with structured metadata
 /// in the output field so the kernel can emit a `filesystem_policy.sandbox_failed` event.
 pub(crate) fn sandbox_failure_result(

@@ -19,6 +19,23 @@ network:
 
 Global home defaults live under `<home>/settings.yaml` as `network_policy:`.
 
+## Managed destinations
+
+The schema accepts this opt-in declaration on an invoke:
+
+```yaml
+network: {mode: managed, allow_hosts: [api.example.com], allow_ports: [443], tls_required: true}
+```
+
+List 1–32 unique lowercase ASCII DNS names and 1–8 unique ports (1–65535).
+Each name needs at least two labels. IP addresses, URLs, wildcards, templates,
+whitespace and trailing dots are invalid. Require TLS and omit `max_redirects`
+or set it to zero. Review every host and port combination.
+
+The `network` capability uses a separate `tunnel` operation for each pair.
+Existing `connect` and `redirect` grants do not cover it. This build rejects
+managed execution with `managed_egress_unavailable`.
+
 ## Resolution
 
 - `mode` uses whole-policy replacement: step -> workflow/module -> global -> builtin.

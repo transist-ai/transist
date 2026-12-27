@@ -399,6 +399,9 @@ fn make_execution_request_unchecked(
     else {
         return Ok(None);
     };
+    if step.effective_network_policy.mode == transist_protocol::NetworkAccessMode::Managed {
+        bail!("managed_egress_unavailable: step '{}'", step.id);
+    }
     if matches!(adapter, AdapterKind::Process | AdapterKind::Mcp) {
         step.effective_network_policy.mode.validate_local()?;
     }

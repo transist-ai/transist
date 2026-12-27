@@ -20,7 +20,10 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "linux")]
 use std::net::{IpAddr, UdpSocket};
 
-use transist_adapters::{HttpAdapter, McpAdapter, ProcessAdapter, validate_static_preflight_steps};
+use transist_adapters::{
+    AdapterRouter, HttpAdapter, McpAdapter, ProcessAdapter, validate_static_preflight_steps,
+    validate_static_preflight_steps_with_catalog,
+};
 use transist_core::ports::{
     ExecutionInvocation, ExecutionPort, PreflightInvocation, PreflightPort, RemoteSecretPolicy,
 };
@@ -3702,4 +3705,138 @@ fn network_assurance_rejects_local_allowlists() {
         assert!(error.message.contains("network_allowlist_unsupported"));
         assert!(!marker.exists());
     }
+}
+
+fn assert_managed_disabled(
+    adapter: &(impl ExecutionPort + PreflightPort),
+    invocation: &ExecutionInvocation,
+    home: &Path,
+) {
+    let router = AdapterRouter::with_builtin_adapters(Arc::new(LocalActiveRecordStore)).unwrap();
+    let catalog =
+        transist_plugins::ValidatedPluginCatalog::new(home.to_path_buf(), BTreeMap::new());
+    let probe = PreflightInvocation {
+        request: invocation.request.clone(),
+        available_secret_refs: vec![],
+        remote_secret_policy: invocation.remote_secret_policy,
+    };
+    let probes = std::slice::from_ref(&probe);
+    let deferred = ["/query".to_string()];
+    for checks in [
+        validate_static_preflight_steps(probes).unwrap(),
+        validate_static_preflight_steps_with_catalog(probes, &catalog).unwrap(),
+        adapter.validate_deferred_input(&probe, &deferred).unwrap(),
+        router.validate_deferred_input(&probe, &deferred).unwrap(),
+        adapter.preflight_steps(probes).unwrap(),
+        router.preflight_steps(probes).unwrap(),
+    ] {
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        let check = &checks[0];
+        assert_eq!(check.status, PreflightStatus::Failed);
+        assert_eq!(check.kind, "managed_egress_unavailable");
+        assert_eq!(check.step_ids, ["step"]);
+        assert!(check.message.contains("managed_egress_unavailable"));
+    }
+
+    for result in [
+        adapter.execute_step(invocation).unwrap(),
+        router.execute_step(invocation).unwrap(),
+    ] {
+        assert_eq!(result.status, "failed");
+        let error = result.error.expect("managed policy denial");
+        assert_eq!(error.code, CanonicalErrorCode::PolicyDenied);
+        assert!(error.message.contains("managed_egress_unavailable"));
+    }
+    assert!(!home.join(".transist-staging").exists());
+}
+
+fn managed_disabled_policy(port: u16) -> serde_json::Value {
+    serde_json::json!({
+        "workspace_declared": true,
+        "network": {
+            "source": "step",
+            "mode": "managed",
+            "allow_hosts": ["api.example.com"],
+            "allow_ports": [port],
+            "tls_required": true,
+            "max_redirects": 0,
+        },
+    })
+}
+
+#[test]
+fn managed_disabled_process_and_mcp_reject_before_startup() {
+    for kind in [AdapterKind::Process, AdapterKind::Mcp] {
+        let repo = sandbox_tempdir("managed-home-");
+        let workspace = sandbox_tempdir("managed-workspace-");
+        let source = repo.path().join("source");
+        let (plugin, script) = if kind == AdapterKind::Process {
+            write_process_preflight_plugin(&source, "process.echo", "process.echo", "{}");
+            ("process.echo", "plugin.py")
+        } else {
+            write_mcp_plugin(&source);
+            ("mcp.echo", "server.py")
+        };
+        let script = source.join(script);
+        let body = fs::read_to_string(&script).unwrap();
+        let (shebang, body) = body.split_once('\n').unwrap();
+        fs::write(
+            &script,
+            format!("{shebang}\nopen('started', 'w').close()\n{body}"),
+        )
+        .unwrap();
+        let manifest = source.join("plugin.yaml");
+        let body = fs::read_to_string(&manifest).unwrap();
+        fs::write(
+            &manifest,
+            body.replace(
+                "\nactions:",
+                "\n  env:\n    TMPDIR: runtime://temp/managed-probe\nactions:",
+            ),
+        )
+        .unwrap();
+        install_plugin_file(repo.path(), &manifest).unwrap();
+
+        let mut call = request(repo.path(), kind, plugin, "echo", serde_json::json!({}));
+        call.request.paths.workspace_dir = workspace.path().display().to_string();
+        call.request.timeout_ms = Some(1_000);
+        call.request.policy = managed_disabled_policy(443);
+        if kind == AdapterKind::Process {
+            assert_managed_disabled(&process_adapter(), &call, &repo.path().join(".transist"));
+        } else {
+            assert_managed_disabled(&mcp_adapter(), &call, &repo.path().join(".transist"));
+        }
+        assert!(!workspace.path().join("started").exists());
+        assert!(
+            !Path::new(&call.request.paths.run_root)
+                .join("managed-probe")
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn managed_disabled_http_rejects_before_connecting() {
+    let repo = sandbox_tempdir("managed-http-");
+    let listener = bind_loopback("managed_disabled_http");
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let source = repo.path().join("source");
+    write_http_plugin(&source, &format!("https://{address}"));
+    install_plugin_file(repo.path(), &source.join("plugin.yaml")).unwrap();
+
+    let mut call = request(
+        repo.path(),
+        AdapterKind::Http,
+        "http.echo",
+        "echo",
+        serde_json::json!({}),
+    );
+    call.request.timeout_ms = Some(1_000);
+    call.request.policy = managed_disabled_policy(address.port());
+    assert_managed_disabled(&http_adapter(), &call, &repo.path().join(".transist"));
+    assert_eq!(
+        listener.accept().expect_err("no HTTP connection").kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }

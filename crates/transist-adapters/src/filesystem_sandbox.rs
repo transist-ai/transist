@@ -290,6 +290,9 @@ fn build_sandbox_plan_with_mount_policy(
     context: &SandboxContext,
     runtime_mount_policy: RuntimeMountPolicy,
 ) -> Result<SandboxPlan, String> {
+    if network_policy.mode == NetworkAccessMode::Managed {
+        return Err(crate::MANAGED_EGRESS_UNAVAILABLE_MESSAGE.to_string());
+    }
     network_policy
         .mode
         .validate_local()
@@ -727,6 +730,9 @@ fn build_macos_network_policy_block(network_policy: &NetworkPolicy) -> Result<St
         NetworkAccessMode::Allowlist => {
             return Err(transist_protocol::network_policy::UnsupportedNetworkAllowlist.to_string());
         }
+        NetworkAccessMode::Managed => {
+            return Err(crate::MANAGED_EGRESS_UNAVAILABLE_MESSAGE.to_string());
+        }
         NetworkAccessMode::Loopback => {
             "(deny network-outbound)\n(allow network-outbound (remote ip \"localhost:*\"))\n(allow network-bind)\n"
                 .to_string()
@@ -845,6 +851,17 @@ fn build_bwrap_plan(
     network_policy: &NetworkPolicy,
     runtime_mount_policy: RuntimeMountPolicy,
 ) -> Result<SandboxPlan, String> {
+    let launcher_network_mode = match network_policy.mode {
+        NetworkAccessMode::None => Some(LinuxNetworkMode::None),
+        NetworkAccessMode::Loopback => Some(LinuxNetworkMode::Loopback),
+        NetworkAccessMode::Any => None,
+        NetworkAccessMode::Allowlist => {
+            return Err(transist_protocol::network_policy::UnsupportedNetworkAllowlist.to_string());
+        }
+        NetworkAccessMode::Managed => {
+            return Err(crate::MANAGED_EGRESS_UNAVAILABLE_MESSAGE.to_string());
+        }
+    };
     // Resolve once, then validate and mount these same source/destination pairs.
     // In particular, never re-resolve a host symlink after checking its target.
     let read_grants = policy
@@ -902,14 +919,6 @@ fn build_bwrap_plan(
     for home in &granted_homes {
         bwrap_args.extend(["--tmpfs".to_string(), home.display().to_string()]);
     }
-    let launcher_network_mode = match network_policy.mode {
-        NetworkAccessMode::None => Some(LinuxNetworkMode::None),
-        NetworkAccessMode::Loopback => Some(LinuxNetworkMode::Loopback),
-        NetworkAccessMode::Any => None,
-        NetworkAccessMode::Allowlist => {
-            return Err(transist_protocol::network_policy::UnsupportedNetworkAllowlist.to_string());
-        }
-    };
     if launcher_network_mode.is_some() {
         bwrap_args.push("--unshare-net".to_string());
         // Bubblewrap may raise `lo` itself. Both strict modes run the internal

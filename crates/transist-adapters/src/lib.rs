@@ -15,6 +15,9 @@
 pub const TRANSIST_ADAPTERS_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub(crate) const LIVE_PROGRESS_FILE_NAME: &str = ".transist-live-progress.json";
+const MANAGED_EGRESS_UNAVAILABLE: &str = "managed_egress_unavailable";
+const MANAGED_EGRESS_UNAVAILABLE_MESSAGE: &str =
+    "managed_egress_unavailable: managed network access is not available in this runtime";
 
 use anyhow::{Context, Result, anyhow, bail};
 use std::collections::BTreeMap;
@@ -130,6 +133,11 @@ pub(crate) use secrets::{
     cleanup_temp_files, inject_http_action_secrets,
 };
 pub(crate) use timing::*;
+
+// Check the mode before parsing fields so a malformed managed policy is also denied early.
+fn managed_egress_requested(request: &ExecutionRequest) -> bool {
+    request.policy["network"]["mode"].as_str() == Some("managed")
+}
 
 pub(crate) fn redact_json(
     value: serde_json::Value,

@@ -25,15 +25,17 @@ use transist_prerequisites::{
     EvaluationContext, PrerequisiteScope, PrerequisiteStatus as HostPrerequisiteStatus,
     evaluate_prerequisites,
 };
-use transist_protocol::ExecutionRequest;
+use transist_protocol::{ExecutionRequest, NetworkAccessMode};
 
 use crate::paths::RUNTIME_TEMP_DIR_METADATA_KEY;
 use crate::paths::home_dir_from_run_root;
 use crate::plugin_loader::load_plugin_from_request;
 use crate::{
-    SandboxPlan, build_sandbox_plan, filesystem_policy_from_request, network_policy_from_request,
-    project_action_input, sandbox_context_from_request, strict_filesystem_policy_requested,
-    strict_local_policy_requested, strict_local_sandbox_backend_label,
+    MANAGED_EGRESS_UNAVAILABLE, MANAGED_EGRESS_UNAVAILABLE_MESSAGE, SandboxPlan,
+    build_sandbox_plan, filesystem_policy_from_request, managed_egress_requested,
+    network_policy_from_request, project_action_input, sandbox_context_from_request,
+    strict_filesystem_policy_requested, strict_local_policy_requested,
+    strict_local_sandbox_backend_label,
 };
 
 const PREFLIGHT_PROBE_CONCURRENCY_ENV: &str = "TRANSIST_PREFLIGHT_PROBE_CONCURRENCY";
@@ -186,6 +188,11 @@ enum PreparedLocalPreflightOutcome {
 fn prepare_local_preflight_probe(
     group: PreflightProbeGroup,
 ) -> Result<PreparedLocalPreflightOutcome> {
+    if managed_egress_requested(&group.target.request) {
+        return Ok(PreparedLocalPreflightOutcome::Check(
+            managed_egress_group_failure(&group),
+        ));
+    }
     let private = private_preflight_request(&group.target.request)?;
     let request = &private.request;
     let filesystem_policy = match filesystem_policy_from_request(request) {
@@ -952,6 +959,9 @@ fn validate_static_preflight_target_with_catalog(
             ),
         )));
     }
+    if let Some(check) = managed_egress_preflight_failure(&invocation.request) {
+        return Err(Box::new(check));
+    }
     if matches!(expected_adapter, AdapterKind::Process | AdapterKind::Mcp)
         && let Ok(Some(policy)) = network_policy_from_request(&invocation.request)
         && let Err(error) = policy.mode.validate_local()
@@ -1070,6 +1080,29 @@ pub fn validate_deferred_preflight_input(
             Ok((_, checks)) => checks,
             Err(check) => vec![*check],
         },
+    )
+}
+
+/// Rejects a managed request before plugin validation or probing.
+pub(crate) fn managed_egress_preflight_failure(
+    request: &ExecutionRequest,
+) -> Option<PreflightCheck> {
+    managed_egress_requested(request).then(|| {
+        preflight_check_for_request(
+            request,
+            MANAGED_EGRESS_UNAVAILABLE,
+            PreflightStatus::Failed,
+            MANAGED_EGRESS_UNAVAILABLE_MESSAGE,
+        )
+    })
+}
+
+fn managed_egress_group_failure(group: &PreflightProbeGroup) -> PreflightCheck {
+    preflight_group_check(
+        group,
+        MANAGED_EGRESS_UNAVAILABLE,
+        PreflightStatus::Failed,
+        MANAGED_EGRESS_UNAVAILABLE_MESSAGE,
     )
 }
 
@@ -1311,6 +1344,9 @@ pub(crate) fn filesystem_policy_static_check(
 /// Validates network sandbox construction without creating a staging area.
 pub(crate) fn network_policy_static_check(group: &PreflightProbeGroup) -> Option<PreflightCheck> {
     let request = &group.target.request;
+    if managed_egress_requested(request) {
+        return Some(managed_egress_group_failure(group));
+    }
     if request.adapter_kind == AdapterKind::Http
         || !strict_local_policy_requested(request)
         || request
@@ -1339,6 +1375,13 @@ pub(crate) fn network_policy_static_check(group: &PreflightProbeGroup) -> Option
             ));
         }
     };
+    let mode_label = match network_policy.mode {
+        NetworkAccessMode::Any => "any (unrestricted)",
+        NetworkAccessMode::None => "none",
+        NetworkAccessMode::Loopback => "loopback",
+        NetworkAccessMode::Allowlist => "allowlist",
+        NetworkAccessMode::Managed => return Some(managed_egress_group_failure(group)),
+    };
     let filesystem_policy = filesystem_policy_from_request(request)
         .ok()
         .flatten()
@@ -1354,16 +1397,8 @@ pub(crate) fn network_policy_static_check(group: &PreflightProbeGroup) -> Option
             "network_egress_boundary",
             PreflightStatus::Passed,
             format!(
-                "local sandbox backend '{}' can construct network plan for mode '{}'",
-                strict_local_sandbox_backend_label(),
-                match network_policy.mode {
-                    transist_protocol::network_policy::NetworkAccessMode::Any => {
-                        "any (unrestricted)"
-                    }
-                    transist_protocol::network_policy::NetworkAccessMode::None => "none",
-                    transist_protocol::network_policy::NetworkAccessMode::Loopback => "loopback",
-                    transist_protocol::network_policy::NetworkAccessMode::Allowlist => "allowlist",
-                }
+                "local sandbox backend '{}' can construct network plan for mode '{mode_label}'",
+                strict_local_sandbox_backend_label()
             ),
         )),
         Err(error) => Some(preflight_group_check(

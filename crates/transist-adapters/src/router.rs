@@ -13,9 +13,9 @@ use transist_protocol::{
     ProtocolError, TEP_INVOKE_RESULT_TYPE_V1, TEP_PROTOCOL_VERSION_V1,
 };
 
-use crate::preflight::preflight_probe_concurrency_from_env;
+use crate::preflight::{managed_egress_preflight_failure, preflight_probe_concurrency_from_env};
 use crate::timing::InvocationTimer;
-use crate::{HttpAdapter, McpAdapter, ProcessAdapter, preflight_check};
+use crate::{HttpAdapter, McpAdapter, ProcessAdapter, managed_egress_failure, preflight_check};
 
 #[derive(Default)]
 /// Router that dispatches execution and preflight requests by adapter kind.
@@ -104,6 +104,9 @@ impl ExecutionPort for AdapterRouter {
     fn execute_step(&self, invocation: &ExecutionInvocation) -> Result<ExecutionResult> {
         let timer = InvocationTimer::new();
         let request = &invocation.request;
+        if let Some(result) = managed_egress_failure(request, &timer) {
+            return Ok(result);
+        }
         let Some(adapter) = self.adapters.get(&request.adapter_kind) else {
             return Ok(router_failure_result(
                 request,
@@ -153,6 +156,10 @@ impl PreflightPort for AdapterRouter {
         let mut grouped = BTreeMap::<AdapterKind, Vec<PreflightInvocation>>::new();
         let mut checks = Vec::new();
         for invocation in invocations {
+            if let Some(check) = managed_egress_preflight_failure(&invocation.request) {
+                checks.push(check);
+                continue;
+            }
             let adapter_kind = invocation.request.adapter_kind;
             if !self.preflight_adapters.contains_key(&adapter_kind) {
                 checks.push(preflight_check(

@@ -15,6 +15,9 @@ impl ExecutionPort for McpAdapter {
     fn execute_step(&self, invocation: &ExecutionInvocation) -> Result<ExecutionResult> {
         let timer = InvocationTimer::new();
         let request = &invocation.request;
+        if let Some(result) = managed_egress_failure(request, &timer) {
+            return Ok(result);
+        }
         if let Ok(Some(policy)) = network_policy_from_request(request)
             && let Err(error) = policy.mode.validate_local()
         {

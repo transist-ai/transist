@@ -26,7 +26,7 @@ pub enum CapabilityName {
     Secret,
     /// Permission to access a filesystem resource.
     Filesystem,
-    /// Permission to connect to or redirect to a network origin.
+    /// Permission to connect, redirect, or open a tunnel to a network origin.
     Network,
     /// Permission to request or decide a manual approval gate.
     Approval,
@@ -54,7 +54,7 @@ impl CapabilityName {
             Self::Provider => &["use"],
             Self::Secret => &["read"],
             Self::Filesystem => &["list", "read", "create", "write", "delete", "rename"],
-            Self::Network => &["connect", "redirect"],
+            Self::Network => &["connect", "redirect", "tunnel"],
             Self::Approval => &["request", "decide"],
         }
     }
@@ -603,6 +603,28 @@ pub fn canonical_external_policy_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_contract_tunnel_requires_its_own_network_grant() {
+        let authored = serde_json::json!({
+            "capability": "network",
+            "resource": "https://api.example.com:443",
+            "operations": ["tunnel"],
+        });
+        let tunnel: CapabilityRequest = serde_json::from_value(authored.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&tunnel).unwrap(), authored);
+        assert!(tunnel.grants(&tunnel));
+
+        let http = CapabilityRequest::new(
+            CapabilityName::Network,
+            "https://api.example.com:443",
+            ["connect", "redirect"],
+        )
+        .unwrap();
+        assert!(!http.grants(&tunnel));
+        assert!(!tunnel.grants(&http));
+        assert!(CapabilityRequest::new(CapabilityName::Adapter, "http", ["tunnel"]).is_err());
+    }
 
     #[test]
     fn canonicalizes_and_matches_exact_grants() {

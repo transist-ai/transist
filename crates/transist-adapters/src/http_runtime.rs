@@ -150,8 +150,10 @@ fn remove_at_pointer(root: &mut serde_json::Value, pointer: &str) {
 
 fn resolve_validated_destination(url: &Url, policy: &NetworkPolicy) -> Result<SocketAddr> {
     let url = validate_http_url(url)?;
-    if policy.mode == NetworkAccessMode::None {
-        bail!("HTTP network policy denied all connections (mode: none)");
+    match policy.mode {
+        NetworkAccessMode::Managed => bail!("{MANAGED_EGRESS_UNAVAILABLE_MESSAGE}"),
+        NetworkAccessMode::None => bail!("HTTP network policy denied all connections (mode: none)"),
+        NetworkAccessMode::Any | NetworkAccessMode::Loopback | NetworkAccessMode::Allowlist => {}
     }
     let port = effective_port(&url)?;
     let host = url
