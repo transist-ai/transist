@@ -5,7 +5,7 @@
 //! construction from the effective filesystem policy, and command wrapping for
 //! local subprocess isolation.
 
-// SAFETY: OS-integration: sandbox setup uses libc geteuid/getegid and env mutation in tests.
+// SAFETY: OS-integration: sandbox setup checks Linux socket namespaces and tests override the launcher environment.
 #![allow(unsafe_code)]
 
 use std::collections::BTreeSet;
@@ -19,6 +19,9 @@ use transist_protocol::{
 use crate::paths::{
     RUNTIME_TEMP_DIR_METADATA_KEY, home_dir_from_run_root, runtime_temp_visible_root,
 };
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod managed_handoff;
 
 const LINUX_SYSTEM_BIND_PATHS: &[&str] = &["/usr", "/bin", "/lib", "/lib64", "/sbin"];
 const MACOS_RUNTIME_WRITE_PATHS: &[&str] = &["/dev"];
@@ -206,6 +209,8 @@ impl SandboxPlan {
 enum LinuxNetworkMode {
     None,
     Loopback,
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    Managed,
 }
 
 impl LinuxNetworkMode {
@@ -213,6 +218,8 @@ impl LinuxNetworkMode {
         match self {
             Self::None => "none",
             Self::Loopback => "loopback",
+            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+            Self::Managed => "managed",
         }
     }
 }
@@ -1503,9 +1510,15 @@ fn find_system_launcher() -> Result<PathBuf, String> {
 mod document_review;
 
 #[cfg(test)]
+#[path = "filesystem_sandbox"]
 mod tests {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    use super::managed_handoff::ManagedHandoff;
     use super::*;
     use transist_protocol::{AdapterKind, ExecutionRequest, InvokePaths, InvokeStep};
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    mod managed_tests;
 
     // Ordinary fixtures stay crate-local. Runtime-temporary boundary fixtures
     // explicitly use runtime_temp_parent(), independent of checkout placement.
@@ -3524,7 +3537,7 @@ except OSError as e:
                     format!("transist-sandbox-launcher {}", env!("CARGO_PKG_VERSION"))
                 );
             } else {
-                assert!(text.contains("--network-mode <none|loopback>"));
+                assert!(text.contains("--network-mode <none|loopback|managed>"));
             }
         }
         let _env_guard = EnvGuard {

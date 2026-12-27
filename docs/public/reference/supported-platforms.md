@@ -74,7 +74,7 @@ Every archive is a **minimal evaluation bundle** containing exactly:
 - `bin/transist` — the runtime CLI
 - `bin/transist-server` — the read-only companion inspection server
 - `bin/transist-admin` — the admin trust-creation CLI
-- `bin/transist-sandbox-launcher` — the internal Linux loopback sandbox launcher (**Linux archives only**; raises the loopback interface inside the `bwrap` network namespace and then drops all capabilities before executing the plugin)
+- `bin/transist-sandbox-launcher` — the internal Linux sandbox launcher (**Linux archives only**). It sets and verifies the loopback state inside the private `bwrap` network namespace, then drops capabilities before executing the plugin. See [process and MCP enforcement](network-policy.md#process-and-mcp-enforcement).
 - `plugins/shell/` — the bundled shell plugin (`0.1.0`, `default_provider_kind: local`) with plugin-local schemas
 - `plugins/shell.sig` — detached demo-only signature over the bundled shell plugin
 - `examples/quickstart/` — the offline trusted local-only quickstart fixture (signed workflow, governed config template, demo-only public trust root, and detached signatures)

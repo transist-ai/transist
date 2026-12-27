@@ -103,3 +103,25 @@ chosen `CI_TOOL_ROOT` separately when no check is using them.
 Docker emulation on Apple Silicon is slower than native Linux and may not support
 the required isolation. A failed probe is a blocker, not permission to disable
 the sandbox. No local profile replaces final hosted verification.
+
+## Managed network boundary probes
+
+These focused tests exercise the sandbox before enabling managed workflow
+traffic. Use the same checkout for the launcher and the adapter tests.
+
+- Apple Silicon: run `cargo test --locked -p transist-adapters --lib managed_macos_boundary`.
+  The parent and child must reach the retained IPv4 TCP listener. The test
+  also checks live controls, including IPv6 and UDP on the same port.
+- Linux x86-64: build `cargo build --locked -p transist-sandbox-launcher`.
+  Set `TRANSIST_SANDBOX_LAUNCHER` to the absolute path of that debug binary.
+  Run `cargo test --locked -p transist-sandbox-launcher managed_` and
+  `cargo test --locked -p transist-adapters --lib managed_linux_boundary`.
+  On Alpine, pass `--target x86_64-unknown-linux-musl` to all three commands
+  and use the launcher from that target directory.
+
+The Linux probe requires private user, network and PID namespaces. The
+launcher passes a private loopback listener to the host over a one-use Unix
+socket. The host checks the listener and its network namespace before it
+acknowledges the handoff. The plugin and its children inherit the socket and
+namespace restrictions through seccomp. Launcher unit tests alone cannot
+prove that this works on the host kernel.

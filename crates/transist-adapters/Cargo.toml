@@ -37,3 +37,6 @@ url = { workspace = true }
 rcgen = { workspace = true }
 time = { workspace = true }
 transist-storage-local = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { workspace = true }
