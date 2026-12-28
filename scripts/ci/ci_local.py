@@ -32,6 +32,9 @@ SECURITY_OPTIONS = [
     "apparmor=unconfined",
     "--security-opt",
     "seccomp=unconfined",
+    # Allow Bubblewrap to mount procfs inside the managed PID namespace.
+    "--security-opt",
+    "systempaths=unconfined",
 ]
 EXCLUDED = {
     ".git",
