@@ -160,6 +160,10 @@ typed summaries agree on findings, scope, and predicates. In live mode,
 checks fail, or `invalid_definition` when the installed workflow cannot be
 loaded or bound. Readiness is evidence, not execution authority.
 
+For managed network steps, `secret_value: deferred_to_preflight` allows grant
+review. Transist checks secret availability during authorized live preflight.
+A missing secret blocks launch.
+
 Resolved `allowlist` network mode on process or MCP invokes fails validation
 with `network_allowlist_unsupported`, including inherited defaults and cleanup.
 It is not fixed by a grant. Live readiness does not probe when this blocker is

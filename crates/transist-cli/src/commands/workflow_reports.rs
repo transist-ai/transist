@@ -24,13 +24,7 @@ fn escape(value: &str) -> String {
 }
 
 fn validation_status(status: ValidationStatus) -> &'static str {
-    match status {
-        ValidationStatus::Passed => "passed",
-        ValidationStatus::DeferredToDispatch => "deferred_to_dispatch",
-        ValidationStatus::Warning => "warning",
-        ValidationStatus::NotEvaluated => "not_evaluated",
-        ValidationStatus::Failed => "failed",
-    }
+    status.as_str()
 }
 
 fn readiness_status(status: WorkflowReadinessStatus) -> &'static str {

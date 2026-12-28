@@ -111,6 +111,9 @@ Static validation and `workflows authorize` check the local backend without
 starting the plugin, binding a listener, querying DNS or loading secret values.
 Linux requires a matching `transist-sandbox-launcher` and Bubblewrap. Live
 preflight runs APP handshake or MCP discovery with upstream access disabled.
+For managed steps, `deferred_to_preflight` means you can review missing grants
+before Transist checks secret availability. Live preflight checks the secrets
+after authorization. A missing secret blocks run creation.
 `deferred_to_dispatch` means the runtime still needs the step's resolved inputs.
 For a process `$document` read with `reviewed_by`, approval must cover that
 exact revision. Rewriting the same bytes creates a revision that needs review.
