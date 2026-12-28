@@ -587,7 +587,9 @@ External path lists from the workflow and global policy are still merged in.
 
 ### Workflow-Level Network Policy
 
-Workflows may also declare a top-level `network` block. `mode` uses whole-policy replacement semantics across global `settings.yaml` -> workflow -> step. `allow_hosts` and `allow_ports` are merged additively.
+Workflows may also declare a top-level `network` block. For modes other than
+`managed`, the most specific policy sets `mode`: global `settings.yaml`,
+then workflow, then step. `allow_hosts` and `allow_ports` are merged additively.
 
 ```yaml
 network:
@@ -606,11 +608,36 @@ network:
   `tls_required`, and `max_redirects` before every request and redirect.
   Process and MCP invokes reject resolved `allowlist` with
   `network_allowlist_unsupported`, including inherited and empty allowlists.
-  In other local modes, host and port lists are metadata, not filters.
+  In local `any`, `loopback`, and `none` modes, host and port lists are
+  metadata.
 - `tls_required` and `max_redirects` follow the most-specific policy source.
 - Duplicate hosts and ports are removed while preserving first-seen order.
 
-See [Network Policy](network-policy.md) for enforcement, local-only behavior,
+### Managed Network Policy on Invokes
+
+Set `mode: managed` directly on a `process` or `mcp` invoke, including an invoke
+in a module or cleanup. Leave all enclosing network policies and the home
+default at their built-in defaults. Managed mode is invalid at home, workflow,
+module-default, or profile scope, and on HTTP invokes, control steps, or
+subflow or module calls. An invalid scope or conflicting policy fails with
+`managed_egress_invalid`.
+
+```yaml
+network: {mode: managed, allow_hosts: [api.example.com], allow_ports: [443], tls_required: true}
+```
+
+List 1–32 unique lowercase ASCII DNS names with at least two labels and 1–8
+unique ports in `1..=65535`. Require `tls_required: true` and omit
+`max_redirects` or set it to `0`. The step uses only its own lists: the runtime
+sorts them and pins every host and port combination in the run recipe.
+
+Use `policy.profile: allowlist` with capability enforcement. Review an exact
+`network` grant under `policy.allow.capabilities` for each
+`https://host:port` resource with operation `tunnel`. Plugin grants and HTTP
+`connect` or `redirect` grants do not authorize a tunnel. Missing or revoked
+tunnel grants fail with `capability_not_granted`.
+
+See [Network Policy](network-policy.md) for grant review, client requirements,
 and a [migration example](network-policy.md#migration-example).
 
 If an invoke step needs secrets, declare logical references under `with.secret_refs`. The runtime resolves and redacts raw values; the workflow should never contain the raw secret value. Secret references may be literals or immutable `{{inputs.name}}` placeholders. `{{vars.*}}`, `{{steps.*}}`, and indirect step-output values are rejected before the run becomes durable because they would change authority after run birth.
@@ -628,10 +655,10 @@ Actions without the binding retain legacy input bytes. See
 
 The authored `uses` adapter does **not** determine whether data stays local.
 Locality is declared by the target plugin action's manifest `provider_kind`
-(`local` or `external`). Under `--local-only`, Transist denies invoke steps
-whose effective action `provider_kind` is `external` before dispatch. HTTP,
-local process, and local MCP steps are additionally capped at loopback network
-access.
+(`local` or `external`). Under `--local-only`, Transist rejects managed egress
+with `managed_egress_local_only` for either provider kind. For other supported
+network modes, it denies external providers and caps HTTP and local process
+and MCP steps at loopback, preserving a stricter `none` policy.
 
 ### Capability Evaluation
 

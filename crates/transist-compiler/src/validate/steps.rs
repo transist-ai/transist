@@ -18,7 +18,7 @@ use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use transist_plugins::AdapterKind;
-use transist_protocol::{FilesystemPolicy, NetworkPolicy};
+use transist_protocol::{FilesystemPolicy, NetworkAccessMode, NetworkPolicy};
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_step(
@@ -31,6 +31,7 @@ pub(crate) fn validate_step(
     mode: PromptValidationMode<'_>,
     workflow_filesystem_policy: Option<&FilesystemPolicy>,
     workflow_network_policy: Option<&NetworkPolicy>,
+    managed_network_conflict: Option<&str>,
     known_vars: &BTreeSet<String>,
     snapshot: Option<&WorkflowDefinitionSnapshot>,
 ) -> Result<()> {
@@ -49,6 +50,11 @@ pub(crate) fn validate_step(
     let has_control = step.control.is_some();
     let has_subflow = step.subflow.is_some();
     let shape_count = usize::from(has_invoke) + usize::from(has_control) + usize::from(has_subflow);
+    validate_managed_invoke_policy(
+        step,
+        &format!("flow.steps[{step_idx}] '{}'", step.id),
+        managed_network_conflict,
+    )?;
 
     if shape_count == 0 {
         bail!(
@@ -76,7 +82,16 @@ pub(crate) fn validate_step(
         validate_no_gate_decision_field(step, step_idx, "subflow")?;
         validate_no_set_field(step, step_idx, "subflow")?;
         validate_no_plugin_version_field(step, step_idx, "subflow")?;
-        validate_subflow_step(flow, step, step_idx, stack, mode, known_vars, snapshot)?;
+        validate_subflow_step(
+            flow,
+            step,
+            step_idx,
+            stack,
+            mode,
+            known_vars,
+            snapshot,
+            managed_network_conflict,
+        )?;
     } else if has_control {
         validate_no_prompt_fields(step, step_idx, "control")?;
         validate_no_skills_fields(step, step_idx, "control")?;
@@ -245,6 +260,38 @@ pub(crate) fn validate_local_network_policy(
     Ok(())
 }
 
+/// Checks the authored declaration without merging policies from other scopes.
+pub(crate) fn validate_managed_invoke_policy(
+    step: &FlowStep,
+    location: &str,
+    managed_network_conflict: Option<&str>,
+) -> Result<()> {
+    let Some(policy) = step
+        .network_policy
+        .as_ref()
+        .filter(|policy| policy.mode == NetworkAccessMode::Managed)
+    else {
+        return Ok(());
+    };
+    if step.control.is_some()
+        || step.subflow.is_some()
+        || !matches!(
+            flow_step_adapter(step),
+            Ok(AdapterKind::Process | AdapterKind::Mcp)
+        )
+    {
+        bail!("managed_egress_invalid: {location}.network requires a process or MCP invoke");
+    }
+    if let Some(scope) = managed_network_conflict {
+        bail!(
+            "managed_egress_invalid: {location}.network conflicts with {scope}; it must be default"
+        );
+    }
+    policy
+        .validate_managed()
+        .map_err(|error| anyhow::anyhow!("managed_egress_invalid: {location}.network: {error}"))
+}
+
 fn validate_gate_decision_step(
     flow: &Flow,
     step: &FlowStep,
@@ -308,6 +355,7 @@ pub(crate) fn validate_network_policy(policy: &NetworkPolicy, path: &str) -> Res
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_subflow_step(
     flow: &Flow,
     step: &FlowStep,
@@ -316,6 +364,7 @@ fn validate_subflow_step(
     mode: PromptValidationMode<'_>,
     known_vars: &BTreeSet<String>,
     snapshot: Option<&WorkflowDefinitionSnapshot>,
+    managed_network_conflict: Option<&str>,
 ) -> Result<()> {
     let call = step
         .subflow
@@ -357,8 +406,28 @@ fn validate_subflow_step(
         .with_context(|| format!("failed loading subflow for '{}'", step.id))?;
         crate::compile::subflows::inherit_module_scope(flow, step, &mut child_flow)
             .with_context(|| format!("invalid module authority for '{}'", step.id))?;
-        super::validate_flow_internal(&child_flow, stack, mode, None, None, snapshot, true)
-            .with_context(|| format!("failed validating subflow for '{}'", step.id))?;
+        let managed_network_conflict = managed_network_conflict.or_else(|| {
+            step.network_policy
+                .as_ref()
+                .filter(|policy| !policy.is_default())
+                .map(|_| "an enclosing subflow call network policy")
+        });
+        super::validate_flow_internal(
+            &child_flow,
+            stack,
+            mode,
+            None,
+            None,
+            snapshot,
+            managed_network_conflict,
+            true,
+        )
+        .with_context(|| {
+            format!(
+                "flow.steps[{step_idx}] '{}': failed validating subflow",
+                step.id
+            )
+        })?;
         for key in call.inputs.keys() {
             if !child_flow.inputs.contains_key(key) {
                 bail!(

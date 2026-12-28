@@ -12,6 +12,9 @@ mod helpers;
 pub mod service;
 mod transfers;
 pub use service::RunService;
+pub use transfers::managed_egress::{
+    ManagedEgressAttempt, ManagedEgressCompleteness, ManagedEgressGap, ManagedEgressSummary,
+};
 pub use transfers::{
     RunTransferDispatch, RunTransferGap, RunTransferRow, RunTreeTransferSummary,
     TransferCompleteness, TransferGapCode, TransferGapSource, TransferRecordingMode,

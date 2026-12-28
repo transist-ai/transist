@@ -15,6 +15,9 @@ impl ExecutionPort for HttpAdapter {
     fn execute_step(&self, invocation: &ExecutionInvocation) -> Result<ExecutionResult> {
         let timer = InvocationTimer::new();
         let request = &invocation.request;
+        if let Some(result) = managed_egress_failure(request, &timer) {
+            return Ok(result);
+        }
         let (manifest, plugin_dir, action) = load_plugin(invocation, AdapterKind::Http)?;
         if !invocation.secret_values.is_empty()
             && !invocation

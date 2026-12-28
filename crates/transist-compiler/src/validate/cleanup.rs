@@ -5,8 +5,8 @@ use super::inputs::{
 };
 use super::steps::{
     require_non_empty, validate_filesystem_policy, validate_local_network_policy,
-    validate_network_policy, validate_optional_non_empty, validate_optional_skills,
-    validate_prompt_step, validate_skills_step,
+    validate_managed_invoke_policy, validate_network_policy, validate_optional_non_empty,
+    validate_optional_skills, validate_prompt_step, validate_skills_step,
 };
 use super::{
     PromptValidationMode, ensure_step_action_installed, validate_step_secret_refs_declared,
@@ -24,9 +24,13 @@ pub(crate) fn validate_cleanup_step(
     mode: PromptValidationMode<'_>,
     workflow_filesystem_policy: Option<&transist_protocol::FilesystemPolicy>,
     workflow_network_policy: Option<&transist_protocol::NetworkPolicy>,
+    managed_network_conflict: Option<&str>,
     known_vars: &BTreeSet<String>,
     snapshot: Option<&WorkflowDefinitionSnapshot>,
 ) -> Result<()> {
+    let step_like = step.as_flow_step();
+    let location = format!("flow.cleanup[{step_idx}] '{}'", step.id);
+    validate_managed_invoke_policy(&step_like, &location, managed_network_conflict)?;
     if step.with.contains_key("verified_authorization") {
         bail!(
             "cleanup step '{}': {}",
@@ -96,7 +100,6 @@ pub(crate) fn validate_cleanup_step(
         .with_context(|| format!("invalid cleanup prompt_file placeholders for '{}'", step.id))?;
     }
 
-    let step_like = step.as_flow_step();
     if let PromptValidationMode::Home(home_dir) = mode {
         ensure_step_action_installed(home_dir, &step_like, step_idx)
             .with_context(|| format!("invalid cleanup plugin configuration for '{}'", step.id))?;
@@ -127,10 +130,6 @@ pub(crate) fn validate_cleanup_step(
         workflow_network_policy,
         step.network_policy.as_ref(),
     );
-    validate_local_network_policy(
-        &step_like,
-        &policy,
-        &format!("flow.cleanup[{step_idx}] '{}'", step.id),
-    )?;
+    validate_local_network_policy(&step_like, &policy, &location)?;
     Ok(())
 }

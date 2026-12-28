@@ -5,7 +5,7 @@
 //! construction from the effective filesystem policy, and command wrapping for
 //! local subprocess isolation.
 
-// SAFETY: OS-integration: sandbox setup uses libc geteuid/getegid and env mutation in tests.
+// SAFETY: OS-integration: sandbox setup checks Linux socket namespaces and tests override the launcher environment.
 #![allow(unsafe_code)]
 
 use std::collections::BTreeSet;
@@ -19,6 +19,11 @@ use transist_protocol::{
 use crate::paths::{
     RUNTIME_TEMP_DIR_METADATA_KEY, home_dir_from_run_root, runtime_temp_visible_root,
 };
+
+mod managed;
+pub(crate) use managed::{ManagedSandbox, managed_backend_available, prepare_managed_sandbox};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod managed_handoff;
 
 const LINUX_SYSTEM_BIND_PATHS: &[&str] = &["/usr", "/bin", "/lib", "/lib64", "/sbin"];
 const MACOS_RUNTIME_WRITE_PATHS: &[&str] = &["/dev"];
@@ -206,6 +211,8 @@ impl SandboxPlan {
 enum LinuxNetworkMode {
     None,
     Loopback,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    Managed,
 }
 
 impl LinuxNetworkMode {
@@ -213,6 +220,8 @@ impl LinuxNetworkMode {
         match self {
             Self::None => "none",
             Self::Loopback => "loopback",
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            Self::Managed => "managed",
         }
     }
 }
@@ -246,6 +255,9 @@ pub(crate) fn validate_sandbox_plan(
     network_policy: &NetworkPolicy,
     context: &SandboxContext,
 ) -> Result<SandboxPlan, String> {
+    if network_policy.mode == NetworkAccessMode::Managed {
+        return managed::validate(filesystem_policy, network_policy, context);
+    }
     build_sandbox_plan_with_mount_policy(
         find_backend(),
         filesystem_policy,
@@ -283,11 +295,32 @@ fn build_sandbox_plan_with_mount_policy(
     context: &SandboxContext,
     runtime_mount_policy: RuntimeMountPolicy,
 ) -> Result<SandboxPlan, String> {
+    if network_policy.mode == NetworkAccessMode::Managed {
+        return Err(crate::MANAGED_EGRESS_UNAVAILABLE_MESSAGE.to_string());
+    }
     network_policy
         .mode
         .validate_local()
         .map_err(|e| e.to_string())?;
     let backend = backend.ok_or_else(strict_local_sandbox_failure_message)?;
+    let canonical_context = validate_context(filesystem_policy, context)?;
+    match backend {
+        Backend::SandboxExec => {
+            build_sandbox_exec_plan(&canonical_context, filesystem_policy, network_policy)
+        }
+        Backend::Bwrap => build_bwrap_plan(
+            &canonical_context,
+            filesystem_policy,
+            network_policy,
+            runtime_mount_policy,
+        ),
+    }
+}
+
+fn validate_context(
+    filesystem_policy: &FilesystemPolicy,
+    context: &SandboxContext,
+) -> Result<CanonicalSandboxContext, String> {
     if workspace_mode_unsupported(filesystem_policy) {
         return Err(format!(
             "{FILESYSTEM_CUSTOM_MODE_UNSUPPORTED}: workspace_access.mode 'custom' is not supported"
@@ -312,17 +345,7 @@ fn build_sandbox_plan_with_mount_policy(
     // at the workspace or one of its ancestors.
     validate_external_grants_against_workspace(filesystem_policy, &canonical_workspace)?;
     validate_external_grants_against_protected_roots(filesystem_policy, &canonical_context)?;
-    match backend {
-        Backend::SandboxExec => {
-            build_sandbox_exec_plan(&canonical_context, filesystem_policy, network_policy)
-        }
-        Backend::Bwrap => build_bwrap_plan(
-            &canonical_context,
-            filesystem_policy,
-            network_policy,
-            runtime_mount_policy,
-        ),
-    }
+    Ok(canonical_context)
 }
 
 #[derive(Debug, Clone)]
@@ -594,10 +617,18 @@ fn build_sandbox_exec_plan(
     policy: &FilesystemPolicy,
     network_policy: &NetworkPolicy,
 ) -> Result<SandboxPlan, String> {
+    let network = build_macos_network_policy_block(network_policy)?;
+    sandbox_exec_profile(context, policy, &network)
+}
+
+fn sandbox_exec_profile(
+    context: &CanonicalSandboxContext,
+    policy: &FilesystemPolicy,
+    network_policy_block: &str,
+) -> Result<SandboxPlan, String> {
     validate_runtime_temp_isolation(context, policy)?;
     let read_protection = build_macos_read_protection(context, policy)?;
     let write_allow_filters = build_macos_write_allow_filters(context, policy)?;
-    let network_policy_block = build_macos_network_policy_block(network_policy)?;
     // In read_only mode, add an explicit deny for the workspace after the
     // allow block. A more specific rule takes precedence in the sandbox policy
     // language.
@@ -711,6 +742,9 @@ fn build_macos_network_policy_block(network_policy: &NetworkPolicy) -> Result<St
         NetworkAccessMode::Any => String::new(),
         NetworkAccessMode::Allowlist => {
             return Err(transist_protocol::network_policy::UnsupportedNetworkAllowlist.to_string());
+        }
+        NetworkAccessMode::Managed => {
+            return Err(crate::MANAGED_EGRESS_UNAVAILABLE_MESSAGE.to_string());
         }
         NetworkAccessMode::Loopback => {
             "(deny network-outbound)\n(allow network-outbound (remote ip \"localhost:*\"))\n(allow network-bind)\n"
@@ -830,6 +864,20 @@ fn build_bwrap_plan(
     network_policy: &NetworkPolicy,
     runtime_mount_policy: RuntimeMountPolicy,
 ) -> Result<SandboxPlan, String> {
+    let launcher_network_mode = match network_policy.mode {
+        NetworkAccessMode::None => Some(LinuxNetworkMode::None),
+        NetworkAccessMode::Loopback => Some(LinuxNetworkMode::Loopback),
+        NetworkAccessMode::Any => None,
+        NetworkAccessMode::Allowlist => {
+            return Err(transist_protocol::network_policy::UnsupportedNetworkAllowlist.to_string());
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        NetworkAccessMode::Managed => Some(LinuxNetworkMode::Managed),
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        NetworkAccessMode::Managed => {
+            return Err(crate::MANAGED_EGRESS_UNAVAILABLE_MESSAGE.to_string());
+        }
+    };
     // Resolve once, then validate and mount these same source/destination pairs.
     // In particular, never re-resolve a host symlink after checking its target.
     let read_grants = policy
@@ -887,14 +935,6 @@ fn build_bwrap_plan(
     for home in &granted_homes {
         bwrap_args.extend(["--tmpfs".to_string(), home.display().to_string()]);
     }
-    let launcher_network_mode = match network_policy.mode {
-        NetworkAccessMode::None => Some(LinuxNetworkMode::None),
-        NetworkAccessMode::Loopback => Some(LinuxNetworkMode::Loopback),
-        NetworkAccessMode::Any => None,
-        NetworkAccessMode::Allowlist => {
-            return Err(transist_protocol::network_policy::UnsupportedNetworkAllowlist.to_string());
-        }
-    };
     if launcher_network_mode.is_some() {
         bwrap_args.push("--unshare-net".to_string());
         // Bubblewrap may raise `lo` itself. Both strict modes run the internal
@@ -1401,7 +1441,15 @@ fn make_bwrap_command(
     args: &[String],
     plan: &SandboxPlan,
 ) -> Result<Command, String> {
-    let mut cmd = Command::new("bwrap");
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    let managed = plan.launcher_network_mode == Some(LinuxNetworkMode::Managed);
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    let managed = false;
+    let mut cmd = Command::new(if managed {
+        managed::bwrap_path().ok_or(crate::MANAGED_EGRESS_UNAVAILABLE_MESSAGE)?
+    } else {
+        "bwrap"
+    });
     for arg in &plan.bwrap_args {
         cmd.arg(arg);
     }
@@ -1414,6 +1462,9 @@ fn make_bwrap_command(
         None
     };
     if let Some(launcher) = &launcher {
+        if managed && !managed::matching_launcher(&launcher.launcher_path) {
+            return Err(crate::MANAGED_EGRESS_UNAVAILABLE_MESSAGE.to_string());
+        }
         let launcher_in_sandbox = PathBuf::from(BWRAP_NETWORK_LAUNCHER_PATH);
         cmd.arg("--ro-bind");
         cmd.arg(&launcher.launcher_path);
@@ -1494,10 +1545,19 @@ fn find_system_launcher() -> Result<PathBuf, String> {
 #[path = "filesystem_sandbox_document_review.rs"]
 mod document_review;
 
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+pub(crate) use tests::managed_tests::{configure_managed_test_launcher, managed_test_launcher};
+
 #[cfg(test)]
+#[path = "filesystem_sandbox"]
 mod tests {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    use super::managed_handoff::ManagedHandoff;
     use super::*;
     use transist_protocol::{AdapterKind, ExecutionRequest, InvokePaths, InvokeStep};
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) mod managed_tests;
 
     // Ordinary fixtures stay crate-local. Runtime-temporary boundary fixtures
     // explicitly use runtime_temp_parent(), independent of checkout placement.
@@ -3068,6 +3128,175 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn managed_macos_boundary() {
+        use std::io::{ErrorKind, Read};
+        use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, UdpSocket};
+        use std::os::unix::net::UnixListener;
+        use std::time::Duration;
+
+        assert_eq!(find_backend(), Some(Backend::SandboxExec));
+        let tmp = tempfile::tempdir().unwrap();
+        let (context, _, _) = bwrap_context(tmp.path(), NetworkAccessMode::None);
+        let workspace = context.workspace_dir.canonicalize().unwrap();
+
+        // Keep all listeners live through both runs. IPv6 and UDP deliberately
+        // use the broker port so a port-only exception cannot pass this test.
+        let network = NetworkPolicy {
+            mode: NetworkAccessMode::Managed,
+            allow_hosts: vec!["api.example.test".to_owned()],
+            allow_ports: vec![443],
+            tls_required: true,
+            ..NetworkPolicy::default()
+        };
+        let (plan, sandbox) =
+            prepare_managed_sandbox(&policy(WorkspaceAccessMode::ReadOnly), &network, &context)
+                .unwrap();
+        let broker = sandbox
+            .finish_probe(std::time::Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        let port = broker.local_addr().unwrap().port();
+        let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let ipv6 = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).unwrap();
+        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let unix = UnixListener::bind(workspace.join("host.sock")).unwrap();
+        for listener in [&broker, &other, &ipv6] {
+            listener.set_nonblocking(true).unwrap();
+        }
+        udp.set_nonblocking(true).unwrap();
+        unix.set_nonblocking(true).unwrap();
+
+        let script = context.plugin_dir.join("probe.py");
+        std::fs::write(&script, MANAGED_MACOS_PROBE).unwrap();
+        let python = Path::new("/usr/bin/env");
+        for restricted in [false, true] {
+            let args = [
+                "python3".into(),
+                "-I".into(),
+                "-B".into(),
+                script.display().to_string(),
+                port.to_string(),
+                other.local_addr().unwrap().port().to_string(),
+                if restricted { "sandbox" } else { "control" }.into(),
+                "parent".into(),
+            ];
+            let mut command = if restricted {
+                make_sandboxed_command(python, &args, &plan).unwrap()
+            } else {
+                let mut control = Command::new(python);
+                control.args(&args);
+                control
+            };
+            let output = command.current_dir(&workspace).output().unwrap();
+            let observations = String::from_utf8_lossy(&output.stdout);
+            eprintln!("{observations}");
+            assert!(
+                output.status.success(),
+                "restricted={restricted}, port={port}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(observations.lines().count(), 2);
+            for role in ["parent", "child"] {
+                let (mut client, _) = broker.accept().expect("broker connection");
+                client.set_nonblocking(false).unwrap();
+                client
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut marker = String::new();
+                client.read_to_string(&mut marker).unwrap();
+                assert_eq!(marker, role);
+                if !restricted {
+                    other.accept().expect("IPv4 control");
+                    ipv6.accept().expect("IPv6 control");
+                    unix.accept().expect("Unix control");
+                    let mut datagram = [0; 16];
+                    let count = udp.recv(&mut datagram).expect("UDP control");
+                    assert_eq!(&datagram[..count], role.as_bytes());
+                }
+            }
+            for listener in [&broker, &other, &ipv6] {
+                assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+            }
+            assert_eq!(unix.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+            assert_eq!(
+                udp.recv(&mut [0]).unwrap_err().kind(),
+                ErrorKind::WouldBlock
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    const MANAGED_MACOS_PROBE: &str = r#"
+import ctypes, errno, json, os, signal, socket, subprocess, sys
+
+signal.alarm(15)
+port, other = map(int, sys.argv[1:3])
+restricted = sys.argv[3] == 'sandbox'
+role = sys.argv[4]
+local = ('127.0.0.1', port)
+
+def observe(operation):
+    try:
+        operation()
+    except OSError as error:
+        return error.errno
+    return 0
+
+def connect(family, address, marker=False):
+    with socket.socket(family, socket.SOCK_STREAM) as client:
+        client.settimeout(2)
+        client.connect(address)
+        if marker:
+            client.sendall(role.encode())
+
+def datagram():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        client.sendto(role.encode(), local)
+
+def server(bind):
+    with socket.socket() as listener:
+        if bind:
+            listener.bind(('127.0.0.1', 0))
+        listener.listen()
+
+def write_workspace():
+    with open('probe-write', 'x'):
+        pass
+    os.unlink('probe-write')
+
+# Ask the native DNS-SD client to open its resolver channel without
+# submitting any public query. A failed hostname lookup alone proves nothing.
+dns = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+ref = ctypes.c_void_p()
+resolver = dns.DNSServiceCreateConnection(ctypes.byref(ref))
+if resolver == 0:
+    dns.DNSServiceRefDeallocate(ref)
+
+result = {
+    'other': observe(lambda: connect(socket.AF_INET, ('127.0.0.1', other))),
+    'ipv6': observe(lambda: connect(socket.AF_INET6, ('::1', port))),
+    'udp': observe(datagram),
+    'unix': observe(lambda: connect(socket.AF_UNIX, 'host.sock')),
+    'resolver_socket': observe(lambda: connect(socket.AF_UNIX, '/var/run/mDNSResponder')),
+    'bind': observe(lambda: server(True)),
+    'listen': observe(lambda: server(False)),
+    'workspace': observe(write_workspace),
+}
+if restricted:
+    result['alternate'] = observe(lambda: connect(socket.AF_INET, ('127.0.0.2', port)))
+    result['external'] = observe(lambda: connect(socket.AF_INET, ('192.0.2.1', port)))
+broker = observe(lambda: connect(socket.AF_INET, local, True))
+print(json.dumps(dict(role=role, broker=broker, resolver=resolver, probes=result)), flush=True)
+if role == 'parent':
+    subprocess.run([sys.executable, '-I', '-B', *sys.argv[:-1], 'child'], check=True, timeout=12)
+expected = (errno.EPERM, errno.EACCES) if restricted else (0,)
+if broker != 0 or any(value not in expected for value in result.values()):
+    raise SystemExit(f'{role}: unexpected socket or filesystem result')
+if (resolver == 0) == restricted:
+    raise SystemExit(f'{role}: unexpected resolver access')
+"#;
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     const NETWORK_PROBE_PY: &str = r#"
 import json, socket, sys
@@ -3347,7 +3576,7 @@ except OSError as e:
                     format!("transist-sandbox-launcher {}", env!("CARGO_PKG_VERSION"))
                 );
             } else {
-                assert!(text.contains("--network-mode <none|loopback>"));
+                assert!(text.contains("--network-mode <none|loopback|managed>"));
             }
         }
         let _env_guard = EnvGuard {

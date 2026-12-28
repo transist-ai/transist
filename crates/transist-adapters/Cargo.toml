@@ -20,10 +20,14 @@ legacy-curl = []
 
 [dependencies]
 anyhow = { workspace = true }
+base64 = { workspace = true }
+hickory-resolver = { workspace = true }
+httparse = { workspace = true }
 libc = { workspace = true }
 reqwest = { workspace = true, features = ["blocking"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+subtle = { workspace = true }
 yaml_serde = { workspace = true }
 transist-core = { workspace = true }
 transist-plugins = { workspace = true }
@@ -31,9 +35,19 @@ transist-prerequisites = { workspace = true }
 transist-protocol = { workspace = true }
 transist-trust-digest = { workspace = true }
 tempfile = { workspace = true }
+tls-parser = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "net", "sync"] }
 url = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true }
 
 [dev-dependencies]
 rcgen = { workspace = true }
+rustix = { workspace = true, features = ["fs"] }
+rustls = { workspace = true }
 time = { workspace = true }
 transist-storage-local = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true }

@@ -622,6 +622,7 @@ impl RuntimeKernel {
                 serde_json::json!({ "execution": execution }).into(),
             )?;
 
+            let mut managed = None;
             let mut result = {
                 match persisted_capabilities_for_step(recipe, &step.id, None).and_then(
                     |persisted| {
@@ -663,6 +664,12 @@ impl RuntimeKernel {
                             &step.id,
                             &decision_payload,
                         )?;
+                        let decision = managed_egress::check_decision(
+                            &self.services,
+                            step,
+                            &prepared.request.requested_capabilities,
+                            decision,
+                        );
                         let mut request = prepared.request.clone();
                         let execution_kind = request
                             .policy
@@ -837,7 +844,7 @@ impl RuntimeKernel {
                                                     .collect::<Vec<_>>();
                                                 redaction_values
                                                     .extend(staging.transient_redaction_values());
-                                                let redactor = Redactor::from_secrets(
+                                                let mut redactor = Redactor::from_secrets(
                                                     redaction_values.iter().map(String::as_str),
                                                 );
                                                 let source_assets = if crate::dispatch::request_uses_workflow_asset_snapshot(&request)
@@ -871,7 +878,15 @@ impl RuntimeKernel {
                                                             remote_secret_policy: decision
                                                                 .remote_secret_policy,
                                                         };
-                                                        match self.validate_staged_documents_before_dispatch(paths, &adapter_request, &prepared.secret_refs, decision.remote_secret_policy).and_then(|()| self.services.execution.execute_step(&invocation))
+                                                        match self.validate_staged_documents_before_dispatch(paths, &adapter_request, &prepared.secret_refs, decision.remote_secret_policy).and_then(|()| {
+                                                            managed_egress::dispatch(
+                                                                self.services.execution.as_ref(),
+                                                                &request,
+                                                                &invocation,
+                                                                &mut redactor,
+                                                                &mut managed,
+                                                            )
+                                                        })
                                                         {
                                                             Ok(mut result) => {
                                                                 if let Err(denial) = self
@@ -1075,7 +1090,12 @@ impl RuntimeKernel {
             let artifact_mutation_count = result.artifacts.len();
             let evidence_mutation_count = result.evidence.len();
             let _ = self.publish_sandbox_failure_event(&record.run_id, &step.id, &result);
-            self.append_runtime_invoke_evidence(request_for_evidence, record, &mut result)?;
+            self.append_runtime_invoke_evidence(
+                request_for_evidence,
+                record,
+                &mut result,
+                managed.as_ref(),
+            )?;
             let runtime_evidence = result.evidence.clone();
             if let Some(request) = request_for_evidence {
                 if let Err(denial) =

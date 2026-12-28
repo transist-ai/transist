@@ -2522,9 +2522,8 @@ pub(crate) fn add_required_workflow_input_diagnostics(
 /// Returns whether a readiness report can be remediated by publishing only its
 /// exact missing authority.
 ///
-/// Readiness failures outside `run_policy` and `step_policy` require operator
-/// action other than authorization, so callers must not offer an authority
-/// prompt for them.
+/// Only `capability_not_granted` identifies a fixable denial. A general run
+/// or step policy failure still blocks authorization if other grants are missing.
 pub(crate) fn readiness_authorization_available(report: &Value) -> bool {
     let missing = report
         .pointer("/validation/missing_capabilities")
@@ -2542,10 +2541,7 @@ pub(crate) fn readiness_authorization_available(report: &Value) -> bool {
         })
         .all(|check| {
             check["status"].as_str() == Some("failed")
-                && matches!(
-                    check["code"].as_str(),
-                    Some("run_policy" | "step_policy" | "capability_not_granted")
-                )
+                && check["code"].as_str() == Some("capability_not_granted")
         });
 
     report["status"] != "ready" && missing && only_authority_blockers
@@ -2760,7 +2756,7 @@ pub(crate) fn add_readiness_diagnostics(report: &mut Value) {
             .as_array_mut()
             .expect("indices are an array")
             .push(serde_json::json!(index));
-        if status == "failed" && category != "authority" {
+        if status == "failed" && code != "capability_not_granted" {
             blocking_codes.insert(code.to_string());
         }
     }

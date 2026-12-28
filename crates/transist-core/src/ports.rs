@@ -16,6 +16,11 @@ use transist_protocol::{
 #[path = "ports/active_record.rs"]
 mod active_record;
 pub use active_record::{ActiveRecordPort, ActiveRecordWrite};
+mod managed_egress;
+pub use managed_egress::{
+    ManagedBackend, ManagedDenials, ManagedEgressEvidence, ManagedEgressPermit,
+    ManagedExecutionResult, ManagedPairCount,
+};
 
 /// Borrowed run identifier used by observer hooks.
 pub type RunId = str;
@@ -559,16 +564,37 @@ pub struct PolicyDecision {
 
 /// Port used by the kernel to execute and optionally cancel step invocations.
 pub trait ExecutionPort: Send + Sync {
+    /// Reports whether this host can isolate managed calls for the given adapter.
+    /// This static check must not launch a process or perform network I/O.
+    fn supports_managed_execution(&self, _kind: AdapterKind) -> bool {
+        false
+    }
+
     /// Returns the adapter capabilities exposed through this execution port.
     fn capabilities(&self) -> AdapterCapabilities;
     /// Executes one prepared step invocation and returns the normalized result.
     fn execute_step(&self, invocation: &ExecutionInvocation) -> Result<ExecutionResult>;
+    /// Consume kernel authority for one attempt and return independent host evidence.
+    /// A host without this boundary must never fall back to ordinary execution.
+    fn execute_managed_step(
+        &self,
+        _invocation: &ExecutionInvocation,
+        _permit: ManagedEgressPermit,
+    ) -> Result<ManagedExecutionResult> {
+        anyhow::bail!("managed_egress_unavailable: host does not support managed execution")
+    }
+
     /// Attempts to cancel an in-flight execution previously started by this port.
     fn cancel_step(&self, request: &ExecutionCancelRequest) -> Result<ExecutionCancelResult>;
 }
 
 /// Port used by the kernel to run preflight probes without executing workflow state changes.
 pub trait PreflightPort: Send + Sync {
+    /// Reports support for closed managed probes without launching a process.
+    fn supports_managed_preflight(&self, _kind: AdapterKind) -> bool {
+        false
+    }
+
     /// Checks static contracts and known input portions without probing. JSON-pointer
     /// masks identify unresolved data; an empty mask requires full schema validation.
     /// Masked logical document objects are deferred string paths: check known schema

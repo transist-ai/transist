@@ -5,6 +5,10 @@ use crate::process_runtime::HandshakeReceiveError;
 use crate::*;
 
 impl ExecutionPort for ProcessAdapter {
+    fn supports_managed_execution(&self, kind: AdapterKind) -> bool {
+        kind == AdapterKind::Process && managed_egress_available(kind)
+    }
+
     fn capabilities(&self) -> AdapterCapabilities {
         AdapterCapabilities {
             actions: vec!["process".to_string()],
@@ -16,6 +20,9 @@ impl ExecutionPort for ProcessAdapter {
     fn execute_step(&self, invocation: &ExecutionInvocation) -> Result<ExecutionResult> {
         let timer = InvocationTimer::new();
         let request = &invocation.request;
+        if let Some(result) = managed_egress_failure(request, &timer) {
+            return Ok(result);
+        }
         if let Ok(Some(policy)) = network_policy_from_request(request)
             && let Err(error) = policy.mode.validate_local()
         {
@@ -28,6 +35,41 @@ impl ExecutionPort for ProcessAdapter {
                 timer.snapshot(),
             ));
         }
+        self.execute_local(invocation, &mut Session::default())
+    }
+
+    fn execute_managed_step(
+        &self,
+        invocation: &ExecutionInvocation,
+        permit: ManagedEgressPermit,
+    ) -> Result<ManagedExecutionResult> {
+        managed_egress::execution::execute(self, invocation, permit)
+    }
+
+    fn cancel_step(&self, request: &ExecutionCancelRequest) -> Result<ExecutionCancelResult> {
+        let Some(active) = self.active.get(&request.invoke_id) else {
+            return Ok(ExecutionCancelResult {
+                invoke_id: request.invoke_id.clone(),
+                accepted: false,
+            });
+        };
+        active.cancelled.store(true, Ordering::SeqCst);
+        active.process.terminate(self.termination_grace)?;
+        Ok(ExecutionCancelResult {
+            invoke_id: request.invoke_id.clone(),
+            accepted: true,
+        })
+    }
+}
+
+impl LocalAdapter for ProcessAdapter {
+    fn execute_local(
+        &self,
+        invocation: &ExecutionInvocation,
+        session: &mut Session,
+    ) -> Result<ExecutionResult> {
+        let timer = InvocationTimer::new();
+        let request = &invocation.request;
         let timeout = request.timeout_ms.unwrap_or(30_000);
         let inactivity_timeout = Duration::from_millis(timeout);
         let handshake_deadline = Instant::now() + inactivity_timeout;
@@ -87,19 +129,24 @@ impl ExecutionPort for ProcessAdapter {
                     ));
                 }
             };
-            let plan =
-                match build_sandbox_plan(&filesystem_policy, &network_policy, &sandbox_context) {
-                    Ok(result) => result,
-                    Err(msg) => {
-                        return Ok(sandbox_failure_result(
-                            request,
-                            strict_local_sandbox_backend_label(),
-                            &msg,
-                            &sandbox_ignore_paths,
-                            timer.snapshot(),
-                        ));
-                    }
-                };
+            let plan = match session.plan(
+                &filesystem_policy,
+                &network_policy,
+                &sandbox_context,
+                &manifest.entrypoint,
+                &action,
+            ) {
+                Ok(result) => result,
+                Err(msg) => {
+                    return Ok(sandbox_failure_result(
+                        request,
+                        strict_local_sandbox_backend_label(),
+                        &msg,
+                        &sandbox_ignore_paths,
+                        timer.snapshot(),
+                    ));
+                }
+            };
             match make_sandboxed_command(&command_path, args, &plan) {
                 Ok(c) => c,
                 Err(msg) => {
@@ -143,6 +190,7 @@ impl ExecutionPort for ProcessAdapter {
         // This is intentionally last: manifests, workflow configuration, user
         // environment, and secret delivery must never select a shared temp root.
         force_private_tmpdir(&mut cmd, &runtime_temp_environment.tmpdir);
+        session.before_spawn(&mut cmd, None)?;
 
         let mut child = match cmd.spawn() {
             Ok(child) => child,
@@ -167,8 +215,15 @@ impl ExecutionPort for ProcessAdapter {
         let stdout = child.stdout.take().context("plugin stdout unavailable")?;
         let stderr = child.stderr.take().context("plugin stderr unavailable")?;
         let child = Arc::new(Mutex::new(child));
+        let (process, diagnostic) = session.attach(
+            child.clone(),
+            invocation,
+            &self.active_record_store,
+            handshake_deadline,
+        )?;
+        let invocation = diagnostic.as_ref();
         let active = Arc::new(ProcessInvocationState {
-            process: crate::active_invocation::LocalProcess::new(child.clone())?,
+            process,
             cancelled: AtomicBool::new(false),
         });
         self.active
@@ -179,6 +234,11 @@ impl ExecutionPort for ProcessAdapter {
             AdapterKind::Process,
             &child,
         ) {
+            if session.managed() {
+                active.process.terminate(self.termination_grace)?;
+                self.active.remove(&request.invoke_id);
+                return Err(err);
+            }
             // Persistence failure is non-fatal: the in-memory registry still
             // allows in-process cancel, and the next persisted state update
             // will surface the IO error path. Log via stderr so it's visible
@@ -200,6 +260,7 @@ impl ExecutionPort for ProcessAdapter {
                         diagnostic: Option<String>,
                         exit_code: Option<i32>|
          -> Result<ExecutionResult> {
+            session.revoke();
             let backend = strict_local_sandbox_backend_label();
             let sandbox_wrapper_exited = sandbox_used
                 && matches!(
@@ -310,6 +371,15 @@ impl ExecutionPort for ProcessAdapter {
             max_timeout_ms: request.max_timeout_ms,
             metadata: request.metadata.clone(),
         };
+        if let Err(err) = session.arm() {
+            return fail(
+                &mut stderr_handle,
+                CanonicalErrorCode::TransportError,
+                &err.to_string(),
+                None,
+                Some(2),
+            );
+        }
         if let Err(err) = write_json_line(&mut stdin, &invoke) {
             return fail(
                 &mut stderr_handle,
@@ -321,36 +391,39 @@ impl ExecutionPort for ProcessAdapter {
         }
         drop(stdin);
 
-        let app_result =
-            match recv_invoke_result(&lines, inactivity_timeout, request.max_timeout_ms, request) {
-                Ok(result) => result,
-                Err(err) => {
-                    let (code, exit_code, message, diagnostic) = match err {
-                        InvokeResultReceiveError::NoTerminalFrame { message } => {
-                            (CanonicalErrorCode::TimeoutError, Some(124), message, None)
-                        }
-                        InvokeResultReceiveError::Protocol { message, raw_line } => (
-                            CanonicalErrorCode::ProtocolError,
-                            Some(2),
-                            format!("APP invoke-result protocol error: {message}"),
-                            format_invoke_result_line_diagnostic(
-                                raw_line,
-                                &invocation.secret_values,
-                            ),
-                        ),
-                        InvokeResultReceiveError::Transport { message } => {
-                            (CanonicalErrorCode::TransportError, Some(2), message, None)
-                        }
-                        InvokeResultReceiveError::Internal { message } => (
-                            CanonicalErrorCode::AdapterInternalError,
-                            Some(2),
-                            message,
-                            None,
-                        ),
-                    };
-                    return fail(&mut stderr_handle, code, &message, diagnostic, exit_code);
-                }
-            };
+        let app_result = match recv_invoke_result(
+            &lines,
+            inactivity_timeout,
+            request.max_timeout_ms,
+            request,
+            &invocation.secret_values,
+        ) {
+            Ok(result) => result,
+            Err(err) => {
+                let (code, exit_code, message, diagnostic) = match err {
+                    InvokeResultReceiveError::NoTerminalFrame { message } => {
+                        (CanonicalErrorCode::TimeoutError, Some(124), message, None)
+                    }
+                    InvokeResultReceiveError::Protocol { message, raw_line } => (
+                        CanonicalErrorCode::ProtocolError,
+                        Some(2),
+                        format!("APP invoke-result protocol error: {message}"),
+                        format_invoke_result_line_diagnostic(raw_line, &invocation.secret_values),
+                    ),
+                    InvokeResultReceiveError::Transport { message } => {
+                        (CanonicalErrorCode::TransportError, Some(2), message, None)
+                    }
+                    InvokeResultReceiveError::Internal { message } => (
+                        CanonicalErrorCode::AdapterInternalError,
+                        Some(2),
+                        message,
+                        None,
+                    ),
+                };
+                return fail(&mut stderr_handle, code, &message, diagnostic, exit_code);
+            }
+        };
+        session.revoke();
         let validation = crate::process_lifecycle::validate_terminal_result(
             request,
             &plugin_dir,
@@ -450,21 +523,6 @@ impl ExecutionPort for ProcessAdapter {
         }
         outcome
     }
-
-    fn cancel_step(&self, request: &ExecutionCancelRequest) -> Result<ExecutionCancelResult> {
-        let Some(active) = self.active.get(&request.invoke_id) else {
-            return Ok(ExecutionCancelResult {
-                invoke_id: request.invoke_id.clone(),
-                accepted: false,
-            });
-        };
-        active.cancelled.store(true, Ordering::SeqCst);
-        active.process.terminate(self.termination_grace)?;
-        Ok(ExecutionCancelResult {
-            invoke_id: request.invoke_id.clone(),
-            accepted: true,
-        })
-    }
 }
 
 /// Map typed handshake failures to existing invocation codes without changing cleanup.
@@ -510,6 +568,10 @@ fn truncate_diagnostic_preview(value: &str, limit: usize) -> String {
 }
 
 impl PreflightPort for ProcessAdapter {
+    fn supports_managed_preflight(&self, kind: AdapterKind) -> bool {
+        kind == AdapterKind::Process && managed_egress_available(kind)
+    }
+
     fn validate_deferred_input(
         &self,
         invocation: &PreflightInvocation,

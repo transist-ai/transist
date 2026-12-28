@@ -42,6 +42,76 @@ fn compiled_explanation_matches_golden_and_repeated_bytes() {
 }
 
 #[test]
+fn managed_explanation_lists_sorted_pairs_for_root_nested_and_cleanup_invokes() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workflow.yaml");
+    fs::write(
+        &path,
+        r#"schema: transist.flow.v1
+id: explain.managed
+version: 0.1.0
+plugins: {fixture: 0.1.0}
+modules:
+  child: {path: ./child.yaml}
+steps:
+  - id: call
+    uses: process:fixture/run
+    network: {mode: managed, allow_hosts: [z.example.com, a.example.com], allow_ports: [8443, 443], tls_required: true}
+  - id: child
+    module: {ref: child}
+  - id: local
+    uses: process:fixture/run
+    network: {mode: loopback}
+cleanup:
+  - id: tidy
+    when: [success]
+    uses: process:fixture/run
+    network: {mode: managed, allow_hosts: [a.example.com, z.example.com], allow_ports: [8443, 443], tls_required: true}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("child.yaml"),
+        r#"schema: transist.module.v1
+id: child
+version: 0.1.0
+steps:
+  - id: call
+    uses: process:fixture/run
+    network: {mode: managed, allow_hosts: [z.example.com, a.example.com], allow_ports: [443, 8443], tls_required: true}
+"#,
+    )
+    .unwrap();
+
+    let explanation = explain_workflow(&path, None, &BTreeMap::new()).unwrap();
+    let view = value(&explanation);
+    let expected = json!([
+        {"host": "a.example.com", "port": 443},
+        {"host": "a.example.com", "port": 8443},
+        {"host": "z.example.com", "port": 443},
+        {"host": "z.example.com", "port": 8443}
+    ]);
+    for path in [
+        "root/steps/call",
+        "root/steps/child/module/steps/call",
+        "root/cleanup/tidy",
+    ] {
+        let authority = &view["steps"][path]["authority_requests"];
+        for state in ["declared", "bound"] {
+            assert_eq!(authority[state]["managed_pairs"], expected, "{path}");
+            assert_eq!(authority[state]["status"], "requested_not_authorized");
+        }
+    }
+    for path in ["root/steps/child", "root/steps/local"] {
+        let authority = &view["steps"][path]["authority_requests"];
+        assert!(authority["declared"].get("managed_pairs").is_none());
+        assert!(authority["bound"].get("managed_pairs").is_none());
+    }
+    let text = transist_compiler::explanation::render_explanation_text(&explanation).unwrap();
+    assert_eq!(text.matches(r#""managed_pairs""#).count(), 6);
+}
+
+#[test]
 fn compiled_explanation_has_exact_dataflow_documents_control_and_lexical_assets() {
     let explanation = value(&explain(&fixture()));
     let consume = &explanation["steps"]["root/steps/consume"];

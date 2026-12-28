@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Effective-home runtime settings loading.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::Path;
-use transist_protocol::{FilesystemPolicy, HomeSettings, NetworkPolicy};
+use transist_protocol::{FilesystemPolicy, HomeSettings, NetworkAccessMode, NetworkPolicy};
 
 /// Loads both runtime policies from one effective-home settings file.
 ///
@@ -17,8 +17,24 @@ pub fn load_home_settings(home_dir: &Path) -> Result<HomeSettings> {
     }
     let raw = fs::read_to_string(&path)
         .with_context(|| format!("failed reading Transist home settings: {}", path.display()))?;
-    yaml_serde::from_str(&raw)
-        .with_context(|| format!("invalid Transist home settings yaml: {}", path.display()))
+    let settings: HomeSettings = yaml_serde::from_str(&raw)
+        .with_context(|| format!("invalid Transist home settings yaml: {}", path.display()))?;
+    reject_managed_network_default(
+        settings.network_policy.as_ref(),
+        &format!("{}.network_policy", path.display()),
+    )?;
+    Ok(settings)
+}
+
+/// Managed network authority must be declared on an invoke, never a default.
+pub(crate) fn reject_managed_network_default(
+    policy: Option<&NetworkPolicy>,
+    location: &str,
+) -> Result<()> {
+    if policy.is_some_and(|policy| policy.mode == NetworkAccessMode::Managed) {
+        bail!("managed_egress_invalid: {location} can only be managed on a process or MCP invoke");
+    }
+    Ok(())
 }
 
 /// Loads the global filesystem policy from effective-home settings.

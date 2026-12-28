@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use transist_core::{KernelRunSnapshot, PersistedRunRecord};
 
+#[path = "run_tree_transfers/managed_egress.rs"]
+mod managed_egress;
+
 const SENTINEL: &str = "synthetic-secret-never-print";
 
 fn write_json(path: &Path, value: &Value) {
@@ -19,6 +22,13 @@ fn edit_json(path: &Path, edit: impl FnOnce(&mut Value)) {
     let mut value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     edit(&mut value);
     write_json(path, &value);
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn run(home: &Path, id: &str, parent: Option<&Path>) -> PathBuf {
@@ -63,7 +73,7 @@ fn run(home: &Path, id: &str, parent: Option<&Path>) -> PathBuf {
     state["trusted_execution_mode"] = json!(true);
     state["recipe_snapshot"] = json!({
         "path":"recipe.yaml",
-        "sha256":Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+        "sha256":sha256(&bytes)
     });
     if parent.is_some() {
         state["lineage"] = json!({
@@ -87,7 +97,7 @@ fn run(home: &Path, id: &str, parent: Option<&Path>) -> PathBuf {
     root
 }
 
-fn transfer(root: &Path, n: u32) {
+fn transfer(root: &Path, n: u32, provider: &str) {
     write_json(
         &root.join(format!("step_executions/step/execution_{n:03}.json")),
         &json!({"run_id":"child", "step_id":"step", "execution":n, "status":"success"}),
@@ -103,7 +113,7 @@ fn transfer(root: &Path, n: u32) {
         &json!({
             "schema":"transist.external_transfer.v1", "run_id":"child", "step_id":"step",
             "execution":n, "timestamp_ms":1, "adapter_kind":"process",
-            "provider":SENTINEL, "provider_kind":"external", "redaction_applied":false,
+            "provider":provider, "provider_kind":"external", "redaction_applied":false,
             "policy_decision":{"allowed":true,"mode":"trusted_execution"}
         }),
     );
@@ -114,7 +124,7 @@ fn transfer(root: &Path, n: u32) {
             .unwrap()
             .push(json!({
                 "step_id":"step", "evidence_path":relative, "adapter_kind":"process",
-                "provider":SENTINEL, "provider_kind":"external", "timestamp_ms":1
+                "provider":provider, "provider_kind":"external", "timestamp_ms":1
             }));
         ledger["count"] = json!(ledger["external_transfers"].as_array().unwrap().len());
     });
@@ -263,8 +273,8 @@ fn run_tree_transfers_cli_parity_partial_and_fatal_reads() {
     let root = run(&home, "root", None);
     let child = run(&home, "child", Some(&root));
     let sibling = run(&home, "sibling", Some(&root));
-    transfer(&child, 1);
-    transfer(&child, 2);
+    transfer(&child, 1, SENTINEL);
+    transfer(&child, 2, SENTINEL);
     fs::write(workspace.join("sentinel.txt"), SENTINEL).unwrap();
     let workspace_before = snapshot(&workspace);
 

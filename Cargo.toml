@@ -44,18 +44,24 @@ criterion = { version = "0.8", features = ["html_reports"] }
 ctrlc = "3.4"
 dialoguer = "0.12"
 ed25519-dalek = "3.0"
+getrandom = "0.4"
 hex = "0.4"
+hickory-resolver = "0.26.4"
 hostname = "0.4"
+httparse = "1.10.1"
 jsonschema = { version = "=0.63.2", default-features = false }
 libc = "0.2"
 lru = "0.19"
 mime_guess = "2.0"
+nix = { version = "0.31.3", features = ["net"] }
 rand = "0.10"
 ratatui = "0.30"
 ratatui-textarea = "0.9.4"
 rcgen = { version = "0.14.8", default-features = false, features = ["pem", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
 regex = "1.11"
 reqwest = { version = "0.12.24", default-features = false, features = ["rustls-tls", "json", "gzip"] }
+rustix = { version = "1.1.7", features = ["event", "net"] }
 semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -63,9 +69,11 @@ serde_urlencoded = "0.7"
 yaml_serde = "0.10.7"
 sha2 = "0.11"
 shell-words = "1.1"
+subtle = "2.6.1"
 tempfile = "3.10"
 thiserror = "2"
 time = { version = "0.3.47", features = ["formatting"] }
+tls-parser = "0.12.2"
 tokio = { version = "1.44", features = ["macros", "rt-multi-thread", "time"] }
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"

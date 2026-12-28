@@ -32,6 +32,9 @@ SECURITY_OPTIONS = [
     "apparmor=unconfined",
     "--security-opt",
     "seccomp=unconfined",
+    # Allow Bubblewrap to mount procfs inside the managed PID namespace.
+    "--security-opt",
+    "systempaths=unconfined",
 ]
 EXCLUDED = {
     ".git",
@@ -228,6 +231,7 @@ def isolation_probe(root: Path) -> None:
                 "--die-with-parent",
                 "--unshare-user",
                 "--unshare-net",
+                "--unshare-pid",
                 "--ro-bind",
                 "/",
                 "/",
@@ -566,9 +570,8 @@ for tool in python3 git bash; do
   command -v "$tool" >/dev/null || { echo "Missing $tool; explicitly use --bootstrap" >&2; exit 1; }
 done
 command -v bwrap >/dev/null || { echo "Missing bubblewrap; explicitly use --bootstrap" >&2; exit 1; }
-# Match the runtime's user/network namespace boundary. --unshare-all also
-# requests a PID namespace whose proc mount is unsupported in these containers.
-bwrap --die-with-parent --unshare-user --unshare-net --ro-bind / / --proc /proc --dev /dev -- /bin/true || {
+# Match the user, network and PID namespaces used for managed actions.
+bwrap --die-with-parent --unshare-user --unshare-net --unshare-pid --ro-bind / / --proc /proc --dev /dev -- /bin/true || {
   echo "FAIL: bubblewrap isolation is unavailable" >&2; exit 1;
 }
 mkdir -p /work

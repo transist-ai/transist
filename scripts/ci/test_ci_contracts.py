@@ -197,6 +197,8 @@ def workflow_errors(text: str, kind: str) -> list[str]:
             "--cap-add=SYS_ADMIN --cap-add=NET_ADMIN "
             "--security-opt apparmor=unconfined --security-opt seccomp=unconfined"
         )
+        if name in {"validate-full", "coverage"}:
+            required_sandbox += " --security-opt systempaths=unconfined"
         if f"      options: {required_sandbox}\n" not in body:
             errors.append(f"execution job missing sandbox options: {name}")
         if not re.search(r"install_debian_tools\.sh[^\n]*\bbubblewrap\b", body):

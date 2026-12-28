@@ -15,6 +15,9 @@
 pub const TRANSIST_ADAPTERS_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub(crate) const LIVE_PROGRESS_FILE_NAME: &str = ".transist-live-progress.json";
+const MANAGED_EGRESS_UNAVAILABLE: &str = "managed_egress_unavailable";
+const MANAGED_EGRESS_UNAVAILABLE_MESSAGE: &str =
+    "managed_egress_unavailable: managed network access is not available in this runtime";
 
 use anyhow::{Context, Result, anyhow, bail};
 use std::collections::BTreeMap;
@@ -31,7 +34,7 @@ use tempfile::NamedTempFile;
 use transist_core::Redactor;
 use transist_core::ports::{
     ExecutionCancelRequest, ExecutionCancelResult, ExecutionInvocation, ExecutionPort,
-    PreflightInvocation, PreflightPort,
+    ManagedEgressPermit, ManagedExecutionResult, PreflightInvocation, PreflightPort,
 };
 use transist_core::{PreflightCheck, PreflightStatus};
 use transist_plugins::{
@@ -71,6 +74,7 @@ mod handshake;
 mod hints;
 mod http_adapter;
 mod http_runtime;
+mod managed_egress;
 mod mcp_adapter;
 mod mcp_runtime;
 mod paths;
@@ -105,6 +109,7 @@ pub(crate) use handshake::{
 };
 pub(crate) use hints::*;
 pub(crate) use http_runtime::{HttpRequestOptions, HttpRequestPolicy, http_json_request};
+use managed_egress::execution::{LocalAdapter, Session};
 pub(crate) use mcp_runtime::{
     MCP_PROTOCOL_VERSION, McpStdin, is_mcp_protocol_error, next_mcp_request_id, recv_mcp_response,
     send_mcp_notification, send_mcp_request, spawn_mcp_reader,
@@ -130,6 +135,17 @@ pub(crate) use secrets::{
     cleanup_temp_files, inject_http_action_secrets,
 };
 pub(crate) use timing::*;
+
+/// Check the built-in adapter and its local sandbox without opening a socket or spawning.
+pub fn managed_egress_available(kind: AdapterKind) -> bool {
+    matches!(kind, AdapterKind::Process | AdapterKind::Mcp)
+        && filesystem_sandbox::managed_backend_available()
+}
+
+// Check the mode before parsing fields so a malformed managed policy is also denied early.
+fn managed_egress_requested(request: &ExecutionRequest) -> bool {
+    request.policy["network"]["mode"].as_str() == Some("managed")
+}
 
 pub(crate) fn redact_json(
     value: serde_json::Value,

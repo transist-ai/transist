@@ -6,7 +6,8 @@
 //! higher-level application APIs.
 
 use super::transfers::{
-    RunTreeEvidence, RunTreeTransferSummary, markdown::markdown_value, read_run_tree,
+    RunTreeEvidence, RunTreeTransferSummary, managed_egress::ManagedEgressSummary,
+    markdown::markdown_value, read_run_tree,
 };
 use crate::composition::router_cache::RouterCache;
 use crate::composition::{default_runtime_kernel, default_runtime_kernel_with_modes};
@@ -127,6 +128,9 @@ pub struct RunEvidenceExport {
     /// Recorded external dispatches and evidence gaps for the selected run tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_tree_transfer_summary: Option<RunTreeTransferSummary>,
+    /// Broker evidence for managed attempts and any gaps in the selected run tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_egress_summary: Option<ManagedEgressSummary>,
     /// Markdown report suitable for operator review or attachment.
     pub markdown: String,
 }
@@ -727,9 +731,14 @@ pub fn export_run_evidence(home_dir: &Path, run_id: &str) -> Result<RunEvidenceE
     provenance.approval_summary = run_store.inspect_approval_provenance(root)?;
     let gates = collect_run_tree_gate_evidence(&tree, &run_store, &provenance)?;
     let transfers = tree.summary();
+    let managed_egress_summary = tree.managed_egress_summary();
     let mut markdown = render_run_evidence_markdown(&root.state, &provenance, &gates);
     let _ = writeln!(markdown);
     markdown.push_str(&transfers.render_markdown());
+    if let Some(summary) = &managed_egress_summary {
+        let _ = writeln!(markdown);
+        markdown.push_str(&summary.render_markdown());
+    }
     Ok(RunEvidenceExport {
         run_id: root.state.run_id.clone(),
         workflow_id: root.state.workflow_id.clone(),
@@ -737,6 +746,7 @@ pub fn export_run_evidence(home_dir: &Path, run_id: &str) -> Result<RunEvidenceE
         run_status: root.state.status.as_str().to_string(),
         provenance,
         run_tree_transfer_summary: Some(transfers),
+        managed_egress_summary,
         markdown,
     })
 }

@@ -3183,6 +3183,141 @@ fn network_policy_test_flow(adapter: &str) -> Flow {
     }
 }
 
+const MANAGED_NETWORK: &str = "{mode: managed, allow_hosts: [z.example.com, a.example.com], allow_ports: [8443, 443], tls_required: true}";
+
+#[test]
+fn managed_process_and_mcp_invokes_and_cleanup_compile() {
+    for (invoke, cleanup) in [("process", "mcp"), ("mcp", "process")] {
+        let flow: Flow = yaml_serde::from_str(&format!(
+            r#"schema: transist.flow.v1
+id: managed
+version: v1
+plugins: {{shell: 0.1.0}}
+steps:
+  - id: send
+    uses: {invoke}:shell/echo
+    network: {MANAGED_NETWORK}
+cleanup:
+  - id: finish
+    when: [failed]
+    uses: {cleanup}:shell/echo
+    network: {MANAGED_NETWORK}
+"#
+        ))
+        .expect("parse workflow");
+        let recipe = compile_flow(&flow).expect("compile managed workflow");
+        assert_eq!(
+            recipe.steps[0].network_policy,
+            recipe.cleanup[0].step.network_policy
+        );
+        assert_eq!(
+            recipe.steps[0].network_policy.as_ref().unwrap().mode,
+            NetworkAccessMode::Managed
+        );
+    }
+}
+
+#[test]
+fn managed_egress_rejects_non_invoke_scopes_and_http() {
+    for (declarations, step, cleanup, location) in [
+        (
+            format!("network: {MANAGED_NETWORK}\n"),
+            "control: control.finish",
+            String::new(),
+            "flow.network",
+        ),
+        (
+            String::new(),
+            "control: control.finish",
+            String::new(),
+            "flow.steps[0] 'send'",
+        ),
+        (
+            String::new(),
+            "uses: http:shell/echo",
+            String::new(),
+            "flow.steps[0] 'send'",
+        ),
+        (
+            String::new(),
+            "control: control.finish",
+            format!(
+                "cleanup:\n  - id: finish\n    when: [failed]\n    uses: http:shell/echo\n    network: {MANAGED_NETWORK}\n"
+            ),
+            "flow.cleanup[0] 'finish'",
+        ),
+        (
+            format!(
+                "profiles:\n  send:\n    uses: process:shell/echo\n    network: {MANAGED_NETWORK}\n"
+            ),
+            "control: control.finish",
+            String::new(),
+            "flow.profiles.send.network",
+        ),
+    ] {
+        let step_network = if declarations.is_empty() && cleanup.is_empty() {
+            format!("    network: {MANAGED_NETWORK}\n")
+        } else {
+            String::new()
+        };
+        let flow: Flow = yaml_serde::from_str(&format!(
+            "schema: transist.flow.v1\nid: managed\nversion: v1\nplugins: {{shell: 0.1.0}}\n{declarations}steps:\n  - id: send\n    {step}\n{step_network}{cleanup}"
+        ))
+        .expect("parse workflow");
+        let error = compile_flow(&flow).expect_err("managed declaration must fail");
+        let message = format!("{error:#}");
+        assert!(message.contains("managed_egress_invalid"), "{message}");
+        assert!(message.contains(location), "{message}");
+    }
+}
+
+#[test]
+fn managed_egress_rejects_non_default_home_and_workflow_policies() {
+    let home = tempfile::tempdir().expect("home");
+    let settings = home.path().join("settings.yaml");
+    let managed = yaml_serde::from_str(MANAGED_NETWORK).expect("managed policy");
+    let mut flow = network_policy_test_flow("process");
+    flow.steps[0].network_policy = Some(managed);
+
+    std::fs::write(&settings, format!("network_policy: {MANAGED_NETWORK}\n")).unwrap();
+    let error = compile_flow_in_home(home.path(), &flow).expect_err("managed home default");
+    let message = format!("{error:#}");
+    assert!(message.contains("managed_egress_invalid"), "{message}");
+    assert!(
+        message.contains("settings.yaml.network_policy"),
+        "{message}"
+    );
+
+    for other in [
+        "{mode: none}",
+        "{mode: loopback}",
+        "{mode: any, allow_hosts: [extra.example.com]}",
+        "{mode: any, allow_ports: [443]}",
+        "{mode: any, tls_required: true}",
+        "{mode: any, max_redirects: 1}",
+    ] {
+        std::fs::write(&settings, format!("network_policy: {other}\n")).unwrap();
+        let error = compile_flow_in_home(home.path(), &flow).expect_err("non-default home");
+        let message = format!("{error:#}");
+        for expected in ["managed_egress_invalid", "flow.steps[0] 'invoke'", "home"] {
+            assert!(message.contains(expected), "{message}");
+        }
+
+        flow.network_policy = Some(yaml_serde::from_str(other).unwrap());
+        let error = compile_flow(&flow).expect_err("non-default workflow");
+        let message = format!("{error:#}");
+        for expected in ["managed_egress_invalid", "flow.steps[0] 'invoke'"] {
+            assert!(message.contains(expected), "{message}");
+        }
+        flow.network_policy = None;
+    }
+
+    install_plugin_fixture(home.path(), "plugins/shell");
+    std::fs::write(&settings, "network_policy: {mode: any}\n").unwrap();
+    flow.network_policy = Some(NetworkPolicy::default());
+    compile_flow_in_home(home.path(), &flow).expect("explicit builtin defaults are allowed");
+}
+
 #[test]
 fn network_policy_rejects_local_step_and_workflow_allowlists() {
     for adapter in ["process", "mcp"] {

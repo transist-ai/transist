@@ -24,6 +24,7 @@ If working from a source checkout instead of an installed CLI, substitute `cargo
     - whether the action needs local-only or remote delivery
     - whether the plugin action is declared `provider_kind: local` or `external`
     - which bindings or secret inputs the plugin expects
+    - whether a process or MCP client needs managed HTTPS tunnels
 3. Explain the adapter posture:
    - `process` for direct local secret consumption
    - `http` and `mcp` only when remote delivery policy allows it
@@ -64,10 +65,9 @@ If working from a source checkout instead of an installed CLI, substitute `cargo
 - Raw secret delivery to `http` and `mcp` is policy-gated.
 - `--local-only` is a separate run-time locality control. `prepare`, `workflows run`, `runs preflight`, `runs retry`, `runs resume`, `runs replay`, and `runs cleanup` accept it and deny actions whose effective plugin-action `provider_kind` is `external` before dispatch.
 - `provider_kind` is declared by the plugin manifest; it is not inferred from adapter kind.
-- The bundled `shell` plugin declares `default_provider_kind: local`, so
-  `shell/exec` is allowed under `--local-only` and the runtime caps the shell
-  process at `network: loopback` (no non-loopback connections). Declare `local`
-  explicitly on any plugin that must stay local-only.
+- The bundled `shell` plugin declares `default_provider_kind: local`. Under
+  `--local-only`, the runtime caps `any` at `loopback` and preserves `none`.
+  It rejects local process and MCP `allowlist` and `managed` before narrowing.
 - Enable remote secret delivery only for the adapter that actually needs it.
 - Prefer version-pinned `policy.allow.plugin_grants` for plugin actions. A
   matching entry covers that invocation's adapter, plugin, action, and provider
@@ -101,7 +101,39 @@ If working from a source checkout instead of an installed CLI, substitute `cargo
   an authored `none` policy remains stricter.
 - Do not suggest copying raw secret values into workflow YAML, plugin manifests,
   workspace or external files, artifacts, evidence, events, or run state.
-- Allowed external-provider calls in governed runs are summarized in `provenance.json.external_transfer_summary`; per-call detail lives in additive `transist.external_transfer.v1` evidence records.
+- `provenance.json.external_transfer_summary` covers recorded external calls
+  in that run. Compare `runs show <run-id> --transfers` with `runs evidence
+  export <run-id>` for the selected subtree. Check `managed_egress_summary`
+  separately: local providers can open managed connections. A partial summary
+  leaves the total unknown.
+
+## Managed egress examples and boundaries
+
+For a proxy-aware process or stdio MCP client, put the policy on the invoke:
+
+```yaml
+network: {mode: managed, allow_hosts: [api.example.com], allow_ports: [443], tls_required: true}
+```
+
+Keep enclosing policies at their defaults. Review every host and port pair
+under `policy.profile: allowlist`. For this example, the exact grant under
+`policy.allow.capabilities` is:
+
+```yaml
+- {capability: network, resource: "https://api.example.com:443", operations: [tunnel]}
+```
+
+- Check `workflows authorize --dry-run` with the intended inputs. A plugin
+  grant or HTTP `connect` grant cannot replace a missing `tunnel` grant.
+- Never set a `*_proxy` variable in a manifest or secret binding. The runtime
+  sets `HTTPS_PROXY` and `https_proxy` for one attempt. Do not copy or print
+  the URL, password or Basic credentials.
+- Require authenticated HTTP/1.1 CONNECT and matching visible TLS SNI. The
+  client must verify the server certificate. The broker cannot inspect encrypted content.
+  Tunnel grants do not authorize secret delivery or replace document review.
+- `managed_egress_local_only` applies to both provider kinds. For
+  `managed_egress_unavailable`, check the OS backend and matching Linux
+  launcher. Never widen the network policy as a workaround.
 
 ## Source Priority
 
@@ -111,10 +143,11 @@ Use facts in this order when guidance conflicts:
 2. `docs/public/handbook/04-trust-and-runtime-behavior/*`
 3. `docs/public/handbook/03-inspection-and-recovery/05-troubleshooting.md`
 4. `docs/public/reference/workflow-schema.md`
-5. `docs/public/reference/path-and-resource-semantics.md`
-6. `docs/public/reference/plugin-manifest.md`
-7. `crates/transist-adapters`
-8. `crates/transist-core`
+5. `docs/public/reference/network-policy.md`
+6. `docs/public/reference/path-and-resource-semantics.md`
+7. `docs/public/reference/plugin-manifest.md`
+8. `crates/transist-adapters`
+9. `crates/transist-core`
 
 ## References
 

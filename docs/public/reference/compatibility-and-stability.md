@@ -79,12 +79,24 @@ output is never reinterpreted as executable workflow syntax.
 
 ## Network policy adoption
 
-The next minor release rejects resolved process and MCP `allowlist` policies
-with `network_allowlist_unsupported`. This applies before local-only narrowing;
-HTTP allowlists remain supported. Existing run history stays inspectable, but
-affected pending work is denied and replay cannot create a new run from the
-unsupported recipe. Review a new definition and start a fresh run for changed
-pinned policy. Never edit stored recipes or widen to `any` as a fix. See the
+The next minor release adds `network.mode: managed` as an explicit opt-in on
+process and MCP invokes. It still rejects resolved process and MCP `allowlist`
+policies with `network_allowlist_unsupported` before local-only narrowing.
+HTTP allowlists remain supported.
+
+To adopt managed egress, review a new workflow definition and use a
+proxy-aware plugin on a [supported target](known-limitations.md#platform-support).
+Respect immutable installed identities: use reviewed captures and signatures,
+and a fresh home if the same version conflicts. Review the exact host and
+port pairs and grant `tunnel` for each `https://host:port` resource. Existing
+HTTP network grants and plugin grants do not cover tunnels.
+
+Start a fresh run from the reviewed definition. Retry, resume, and replay use
+the pinned policy; they do not adopt the new definition. Existing history
+stays inspectable, but pending work with an unsupported policy is denied and
+replay cannot create a run from that recipe. For an existing managed run,
+recovery checks current grants against the pinned destinations before the next
+call. Never edit stored recipes or widen to `any` as a fix. See the
 [network policy migration example](network-policy.md#migration-example).
 
 ## Gate Authorization Wire Formats

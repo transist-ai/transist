@@ -500,6 +500,12 @@ impl RuntimeKernel {
                             continue;
                         }
                     };
+                    let decision = managed_egress::check_decision(
+                        &self.services,
+                        step,
+                        &prepared.request.requested_capabilities,
+                        decision,
+                    );
                     if !decision.allowed {
                         let provider_kind = prepared
                             .request

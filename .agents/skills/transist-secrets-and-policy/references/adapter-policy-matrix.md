@@ -16,8 +16,14 @@ Locality is a separate dimension from adapter policy:
 
 Process and MCP reject resolved `network.mode: allowlist` with
 `network_allowlist_unsupported`, before local-only narrowing. A grant or provider
-declaration cannot fix it. Use HTTP for destination filtering, or choose `none`
-or `loopback` for local work. For a changed pinned policy, review a new
+declaration cannot fix it. Use HTTP for request and redirect checks, or choose
+`none` or `loopback` for local work.
+
+For process and stdio MCP clients that support authenticated CONNECT, use
+`managed` on the invoke and an exact `tunnel` grant per DNS name and port.
+This requires Apple Silicon macOS or x86-64 Linux with GNU or musl.
+`--local-only` rejects managed actions even for local providers. Raw-socket
+clients need adaptation. For a changed pinned policy, review a new
 definition and start a fresh run; never edit a stored recipe or widen to `any`.
 The repository's `docs/public/reference/network-policy.md` includes a migration example.
 

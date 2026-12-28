@@ -295,7 +295,7 @@
     "networkPolicy": {
       "type": "object",
       "properties": {
-        "mode": { "type": "string", "enum": ["any", "loopback", "allowlist", "none"] },
+        "mode": { "type": "string", "enum": ["any", "loopback", "allowlist", "none", "managed"] },
         "allow_hosts": {
           "type": "array",
           "default": [],
@@ -309,7 +309,30 @@
         "tls_required": { "type": "boolean", "default": false },
         "max_redirects": { "type": "integer", "minimum": 0, "default": 0 }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": {
+        "required": ["mode"],
+        "properties": { "mode": { "const": "managed" } }
+      },
+      "then": {
+        "required": ["allow_hosts", "allow_ports", "tls_required"],
+        "properties": {
+          "allow_hosts": {
+            "minItems": 1,
+            "maxItems": 32,
+            "uniqueItems": true,
+            "items": {
+              "maxLength": 253,
+              "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
+              "$comment": "Reject IPv4-style final labels, including hexadecimal forms.",
+              "not": { "pattern": "[^a-z0-9.-]|\\.(?:[0-9]+|0x[0-9a-f]*)$" }
+            }
+          },
+          "allow_ports": { "minItems": 1, "maxItems": 8, "uniqueItems": true },
+          "tls_required": { "const": true },
+          "max_redirects": { "const": 0 }
+        }
+      }
     },
     "invokeStep": {
       "if": { "properties": { "uses": { "pattern": "^process:" } } },

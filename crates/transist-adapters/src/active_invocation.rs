@@ -24,6 +24,7 @@ use crate::mcp_runtime::{McpStdin, send_mcp_notification};
 /// group member exits. Only confirmed teardown releases that anchor.
 #[derive(Debug)]
 pub(crate) struct LocalProcess {
+    broker: Option<Arc<crate::managed_egress::Broker>>,
     child: Arc<Mutex<Child>>,
     #[cfg(target_os = "linux")]
     birth: String,
@@ -37,6 +38,17 @@ pub(crate) struct LocalProcess {
 }
 
 impl LocalProcess {
+    /// Keep the listener reserved while the process group is a cancellation target.
+    pub(crate) fn attach_broker(&mut self, broker: Arc<crate::managed_egress::Broker>) {
+        self.broker = Some(broker);
+    }
+
+    pub(crate) fn revoke(&self) {
+        if let Some(broker) = &self.broker {
+            broker.revoke();
+        }
+    }
+
     /// Observes numeric lifecycle evidence under the same unreaped identity lock
     /// used for termination. This snapshot never authorizes a later signal.
     pub(crate) fn lifecycle_snapshot(&self) -> anyhow::Result<serde_json::Value> {
@@ -129,6 +141,7 @@ impl LocalProcess {
             }
         };
         Ok(Self {
+            broker: None,
             child,
             #[cfg(target_os = "linux")]
             birth: identity.0,
@@ -184,6 +197,7 @@ impl LocalProcess {
     /// Concurrent cancel/failure cleanup shares the child lock and cannot reap
     /// the supervisor or send a second signal sequence during the first grace.
     pub(crate) fn terminate(&self, grace: std::time::Duration) -> anyhow::Result<()> {
+        self.revoke();
         let mut child = self.child.lock().unwrap_or_else(|error| error.into_inner());
         if self.terminated.load(std::sync::atomic::Ordering::SeqCst) {
             return Ok(());
@@ -262,6 +276,7 @@ impl LocalProcess {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn finish_teardown(&self, child: &mut Child) -> anyhow::Result<()> {
+        self.revoke();
         child.wait()?;
         self.terminated
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -787,6 +802,38 @@ else:
             std::fs::read_to_string(&fixture.term).expect("SIGTERM"),
             "1"
         );
+    }
+
+    #[test]
+    fn managed_execution_failed_teardown_revokes_but_retains_the_listener() {
+        let mut fixture = process_fixture(false);
+        let process = Arc::get_mut(&mut fixture.process).expect("exclusive fixture");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let broker = Arc::new(crate::managed_egress::Broker::for_teardown_test(listener));
+        broker.arm().unwrap();
+        process.attach_broker(broker.clone());
+        let birth = process.birth.clone();
+        #[cfg(target_os = "linux")]
+        {
+            process.birth = "identity mismatch".into();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            process.birth = Some("identity mismatch".into());
+        }
+        let failed = process.terminate(Duration::ZERO);
+        process.birth = birth;
+        assert!(failed.is_err());
+        assert!(broker.snapshot().complete);
+        assert!(broker.arm().is_err());
+        drop(broker);
+        assert_eq!(
+            std::net::TcpListener::bind(address).unwrap_err().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+        drop(fixture);
+        std::net::TcpListener::bind(address).expect("port released after teardown");
     }
 
     #[test]

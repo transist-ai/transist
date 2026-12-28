@@ -476,11 +476,24 @@ Current runtime-owned evidence files:
   digests apply to newly generated evidence only; historical records are neither
   repaired nor rewritten during inspection or recovery.
 - `transist_runtime_invoke_evidence.json`: additive per-invoke execution metadata, producing workflow/plugin provenance, usage, and filesystem policy snapshot.
+  The optional `managed_egress` object records the native `backend`,
+  `connected_by_pair` (host, port, connections), `denied_by_reason`
+  (`authority`, `hello`, `address`, `limit`), and `complete`.
+  It counts upstream TCP connections, including those where TLS later fails.
+  The broker records evidence for both provider kinds, regardless of
+  external-transfer recording.
 - `transist_process_lifecycle_evidence.json`: post-terminal process exit-grace diagnostic (`transist.process_lifecycle.v1`), including validated/redacted original result data, numeric live-boundary snapshot, and confirmed/unconfirmed cleanup. The failed execution output remains `{}`; see [APP lifecycle](app.md#process-lifecycle-after-a-terminal-result).
 - `transist_external_transfer_<execution>.json`: additive external-transfer record (`transist.external_transfer.v1`) containing destination, adapter kind, provider/provider_kind, content hash, and policy decision. This file is emitted only when a governance mode activates transfer recording. Current `policy_decision.mode` values are `trusted_execution` and `local_only`. The governed-run scope is honest: `redaction_applied` is always `false`; this is not DLP-grade redaction or a legal-compliance guarantee.
 - Runtime-known raw secret values and their padded or unpadded standard and URL-safe base64 encodings are absent from durable run names and bytes. Valid UTF-8 files are redacted before promotion; binary files containing a known variant are rejected. This guarantee does not cover arbitrary plugin transformations or external exfiltration.
 
 ### Run-tree transfer inspection
+
+Managed broker evidence is stored in the owning run at
+`artifacts/<step>/execution_<N:03>/evidence/transist_runtime_invoke_evidence.json`.
+The reader identifies expected attempts from saved execution history and pinned
+policy. It checks the attempt identity, approved destinations, canonical path,
+byte length, and digest against the immutable execution record. Symlinks and
+plugin-supplied substitutes are rejected.
 
 Transfer evidence for an attempt is stored relative to its owning run at
 `artifacts/<step>/execution_<N:03>/evidence/transist_external_transfer_<N>.json`.
@@ -501,12 +514,25 @@ as `run_tree_transfer_summary`. For example, a parent with no direct files and
 two valid child files has `direct_count: 0`, `descendant_count: 2` and
 `total_count: 2`.
 
-The report includes each run's saved recording mode and gaps. A disabled
+The transfer report includes each run's saved recording mode and gaps. A disabled
 recording mode with zero files is partial, not proof of no transfers. An enabled
 local-only run can have zero files and complete evidence when no gaps exist.
-An unreadable child makes the report partial; its unknown files are not counted.
-Even a complete report covers recorded evidence only: it does not prove delivery,
-bytes sent or the absence of other traffic.
+
+The export also reports `managed_egress_summary` for the same subtree when
+managed attempts or broker evidence gaps are found. A retry or cleanup attempt
+has its own execution identity. Resume counts committed attempts once; replay
+starts a separate tree. An interrupted attempt with missing broker evidence
+has unknown counts.
+
+Each summary checks its own evidence. Missing broker evidence can leave
+transfer completeness unchanged. An unreadable child can leave both summaries
+partial; verified evidence from healthy siblings stays visible. A complete
+broker zero covers managed connections only. A partial zero leaves the total
+unknown (`total_connections: null`).
+
+Both commands read saved records without changing files or recovering pending
+writes. Even complete evidence does not prove delivery, bytes sent, or the
+absence of other traffic.
 
 Step execution records include a `state_mutations` array when adapter-reported artifacts or evidence were successfully persisted before the execution finished. Each artifact mutation records the logical path and SHA-256 checksum. Runtime-generated diagnostic evidence is excluded from this retry-safety signal because it is written after the adapter result is known.
 

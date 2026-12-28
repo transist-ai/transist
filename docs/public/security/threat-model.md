@@ -70,6 +70,53 @@ runtime.
   verifies checksums and signatures, records build and packaging provenance, and
   validates the generated SBOM before publication
 
+### Managed egress
+
+Managed egress lets a `process` or stdio `mcp` action and its children reach
+reviewed destinations through a runtime-owned HTTP CONNECT proxy. The operator
+must grant `tunnel` for each exact hostname and port under allowlist policy.
+Package trust, plugin grants, and HTTP `connect` or `redirect` grants do not
+give that authority. `--local-only` denies managed egress for both provider kinds.
+
+- **Isolation:** On Apple Silicon macOS, `sandbox-exec` allows outbound TCP
+  only to one reserved IPv4 loopback endpoint. On x86-64 Linux (GNU or musl),
+  Bubblewrap and a matching launcher isolate the process in private network,
+  PID, and user namespaces. The launcher passes the private listener to the
+  host and restricts socket creation. Filesystem restrictions still apply.
+  If the runtime cannot set up isolation, it fails closed.
+- **Client requirements:** The runtime removes inherited proxy settings and
+  sets `HTTPS_PROXY` and `https_proxy` to the private HTTP proxy URL. The
+  URL has a credential unique to the attempt. The OS enforces the boundary.
+  Clients must support HTTP/1.1 CONNECT with preemptive Basic proxy
+  authentication and verify the upstream TLS certificate. Raw-socket plugins
+  need adaptation; clients that ignore the proxy have no direct route.
+- **Destination checks:** For every tunnel, the broker verifies the credential,
+  the exact CONNECT hostname and port, and a matching visible server name
+  (SNI) in the first TLS ClientHello. It rejects encrypted ClientHello and
+  early data. The broker resolves the name on the host. It rejects empty or
+  failed lookups, non-public answers, and addresses on local interfaces.
+  It dials one checked numeric address without resolving the name again.
+- **Broker limits:** Each attempt allows up to eight concurrent connections.
+  The broker limits CONNECT headers to 8 KiB and 32 fields, and the initial TLS
+  message buffer to 64 KiB. Header, ClientHello, DNS, and connect phases each
+  have a five-second limit. An idle relay closes after 30 seconds.
+- **Lifetime:** The broker allows upstream connections only during the action
+  call. Cancellation revokes the broker before process teardown, stops new
+  tunnels, and closes open ones. Retry and recovery use new credentials and
+  check current grants against the pinned destinations.
+- **Evidence:** The host counts successful upstream TCP connections and
+  denials per attempt. A connection can count even if TLS later fails.
+  These counts are independent of external-provider dispatch records.
+  Missing, invalid, or incomplete broker evidence leaves affected counts
+  unknown; a complete zero covers only managed connections.
+
+The broker does not terminate TLS or verify that the handshake completed.
+It cannot check HTTP authorities, paths, redirects, or content inside a tunnel.
+It checks each new tunnel, but cannot control what an approved service does with
+the traffic. Granting a destination trusts it to handle whatever the action
+sends. Cancellation and recovery do not undo data already sent or other remote
+effects.
+
 ## Out of Scope
 
 - preventing a local administrator from replacing binaries or editing files
@@ -109,3 +156,4 @@ runtime.
 
 - [Quickstart](../guides/getting-started/quickstart.md)
 - [Compatibility and Stability](../reference/compatibility-and-stability.md)
+- [Network Policy](../reference/network-policy.md)

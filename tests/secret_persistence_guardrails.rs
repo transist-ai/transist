@@ -2,6 +2,8 @@
 // SAFETY: Test: uses libc env mutation for test isolation.
 #![allow(unsafe_code)]
 
+#[path = "secret_persistence_guardrails/managed.rs"]
+mod managed;
 #[path = "support/mod.rs"]
 mod runtime_test_support;
 

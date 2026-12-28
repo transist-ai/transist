@@ -2,11 +2,14 @@
 //! HTTP-adapter preflight probes.
 
 use super::super::*;
-use super::preflight_group_check;
+use super::{managed_egress_group_failure, preflight_group_check};
 
 pub(crate) fn run_http_preflight_probe(group: &PreflightProbeGroup) -> Result<Vec<PreflightCheck>> {
     let target = &group.target;
     let request = &target.request;
+    if managed_egress_requested(request) {
+        return Ok(vec![managed_egress_group_failure(group)]);
+    }
     let PluginEntrypoint::Http { base_url, ca_cert } = &target.manifest.entrypoint else {
         return Ok(vec![preflight_group_check(
             group,

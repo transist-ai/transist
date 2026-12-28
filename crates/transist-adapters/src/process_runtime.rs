@@ -199,7 +199,9 @@ pub(crate) fn recv_invoke_result(
     inactivity_timeout: Duration,
     max_timeout_ms: Option<u64>,
     request: &ExecutionRequest,
+    secrets: &std::collections::BTreeMap<String, String>,
 ) -> std::result::Result<AppInvokeResult, InvokeResultReceiveError> {
+    let redactor = crate::build_redactor(secrets);
     let mut deadline = Instant::now() + inactivity_timeout;
     let hard_deadline = max_timeout_ms
         .map(Duration::from_millis)
@@ -231,7 +233,7 @@ pub(crate) fn recv_invoke_result(
             })?;
         if raw.get("type").and_then(serde_json::Value::as_str) == Some(APP_INVOKE_PROGRESS_TYPE_V1)
         {
-            let progress: AppInvokeProgress = serde_json::from_value(raw)
+            let mut progress: AppInvokeProgress = serde_json::from_value(raw)
                 .context("failed decoding invoke progress")
                 .map_err(|err| InvokeResultReceiveError::Protocol {
                     message: err.to_string(),
@@ -243,6 +245,8 @@ pub(crate) fn recv_invoke_result(
                     raw_line: Some(raw_line.clone()),
                 }
             })?;
+            progress.stream = redactor.redact_str(&progress.stream);
+            progress.line_preview = progress.line_preview.map(|text| redactor.redact_str(&text));
             persist_live_progress(request, &progress).map_err(|err| {
                 InvokeResultReceiveError::Internal {
                     message: err.to_string(),
@@ -511,7 +515,13 @@ mod tests {
     fn recv_invoke_result_honors_max_timeout() {
         let (_tx, rx) = mpsc::channel::<Result<String>>();
         let request = sample_request(Some(25));
-        let result = recv_invoke_result(&rx, Duration::from_secs(10), Some(25), &request);
+        let result = recv_invoke_result(
+            &rx,
+            Duration::from_secs(10),
+            Some(25),
+            &request,
+            &Default::default(),
+        );
         match result {
             Err(InvokeResultReceiveError::NoTerminalFrame { message }) => {
                 assert!(message.contains("max wall-clock timeout"));

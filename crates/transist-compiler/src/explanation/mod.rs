@@ -505,15 +505,27 @@ fn authority(
     step: Option<&RecipeStep>,
     inputs: &BTreeMap<String, Value>,
 ) -> Result<Value> {
-    let raw = json!({
+    let step_network = step.and_then(|step| step.network_policy.as_ref());
+    let mut raw = json!({
         "status": "requested_not_authorized", "resource_resolution": "declared_not_canonicalized",
         "workspace": recipe.workspace,
         "workflow_filesystem": recipe.filesystem_policy,
         "workflow_network": recipe.network_policy,
         "step_filesystem": step.and_then(|step| step.filesystem_policy.as_ref()),
-        "step_network": step.and_then(|step| step.network_policy.as_ref()),
+        "step_network": step_network,
         "secret_refs": step.and_then(|step| step.with.get("secret_refs")).map(|value| value.clone().to_json()).unwrap_or(json!([])),
     });
+    if let Some(policy) = step_network {
+        let pairs = policy.managed_pairs();
+        if !pairs.is_empty() {
+            raw["managed_pairs"] = Value::Array(
+                pairs
+                    .into_iter()
+                    .map(|(host, port)| json!({"host": host, "port": port}))
+                    .collect(),
+            );
+        }
+    }
     // Preserve declaration dependencies separately from the bound exact request.
     Ok(json!({"declared": raw, "bound": bindings::materialize(&raw, inputs)?}))
 }
