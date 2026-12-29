@@ -106,6 +106,119 @@ pub struct ManagedDenials {
     pub limit: u64,
 }
 
+/// Phase where a broker resource limit was reached.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedLimit {
+    /// No worker available at accept.
+    Capacity,
+    /// CONNECT request timed out.
+    RequestTimeout,
+    /// TLS ClientHello timed out.
+    HelloTimeout,
+    /// Name resolution timed out.
+    DnsTimeout,
+    /// Upstream TCP connect timed out.
+    ConnectTimeout,
+    /// Forwarding the initial ClientHello timed out.
+    WriteTimeout,
+    /// Established tunnel timed out.
+    RelayTimeout,
+}
+
+/// Authenticated CONNECT target outside the approved pairs. Never grants authority.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedDeniedPair {
+    /// Validated DNS name.
+    pub host: String,
+    /// Requested TCP port.
+    pub port: u16,
+    /// Number of rejections for this pair.
+    pub count: u64,
+}
+
+/// Per-attempt breakdown of the authority and limit counters.
+#[derive(Default, Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedDiagnostics {
+    /// Invalid CONNECT requests. Their contents are discarded.
+    pub malformed: u64,
+    /// Requests without valid credentials.
+    pub authentication: u64,
+    /// Authenticated requests outside the allowlist, including omitted pairs.
+    pub not_allowlisted: u64,
+    /// Bounded, sorted sample of distinct rejected destinations.
+    pub denied_by_pair: Vec<ManagedDeniedPair>,
+    /// Rejections omitted due to redaction or the sample bound.
+    pub omitted: u64,
+    /// Connection I/O errors, separate from policy denials and timeouts.
+    #[serde(default)]
+    pub transport_errors: u64,
+    /// Counts for observed resource limits only.
+    pub limits: std::collections::BTreeMap<ManagedLimit, u64>,
+}
+
+impl ManagedDiagnostics {
+    /// Maximum number of distinct rejected destinations retained per attempt.
+    pub const MAX_PAIRS: usize = 16;
+
+    /// Count a validated, authenticated rejection without retaining request headers.
+    pub fn record_denial(&mut self, host: String, port: u16) {
+        self.not_allowlisted += 1;
+        match self
+            .denied_by_pair
+            .binary_search_by(|p| (&p.host, p.port).cmp(&(&host, port)))
+        {
+            Ok(i) => self.denied_by_pair[i].count += 1,
+            Err(i) if self.denied_by_pair.len() < Self::MAX_PAIRS => {
+                self.denied_by_pair.insert(
+                    i,
+                    ManagedDeniedPair {
+                        host,
+                        port,
+                        count: 1,
+                    },
+                );
+            }
+            Err(_) => self.omitted += 1,
+        }
+    }
+
+    /// Check host observations against the pinned destinations and aggregate counters.
+    pub fn valid_for(&self, approved: &[(String, u16)], totals: ManagedDenials) -> bool {
+        self.denied_by_pair.len() <= Self::MAX_PAIRS
+            && self
+                .denied_by_pair
+                .windows(2)
+                .all(|w| (&w[0].host, w[0].port) < (&w[1].host, w[1].port))
+            && self.denied_by_pair.iter().all(|p| {
+                p.count > 0
+                    && p.port != 0
+                    && transist_protocol::network_policy::is_managed_dns_name(&p.host)
+                    && !approved
+                        .iter()
+                        .any(|(host, port)| host == &p.host && *port == p.port)
+            })
+            && self
+                .denied_by_pair
+                .iter()
+                .try_fold(self.omitted, |n, p| n.checked_add(p.count))
+                == Some(self.not_allowlisted)
+            && self
+                .malformed
+                .checked_add(self.authentication)
+                .and_then(|n| n.checked_add(self.not_allowlisted))
+                == Some(totals.authority)
+            && self
+                .limits
+                .values()
+                .copied()
+                .try_fold(0u64, u64::checked_add)
+                == Some(totals.limit)
+    }
+}
+
 /// Trusted host counters scoped to one invocation.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,6 +229,9 @@ pub struct ManagedEgressEvidence {
     pub connected_by_pair: Vec<ManagedPairCount>,
     /// Broker denials by stage.
     pub denied_by_reason: ManagedDenials,
+    /// Absent for older evidence that recorded aggregate counts only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<ManagedDiagnostics>,
     /// False if the host could not account for the whole attempt.
     pub complete: bool,
 }

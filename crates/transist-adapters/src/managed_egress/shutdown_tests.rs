@@ -87,6 +87,7 @@ fn check_shutdown(stall: Stall, use_deadline: bool) {
         vec![(HOST.into(), 443)],
         deadline,
         network,
+        super::DEFAULT_CAPACITY,
     )
     .unwrap();
     broker.arm().unwrap();

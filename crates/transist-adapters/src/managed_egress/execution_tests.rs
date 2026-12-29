@@ -77,7 +77,7 @@ impl Fixture {
         for dir in [&plugin, &workspace, &artifacts, &evidence] {
             fs::create_dir_all(dir).expect("fixture directory");
         }
-        if mode == "transport" {
+        if matches!(mode, "transport" | "optional") {
             fs::write(workspace.join("hello.bin"), super::hello::fixture(HOST)).unwrap();
         }
 
@@ -147,7 +147,7 @@ impl Fixture {
             "paths": {"run_root": run, "artifacts_dir": artifacts,
                 "evidence_dir": evidence, "workspace_dir": workspace},
             "requested_capabilities": [],
-            "timeout_ms": match mode { "timeout" => 2_500, "tls" => 60_000, _ => 8_000 },
+            "timeout_ms": match mode { "timeout" => 2_500, "tls" => 60_000, "optional" => 12_000, _ => 8_000 },
             "policy": policy, "metadata": {"plugin_id": "plugin", "plugin_version": "1.0.0"},
         }))
         .expect("fixture request");
@@ -346,13 +346,20 @@ mod lifecycle {
     }
 
     #[test]
-    fn managed_execution_authenticated_pair_denial_overrides_app_and_mcp_success() {
+    fn managed_execution_preserves_app_and_mcp_success_after_a_handled_denial() {
         isolated(|endpoint| {
             for kind in FIXTURE_ADAPTERS {
                 let fixture = Fixture::new(kind, "denied", endpoint.port());
                 let observation = fixture.execute(Offline);
-                assert_failure(&observation, CanonicalErrorCode::PolicyDenied);
-                assert_eq!(observation.result.output, json!({}));
+                assert_eq!(observation.result.status, "success");
+                assert_eq!(
+                    observation.result.output,
+                    json!({"value": "fixture-success"})
+                );
+                assert!(observation.result.error.is_none());
+                let details = observation.evidence.diagnostics.as_ref().unwrap();
+                assert_eq!(details.not_allowlisted, 1);
+                assert_eq!(details.denied_by_pair[0].port, 8443);
                 fixture.assert_finished(&observation, 1);
             }
         });
@@ -376,16 +383,81 @@ mod lifecycle {
     }
 
     #[test]
-    fn managed_execution_broker_transport_failure_overrides_app_and_mcp_success() {
+    fn managed_execution_preserves_app_and_mcp_success_after_a_failed_dial() {
         isolated(|endpoint| {
             for kind in FIXTURE_ADAPTERS {
                 let fixture = Fixture::new(kind, "transport", endpoint.port());
                 let dials = Arc::new(AtomicUsize::new(0));
                 let observation = fixture.execute(FailedDial(dials.clone()));
-                assert_failure(&observation, CanonicalErrorCode::TransportError);
+                assert_eq!(observation.result.status, "success");
                 assert_eq!(dials.load(Ordering::SeqCst), 1);
-                assert_eq!(observation.result.output, json!({}));
+                assert_eq!(
+                    observation.result.output,
+                    json!({"value": "fixture-success"})
+                );
+                assert_eq!(
+                    observation
+                        .evidence
+                        .diagnostics
+                        .as_ref()
+                        .unwrap()
+                        .transport_errors,
+                    1
+                );
                 fixture.assert_finished(&observation, 0);
+            }
+        });
+    }
+
+    #[test]
+    fn managed_execution_denial_and_dns_timeout_keep_the_plugin_output() {
+        struct StalledDns;
+        impl Network for StalledDns {
+            async fn resolve(
+                &self,
+                _: hickory_resolver::proto::rr::Name,
+            ) -> io::Result<Vec<IpAddr>> {
+                std::future::pending().await
+            }
+
+            async fn dial(&self, _: SocketAddr) -> io::Result<tokio::net::TcpStream> {
+                unreachable!("no address was resolved")
+            }
+        }
+
+        isolated(|endpoint| {
+            let fixture = Fixture::new(AdapterKind::Process, "optional", endpoint.port());
+            let observation = fixture.execute(StalledDns);
+            assert_eq!(
+                observation.result.status, "success",
+                "{:?}",
+                observation.result
+            );
+            assert_eq!(
+                observation.result.output,
+                json!({"value": "fixture-success"})
+            );
+            assert!(observation.evidence.complete);
+            let details = observation.evidence.diagnostics.unwrap();
+            assert_eq!(details.not_allowlisted, 1);
+            assert_eq!(
+                details.limits[&transist_core::ports::ManagedLimit::DnsTimeout],
+                1
+            );
+        });
+    }
+
+    #[test]
+    fn managed_execution_broker_crash_still_fails_a_successful_call() {
+        isolated(|endpoint| {
+            for kind in FIXTURE_ADAPTERS {
+                let fixture = Fixture::new(kind, "transport", endpoint.port());
+                // This fixture sends a valid ClientHello. Offline panics on DNS,
+                // so the worker dies even though the plugin handles the closure.
+                let observation = fixture.execute(Offline);
+                assert_failure(&observation, CanonicalErrorCode::TransportError);
+                assert!(!observation.evidence.complete);
+                assert_eq!(observation.result.output, json!({}));
             }
         });
     }

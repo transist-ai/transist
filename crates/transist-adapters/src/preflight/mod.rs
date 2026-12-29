@@ -1173,16 +1173,22 @@ pub fn validate_deferred_preflight_input(
 pub(crate) fn managed_egress_preflight_failure(
     request: &ExecutionRequest,
 ) -> Option<PreflightCheck> {
-    (managed_egress_requested(request) && !managed_egress_available(request.adapter_kind)).then(
-        || {
-            preflight_check_for_request(
-                request,
-                MANAGED_EGRESS_UNAVAILABLE,
-                PreflightStatus::Failed,
-                MANAGED_EGRESS_UNAVAILABLE_MESSAGE,
-            )
-        },
-    )
+    if !managed_egress_requested(request) {
+        return None;
+    }
+    let message = if !managed_egress_available(request.adapter_kind) {
+        MANAGED_EGRESS_UNAVAILABLE_MESSAGE.to_owned()
+    } else {
+        crate::managed_egress::connection_capacity()
+            .err()?
+            .to_string()
+    };
+    Some(preflight_check_for_request(
+        request,
+        MANAGED_EGRESS_UNAVAILABLE,
+        PreflightStatus::Failed,
+        message,
+    ))
 }
 
 fn managed_egress_group_failure(group: &PreflightProbeGroup) -> PreflightCheck {

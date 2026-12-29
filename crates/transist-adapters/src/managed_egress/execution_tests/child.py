@@ -128,8 +128,15 @@ else:
     assert message["params"] == {"name": "run", "arguments": {"value": "fixture-input"}}
 
 direct_is_blocked()
+if mode == "optional":
+    with socket.create_connection((proxy.hostname, proxy.port), timeout=1) as client:
+        client.sendall(connect("telemetry.example.test:443", authenticated=True))
+        with client.makefile("rb") as response:
+            assert response.read().startswith(b"HTTP/1.1 403 ")
 with socket.create_connection((proxy.hostname, proxy.port), timeout=1) as client:
-    if mode in ("transport", "terminal"):
+    if mode in ("transport", "terminal", "optional"):
+        if mode == "optional":
+            client.settimeout(8)  # Wait for the broker's five-second DNS deadline.
         client.sendall(connect("api.example.test:443", authenticated=True))
         with client.makefile("rb") as response:
             assert_tunnel_accepted(response)

@@ -180,6 +180,7 @@ impl ExecutionPort for ManagedExecution {
         Ok(ManagedExecutionResult {
             result,
             evidence: ManagedEgressEvidence {
+                diagnostics: None,
                 backend,
                 connected_by_pair: PAIRS
                     .into_iter()

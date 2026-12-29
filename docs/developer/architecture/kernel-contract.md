@@ -451,9 +451,11 @@ This contract protects the local runtime behavior that must not drift silently w
 - **Managed Broker Lifetime**: The host arms the broker only at the APP invoke
   or MCP `tools/call`, after handshake or discovery. It checks each new CONNECT
   and matching visible TLS server name, then dials one checked public address.
-  It does not terminate TLS or inspect HTTP inside the tunnel. A broker policy
-  denial on an authenticated request, or a broker transport failure, can
-  override plugin success; cancellation and timeout outcomes are preserved.
+  It does not terminate TLS or inspect HTTP inside the tunnel. The broker
+  enforces policy per connection. Denials, connection errors and tunnel
+  timeouts are evidence, not step outcomes. The adapter preserves a validated
+  plugin result unless the broker itself failed to account for the attempt.
+  Cancellation and action timeout outcomes are preserved.
   Revocation stops intake and closes streams before process teardown. Result,
   failure, cancellation, timeout, and child exit end the attempt's authority.
 - **Invocation Metadata Identity**: The private `TRANSIST_RUNTIME_METADATA_FILE`
@@ -527,7 +529,11 @@ This contract protects the local runtime behavior that must not drift silently w
   connections by approved pair, and denial counts (`authority`, `hello`,
   `address`, `limit`). The reader checks completeness, the committed file
   reference and bytes, attempt identity, and pinned pairs. Plugin files cannot
-  substitute for this evidence.
+  substitute for this evidence. Optional per-attempt diagnostics split the
+  authority and limit counters. Only authenticated, well-formed CONNECT
+  denials can supply destination pairs. The kernel checks the bounded list
+  against the pinned policy and removes known secrets before persistence.
+  A denied pair is never a grant. Historical evidence remains immutable.
   `runs evidence export <run-id>` can report `managed_egress_summary` for the
   selected run and its descendants, including retry and cleanup attempts. Missing,
   invalid, or incomplete evidence makes the summary partial and leaves affected

@@ -479,6 +479,9 @@ Current runtime-owned evidence files:
   The optional `managed_egress` object records the native `backend`,
   `connected_by_pair` (host, port, connections), `denied_by_reason`
   (`authority`, `hello`, `address`, `limit`), and `complete`.
+  New attempts also record [denial diagnostics](network-policy.md#inspect-dispatches-and-connections).
+  Readers verify the breakdown against the counters and pinned destinations.
+  An absent `diagnostics` field means the breakdown is unavailable.
   It counts upstream TCP connections, including those where TLS later fails.
   The broker records evidence for both provider kinds, regardless of
   external-transfer recording.

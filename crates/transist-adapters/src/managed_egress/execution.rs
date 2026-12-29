@@ -83,12 +83,13 @@ fn run(
     network: impl super::destination::Network,
 ) -> Result<ManagedExecutionResult> {
     let timer = InvocationTimer::new();
+    let capacity = super::connection_capacity()?;
     let approved = pairs.clone();
     let mut session = Session {
         redactions: vec![password.clone(), format!("transist:{password}")],
         start: Some(Box::new(move |listener, deadline| {
             let url = proxy_url(listener.local_addr()?.port());
-            let broker = Broker::start(listener, password, approved, deadline, network)?;
+            let broker = Broker::start(listener, password, approved, deadline, network, capacity)?;
             Ok((broker, url))
         })),
         sandbox: None,
@@ -107,22 +108,13 @@ fn run(
             timer.snapshot(),
         )
     });
-    if result.status == "success" && (stats.policy_denied || stats.transport_failed) {
-        let (code, message) = if stats.policy_denied {
-            (
-                CanonicalErrorCode::PolicyDenied,
-                "managed egress denied the tunnel",
-            )
-        } else {
-            (
-                CanonicalErrorCode::TransportError,
-                "managed egress transport failed",
-            )
-        };
+    // The plugin can recover from a rejected or failed connection. A failed
+    // broker, however, cannot account for the whole invocation.
+    if result.status == "success" && !stats.complete {
         result = failure_result(
             request,
-            code,
-            message,
+            CanonicalErrorCode::TransportError,
+            "managed egress broker failed",
             String::new(),
             Some(2),
             result.timing,
@@ -154,6 +146,7 @@ fn run(
                 limit: stats.limit,
             },
             complete: stats.complete,
+            diagnostics: Some(stats.diagnostics),
         },
     })
 }

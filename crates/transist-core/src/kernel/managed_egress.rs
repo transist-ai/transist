@@ -62,7 +62,23 @@ pub(super) fn dispatch(
     if let Some(url) = url.get() {
         redactor.register(url);
     }
-    let response = response?;
+    let mut response = response?;
+    if let Some(details) = &mut response.evidence.diagnostics {
+        if !details.valid_for(&pairs, response.evidence.denied_by_reason) {
+            bail!("managed host returned invalid denial diagnostics");
+        }
+        // Even a syntactically valid DNS name can contain a runtime secret.
+        details.denied_by_pair.retain(|pair| {
+            if redactor.contains_secret(&format!("{}:{}", pair.host, pair.port))
+                || redactor.contains_secret(&pair.host.replace('.', ""))
+            {
+                details.omitted += pair.count;
+                false
+            } else {
+                true
+            }
+        });
+    }
     if response
         .evidence
         .connected_by_pair

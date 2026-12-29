@@ -7,20 +7,20 @@ use transist_protocol::network_policy::is_managed_dns_name;
 
 pub(super) const MAX_HEADER: usize = 8192;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Reject {
     Malformed,
     Authentication,
-    Authority,
+    Authority(String, u16),
 }
 
 impl Reject {
     /// Returns a fixed response. No request bytes are safe to echo.
-    pub(super) fn response(self) -> &'static [u8] {
+    pub(super) fn response(&self) -> &'static [u8] {
         match self {
             Self::Malformed => b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
             Self::Authentication => b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"transist\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
-            Self::Authority => b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            Self::Authority(..) => b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
         }
     }
 }
@@ -107,5 +107,5 @@ pub(super) fn parse(
         .iter()
         .position(|(h, p)| h == name && *p == port)
         .map(Some)
-        .ok_or(Reject::Authority)
+        .ok_or_else(|| Reject::Authority(name.to_owned(), port))
 }

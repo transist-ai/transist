@@ -229,6 +229,13 @@ impl RunEvidenceRead {
             .managed_egress
             .ok_or(EvidenceReadCode::MissingRecord)?;
         if evidence
+            .diagnostics
+            .as_ref()
+            .is_some_and(|d| !d.valid_for(&pinned.pairs, evidence.denied_by_reason))
+        {
+            return Err(EvidenceReadCode::InvalidRecord);
+        }
+        if evidence
             .connected_by_pair
             .iter()
             .map(|pair| (pair.host.as_str(), pair.port))

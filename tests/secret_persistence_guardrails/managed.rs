@@ -133,7 +133,19 @@ impl ExecutionPort for ManagedEchoHost {
                     port: 8443,
                     connections: 0,
                 }],
-                denied_by_reason: ManagedDenials::default(),
+                denied_by_reason: ManagedDenials {
+                    authority: 1,
+                    ..Default::default()
+                },
+                diagnostics: Some({
+                    let mut details = transist_core::ports::ManagedDiagnostics::default();
+                    let password = permit.password();
+                    details.record_denial(
+                        format!("{}.{}.example.test", &password[..32], &password[32..]),
+                        443,
+                    );
+                    details
+                }),
                 complete: true,
             },
         })
@@ -306,6 +318,11 @@ steps:
         .as_ref()
         .expect("managed attempt");
     assert_eq!(summary.attempts.len(), 1);
+    if !return_host_error {
+        let details = summary.attempts[0].diagnostics.as_ref().unwrap();
+        assert_eq!(details.omitted, 1);
+        assert!(details.denied_by_pair.is_empty());
+    }
     assert_eq!(
         summary.total_connections.is_none(),
         return_host_error,
