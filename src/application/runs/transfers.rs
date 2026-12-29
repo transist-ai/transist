@@ -53,9 +53,9 @@ pub enum TransferCompleteness {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransferRecordingMode {
-    /// Trusted execution or local-only mode was explicitly enabled.
+    /// Independent recording, trusted execution, or local-only mode was enabled.
     Enabled,
-    /// Both modes were explicitly disabled.
+    /// Both legacy modes were explicitly disabled.
     Disabled,
     /// The mode flags were incomplete or conflicting.
     Unknown,
@@ -132,6 +132,8 @@ pub enum TransferGapSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransferGapCode {
+    /// An interrupted invoke may have dispatched before its evidence was saved.
+    InterruptedExecution,
     /// A transfer file or its path failed validation.
     InvalidFile,
     /// A record or its identity failed validation.
@@ -476,12 +478,36 @@ fn summarize_run(
             issue.code.into(),
         )
     }));
-    let provenance_mode = run
-        .provenance
-        .as_ref()
-        .map(|(_, flags)| *flags)
-        .unwrap_or_default();
+    let provenance_mode = run.provenance.as_ref().ok().map(|(_, flags)| *flags);
     let (mode, local_only) = recording_mode(id, run.state_mode, provenance_mode, gaps);
+    if run.state_mode.transfer_recording.is_some()
+        || provenance_mode.is_some_and(|flags| flags.transfer_recording.is_some())
+    {
+        for (step, records) in &run.executions {
+            let descriptor = run.recipe.as_ref().ok().and_then(|recipe| {
+                recipe
+                    .steps
+                    .iter()
+                    .chain(recipe.cleanup.iter().map(|cleanup| &cleanup.step))
+                    .find(|candidate| candidate.id == *step)
+                    .map(|candidate| &candidate.execution)
+            });
+            let possible_invoke = descriptor.is_none_or(|execution| {
+                matches!(execution, StepExecutionDescriptor::Invoke { .. })
+            });
+            for (&execution, record) in records {
+                if record.status == "interrupted" && (possible_invoke || record.request.is_some()) {
+                    gaps.insert(RunTransferGap::new(
+                        id,
+                        Some(step),
+                        Some(execution),
+                        Execution,
+                        InterruptedExecution,
+                    ));
+                }
+            }
+        }
+    }
     let scan = run.scan_transfer_files();
     gaps.extend(scan.issues.into_iter().map(|issue| {
         let (source, code) = match issue.code {
@@ -533,7 +559,7 @@ fn summarize_run(
 fn recording_mode(
     id: &str,
     state: SavedRecordingFlags,
-    provenance: SavedRecordingFlags,
+    provenance: Option<SavedRecordingFlags>,
     gaps: &mut BTreeSet<RunTransferGap>,
 ) -> (TransferRecordingMode, bool) {
     use TransferGapCode::*;
@@ -543,6 +569,8 @@ fn recording_mode(
             .zip(provenance)
             .is_some_and(|(left, right)| left != right)
     };
+    let provenance_readable = provenance.is_some();
+    let provenance = provenance.unwrap_or_default();
     let trusted = state
         .trusted_execution_mode
         .or(provenance.trusted_execution_mode);
@@ -551,8 +579,11 @@ fn recording_mode(
         state.trusted_execution_mode,
         provenance.trusted_execution_mode,
     ) || conflict(state.local_only_mode, provenance.local_only_mode)
+        || (provenance_readable && state.transfer_recording != provenance.transfer_recording)
     {
         (Unknown, Some(ModeConflict))
+    } else if state.transfer_recording.is_some() || provenance.transfer_recording.is_some() {
+        (Enabled, None)
     } else {
         match (trusted, local) {
             (Some(true), _) | (_, Some(true)) => (Enabled, None),

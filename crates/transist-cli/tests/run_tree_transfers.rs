@@ -358,3 +358,69 @@ fn run_tree_transfers_cli_parity_partial_and_fatal_reads() {
     assert_eq!(snapshot(&home), before);
     assert_eq!(snapshot(&workspace), workspace_before);
 }
+
+#[test]
+fn run_tree_transfers_independent_contract_parity_is_read_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    transist::init_home_dir_with_mode(&home, transist::RuntimeOperatingMode::Standalone).unwrap();
+    let root = run(&home, "root", None);
+    for path in [root.join("state.json"), root.join("provenance.json")] {
+        edit_json(&path, |value| {
+            value["trusted_execution_mode"] = json!(false);
+            value["local_only_mode"] = json!(false);
+            value["transfer_recording"] = json!("always");
+        });
+    }
+    let recipe_path = root.join("recipe.yaml");
+    edit_json(&recipe_path, |recipe| {
+        recipe["steps"][1]["execution"] = json!({
+            "kind":"invoke", "adapter":"process", "plugin":"p",
+            "action":"a", "execution_kind":"process"
+        });
+    });
+    let bytes = fs::read(&recipe_path).unwrap();
+    edit_json(&root.join("state.json"), |state| {
+        state["recipe_snapshot"]["sha256"] = json!(sha256(&bytes));
+    });
+    write_json(
+        &root.join("step_executions/step/execution_001.json"),
+        &json!({
+            "run_id":"root", "step_id":"step", "execution":1, "status":"interrupted"
+        }),
+    );
+    let before = snapshot(&home);
+    let show: Value = serde_json::from_str(&success(
+        &home,
+        &workspace,
+        &["runs", "show", "root", "--transfers"],
+    ))
+    .unwrap();
+    let export: Value = serde_json::from_str(&success(
+        &home,
+        &workspace,
+        &["--format", "json", "runs", "evidence", "export", "root"],
+    ))
+    .unwrap();
+    assert_eq!(show, export["run_tree_transfer_summary"]);
+    assert_eq!(show["runs"][0]["recording_mode"], "enabled");
+    assert_eq!(show["completeness"], "partial");
+    assert!(
+        show["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|gap| gap["code"] == "interrupted_execution")
+    );
+    let plain = success(
+        &home,
+        &workspace,
+        &["--format", "plain", "runs", "show", "root", "--transfers"],
+    );
+    let markdown = success(&home, &workspace, &["runs", "evidence", "export", "root"]);
+    assert!(plain.contains("interrupted_execution"));
+    assert!(markdown.contains(plain.trim()));
+    assert_eq!(snapshot(&home), before);
+}

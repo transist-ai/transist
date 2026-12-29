@@ -135,6 +135,32 @@ fn execution(root: &Path, ordinal: u32, request_step: &str, references: &[u32]) 
 }
 
 #[test]
+fn transfer_tests_saved_recording_flags_preserve_explicit_contract() {
+    let home = tempfile::tempdir().unwrap();
+    let root = fixture(home.path());
+    provenance(&root, vec![]);
+    let store = LocalInspectionStore::new(home.path());
+    let legacy = store.read_run_evidence("run-1").unwrap();
+    assert_eq!(legacy.state_mode.transfer_recording, None);
+    assert_eq!(legacy.provenance.unwrap().1.transfer_recording, None);
+    for name in ["state.json", "provenance.json"] {
+        let path = root.join(name);
+        let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        value["transfer_recording"] = json!("always");
+        write_json(&path, &value);
+    }
+    let marked = store.read_run_evidence("run-1").unwrap();
+    assert_eq!(
+        marked.state_mode.transfer_recording,
+        Some(transist_core::TransferRecording::Always)
+    );
+    assert_eq!(
+        marked.provenance.unwrap().1.transfer_recording,
+        Some(transist_core::TransferRecording::Always)
+    );
+}
+
+#[test]
 fn transfer_files_count_retries_before_ledger_finalization_and_use_exact_request() {
     let home = tempfile::tempdir().unwrap();
     let root = fixture(home.path());
