@@ -25,6 +25,25 @@ Use `managed` when a local action needs to reach specific HTTPS destinations.
 The OS blocks direct external connections. A runtime proxy (the broker) checks
 each new tunnel for the action and its children.
 
+### Why managed egress supports HTTPS only
+
+The broker can compare the requested host and port with the grant, then
+check that the TLS ClientHello names the same host before opening an
+upstream connection. The client verifies the server certificate. This
+keeps the connection encrypted end to end without giving the broker access
+to credentials or request bodies.
+
+Plain HTTP lacks that protection. SSH uses a different handshake with no
+TLS server name to check. Allowing arbitrary TCP forwarding would lose this
+check, even on port 443. The broker checks the tunnel destination; it cannot
+verify that encrypted traffic inside the tunnel is HTTP.
+
+For managed Git fetches and pushes, use HTTPS URLs for both directions.
+If `origin` uses SSH, you can keep it and add a separate remote, for example
+`git remote add origin-https https://github.com/OWNER/REPOSITORY.git`.
+Select `origin-https` in the workflow and configure HTTPS authentication
+without putting credentials in the URL.
+
 ### Declare and review the destinations
 
 Declare managed destinations directly on a `process` or `mcp` invoke.
@@ -98,14 +117,22 @@ check again. `max_redirects` does not limit redirects inside a managed tunnel.
 
 ### Lifecycle and outcomes
 
-Each attempt has its own broker. It accepts up to eight connections at once.
+Each attempt has its own broker. It accepts 32 concurrent connections by
+default. Set `TRANSIST_MANAGED_EGRESS_MAX_CONNECTIONS` on the runtime host
+to an integer from 1 through 128 to change this limit. Partial CONNECT
+requests and active tunnels share the limit. The broker closes excess
+connections and counts them under `diagnostics.limits.capacity`.
 Headers, ClientHello, DNS and connect each have a five-second limit. An idle
 tunnel closes after 30 seconds. An earlier action deadline takes priority.
 The broker opens only for APP invoke or MCP `tools/call`. It revokes access
 on a terminal result, failure, cancellation, timeout or child exit.
-An authenticated policy denial overrides a successful plugin result with
-`policy_denied`. A broker transport failure gives `transport_error`. Cancellation
-and timeout keep their own outcomes. The broker does not retry the request.
+The broker blocks each unauthorized tunnel and records the denial. A plugin
+can handle a blocked request, a connection error or a tunnel timeout and still
+succeed. For example, an optional telemetry request can fail while the main
+request succeeds. Plugins must report failure when required work cannot finish.
+The broker does not retry requests. A broker failure that leaves the attempt
+unaccounted for still turns success into `transport_error`. Cancellation and
+action timeouts keep their own outcomes.
 
 Static validation and `workflows authorize` check the local backend without
 starting the plugin, binding a listener, querying DNS or loading secret values.
@@ -134,6 +161,20 @@ A local provider without `--local-only` can record zero external dispatches
 and open two managed connections. One external dispatch can open none.
 The broker counts a successful upstream TCP connect even if TLS later fails.
 Neither count proves delivery.
+
+To diagnose a denied tunnel, inspect
+`managed_egress_summary.attempts[].diagnostics` in the JSON export.
+`malformed` and `authentication` count requests without retaining their
+targets. `not_allowlisted` counts authenticated requests for unapproved pairs.
+`denied_by_pair` lists up to 16 distinct host and port pairs with counts.
+`omitted` counts requests excluded by the size bound or secret redaction.
+Treat these destinations as client input. Review each destination before
+changing a workflow.
+
+`limits` distinguishes `capacity` from `request_timeout`, `hello_timeout`,
+`dns_timeout`, `connect_timeout`, `write_timeout` and `relay_timeout`.
+Only observed limits appear. `transport_errors` counts connection I/O errors.
+Older attempts have aggregate counters only.
 
 Check each report's completeness separately. A complete broker zero means
 no managed connections. A partial zero means none were verified and the total

@@ -96,7 +96,8 @@ give that authority. `--local-only` denies managed egress for both provider kind
   early data. The broker resolves the name on the host. It rejects empty or
   failed lookups, non-public answers, and addresses on local interfaces.
   It dials one checked numeric address without resolving the name again.
-- **Broker limits:** Each attempt allows up to eight concurrent connections.
+- **Broker limits:** Each attempt allows 32 concurrent connections by default.
+  The host can set `TRANSIST_MANAGED_EGRESS_MAX_CONNECTIONS` from 1 to 128.
   The broker limits CONNECT headers to 8 KiB and 32 fields, and the initial TLS
   message buffer to 64 KiB. Header, ClientHello, DNS, and connect phases each
   have a five-second limit. An idle relay closes after 30 seconds.
@@ -106,6 +107,10 @@ give that authority. `--local-only` denies managed egress for both provider kind
   check current grants against the pinned destinations.
 - **Evidence:** The host counts successful upstream TCP connections and
   denials per attempt. A connection can count even if TLS later fails.
+  Authenticated clients can supply DNS names in denial evidence. The broker
+  retains up to 16 distinct validated pairs. The kernel omits pairs containing
+  known secrets. Arbitrary hostnames may still contain sensitive metadata.
+  Treat exports as private. Raw CONNECT headers are never part of this evidence.
   These counts are independent of external-provider dispatch records.
   Missing, invalid, or incomplete broker evidence leaves affected counts
   unknown; a complete zero covers only managed connections.

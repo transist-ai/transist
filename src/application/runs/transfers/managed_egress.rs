@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use transist_core::ports::{
-    ManagedBackend, ManagedDenials, ManagedEgressEvidence, ManagedPairCount,
+    ManagedBackend, ManagedDenials, ManagedDiagnostics, ManagedEgressEvidence, ManagedPairCount,
 };
 
 /// Broker counts and evidence coverage for the selected run tree.
@@ -58,6 +58,9 @@ pub struct ManagedEgressAttempt {
     pub connected_by_pair: Option<Vec<ManagedPairCount>>,
     /// Verified denial counts, or null if unknown.
     pub denied_by_reason: Option<ManagedDenials>,
+    /// Only available for verified attempts from hosts recording detailed denials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<ManagedDiagnostics>,
 }
 
 /// A reason managed broker counts could not be established.
@@ -172,6 +175,7 @@ fn summarize(
             backend: evidence.as_ref().map(|evidence| evidence.backend),
             connected_by_pair: None,
             denied_by_reason: None,
+            diagnostics: None,
         };
         match evidence {
             Some(mut evidence) if evidence.complete => {
@@ -193,6 +197,7 @@ fn summarize(
                 add(&mut denials.limit, counts.limit);
                 attempt.connected_by_pair = Some(evidence.connected_by_pair);
                 attempt.denied_by_reason = Some(counts);
+                attempt.diagnostics = evidence.diagnostics;
             }
             evidence => {
                 let code = if evidence.is_some() {
@@ -303,6 +308,37 @@ impl ManagedEgressSummary {
                     ", connections={connections}, {}",
                     denial_counts(denials)
                 );
+                if let Some(details) = &attempt.diagnostics {
+                    if denials.authority > 0 {
+                        let _ = writeln!(
+                            out,
+                            "  - Malformed: {}, authentication failed: {}, not allowlisted: {}, omitted: {}",
+                            details.malformed,
+                            details.authentication,
+                            details.not_allowlisted,
+                            details.omitted
+                        );
+                    }
+                    for pair in &details.denied_by_pair {
+                        let _ = writeln!(
+                            out,
+                            "  - Not allowlisted: `{}:{}` ({} attempts)",
+                            markdown_value(&pair.host),
+                            pair.port,
+                            pair.count
+                        );
+                    }
+                    for (phase, count) in &details.limits {
+                        let _ = writeln!(out, "  - Limit `{}`: {count}", label(*phase));
+                    }
+                    if details.transport_errors > 0 {
+                        let _ = writeln!(
+                            out,
+                            "  - Connection I/O errors: {}",
+                            details.transport_errors
+                        );
+                    }
+                }
             } else {
                 let _ = writeln!(out, ", connections=unknown, denials=unknown");
             }

@@ -180,9 +180,15 @@ fn network_assurance_managed_process_and_mcp() {
                 u64::from(case == "redirect")
             );
             if case == "redirect" {
+                let details = evidence.diagnostics.unwrap();
+                assert_eq!(details.not_allowlisted, 1);
+                assert_eq!(details.denied_by_pair.len(), 1);
+                assert_eq!(details.denied_by_pair[0].host, "blocked.example.test");
+                assert_eq!(details.denied_by_pair[0].port, 443);
+                assert_eq!(result.status, "failed");
                 assert_eq!(
                     result.error.as_ref().map(|error| error.code),
-                    Some(CanonicalErrorCode::PolicyDenied),
+                    Some(CanonicalErrorCode::ToolExecutionError),
                     "{result:?}"
                 );
             } else {
