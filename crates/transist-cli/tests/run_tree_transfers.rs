@@ -10,6 +10,8 @@ use transist_core::{KernelRunSnapshot, PersistedRunRecord};
 
 #[path = "run_tree_transfers/managed_egress.rs"]
 mod managed_egress;
+#[path = "../../../tests/support/mod.rs"]
+mod runtime_test_support;
 
 const SENTINEL: &str = "synthetic-secret-never-print";
 
@@ -422,5 +424,161 @@ fn run_tree_transfers_independent_contract_parity_is_read_only() {
     let markdown = success(&home, &workspace, &["runs", "evidence", "export", "root"]);
     assert!(plain.contains("interrupted_execution"));
     assert!(markdown.contains(plain.trim()));
+    assert_eq!(snapshot(&home), before);
+}
+
+#[test]
+fn real_runtime_transfer_tree_retry_local_child_and_cleanup() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path();
+    runtime_test_support::init_repo(workspace);
+    runtime_test_support::install_fixture_local_process_plugin(workspace);
+    let plugin = workspace.join("external-plugin");
+    runtime_test_support::write_fixture_process_plugin_dir(&plugin);
+    let script_path = plugin.join("plugin.py");
+    let script = fs::read_to_string(&script_path).unwrap();
+    let marker = workspace.join("first-attempt");
+    let replacement = format!(
+        r#"if action == "emit" and payload.get("fail_once"):
+    from pathlib import Path
+    marker = Path({:?})
+    if not marker.exists():
+        marker.write_text("failed")
+        result = success_result(request, payload)
+        result["status"] = "failed"
+        result["error"] = {{"code":"transport_error","class":"transport","message":"retry","retryability":"safe"}}
+        emit(result)
+        raise SystemExit(0)
+
+if action == "emit":"#,
+        marker.to_str().unwrap()
+    );
+    fs::write(
+        &script_path,
+        script.replacen("if action == \"emit\":", &replacement, 1),
+    )
+    .unwrap();
+    let ctx = transist::TransistContext::repo_local(workspace);
+    ctx.install_plugin_file(&plugin.join("plugin.yaml"))
+        .unwrap();
+    runtime_test_support::write_flow(
+        workspace,
+        "child.yaml",
+        r#"schema: transist.module.v1
+id: child
+version: v1
+plugins: {fixture.process: 1.0.0}
+steps:
+  - id: child_external
+    uses: process:fixture.process/emit
+    with: {}
+"#,
+    );
+    let flow = runtime_test_support::write_flow(
+        workspace,
+        "root.yaml",
+        r#"schema: transist.flow.v1
+id: transfer_tree
+version: v1
+plugins: {fixture.process: 1.0.0, fixture.local: 1.0.0}
+modules: {child: {path: child.yaml}}
+steps:
+  - id: external
+    uses: process:fixture.process/emit
+    with: {fail_once: true, retry_max: 1, retry_wait_ms: 0}
+  - id: local
+    uses: process:fixture.local/emit
+    with: {}
+  - id: child
+    module: child
+cleanup:
+  - id: release
+    when: [success]
+    uses: process:fixture.process/emit
+    with: {}
+"#,
+    );
+    runtime_test_support::compile_prepare(
+        workspace,
+        &flow,
+        "transfer_tree@v1",
+        "root",
+        BTreeMap::new(),
+    );
+    let result = ctx.run_started_run("root").unwrap();
+    assert_eq!(
+        result.status,
+        "success",
+        "{}",
+        runtime_test_support::read_state(workspace, "root")
+    );
+    assert_eq!(
+        runtime_test_support::read_execution(workspace, "root", "external", 1)["status"],
+        "failed"
+    );
+    assert_eq!(
+        runtime_test_support::read_execution(workspace, "root", "external", 2)["status"],
+        "success"
+    );
+    let home = transist::repo_local_home_dir(workspace);
+    let before = snapshot(&home);
+    let show: Value = serde_json::from_str(&success(
+        &home,
+        workspace,
+        &["runs", "show", "root", "--transfers"],
+    ))
+    .unwrap();
+    let export: Value = serde_json::from_str(&success(
+        &home,
+        workspace,
+        &["--format", "json", "runs", "evidence", "export", "root"],
+    ))
+    .unwrap();
+    assert_eq!(show, export["run_tree_transfer_summary"]);
+    assert_eq!(show["direct_count"], 3);
+    assert_eq!(show["descendant_count"], 1);
+    assert_eq!(show["total_count"], 4);
+    assert_eq!(show["completeness"], "complete");
+    assert!(show["gaps"].as_array().unwrap().is_empty());
+    let dispatches = show["dispatches"].as_array().unwrap();
+    assert_eq!(
+        dispatches
+            .iter()
+            .filter(|item| item["run_id"] == "root" && item["step_id"] == "external")
+            .count(),
+        2
+    );
+    assert!(
+        dispatches
+            .iter()
+            .any(|item| item["run_id"] == "root" && item["step_id"] == "release")
+    );
+    assert!(
+        dispatches
+            .iter()
+            .any(|item| item["run_id"] != "root" && item["step_id"] == "child_external")
+    );
+    assert!(dispatches.iter().all(|item| item["step_id"] != "local"));
+    assert!(
+        show["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|run| run["recording_mode"] == "enabled")
+    );
+    let repeated: Value = serde_json::from_str(&success(
+        &home,
+        workspace,
+        &["runs", "show", "root", "--transfers"],
+    ))
+    .unwrap();
+    assert_eq!(show, repeated);
+    let repeated_export: Value = serde_json::from_str(&success(
+        &home,
+        workspace,
+        &["--format", "json", "runs", "evidence", "export", "root"],
+    ))
+    .unwrap();
+    assert_eq!(export, repeated_export);
     assert_eq!(snapshot(&home), before);
 }

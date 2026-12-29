@@ -178,8 +178,9 @@ Older attempts have aggregate counters only.
 
 Check each report's completeness separately. A complete broker zero means
 no managed connections. A partial zero means none were verified and the total
-is unknown (`null`). Turning off transfer recording does not disable broker
-evidence. See [Storage Layout](storage-layout.md) for the evidence files.
+is unknown (`null`). Broker evidence is independent of transfer recording,
+including for legacy runs with recording disabled. See
+[Storage Layout](storage-layout.md) for the evidence files.
 
 ## Resolution
 

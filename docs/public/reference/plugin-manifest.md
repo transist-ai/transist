@@ -306,10 +306,10 @@ schema prevents installation before any action can run.
   the schema file, schema path, and instance path; the invalid value is not
   copied into the diagnostic.
 
-`provider_kind` matters for governed runs:
+`provider_kind` matters for all runs:
 
 - `transist runs start ... --local-only`, `transist workflows run ... --local-only`, and `transist workflows prepare ... --local-only` deny any invoke step whose effective `provider_kind` is `external` before dispatch.
-- new runs record `transist.external_transfer.v1` evidence for regular external-provider dispatches, including in standalone mode.
+- new runs record `transist.external_transfer.v1` evidence for external-provider dispatches, including retries and automatic or explicit cleanup.
 - local-only runs persist `external_transfer_summary.count = 0` because no external step is allowed to dispatch.
 
 ---

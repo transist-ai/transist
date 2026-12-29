@@ -15,6 +15,9 @@
 
 - Show recorded external dispatches and recording gaps across a run tree with
   `runs show --transfers` and `runs evidence export`.
+- New runs always record declared external dispatches, including retries and
+  cleanup. Replays use the new contract; legacy runs retain their saved mode.
+  Do not use an older binary to operate on marked runs.
 
 - **Breaking, next minor:** Resolved `network.mode: allowlist` is rejected for
   process and MCP with `network_allowlist_unsupported`, including under

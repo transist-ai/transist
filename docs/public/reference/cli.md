@@ -545,7 +545,7 @@ Exports read-only evidence for the selected run and its validated descendants.
   `verified_connections` sums only complete, verified attempts. A complete
   `total_connections: 0` covers managed connections only. A partial report has
   `total_connections: null` even if `verified_connections` is zero.
-  Disabling transfer recording does not disable broker evidence.
+  Legacy runs with transfer recording disabled can still have broker evidence.
 - An unreadable child can yield a partial export. The Markdown marks its gate
   evidence as unavailable. An unusable selected run or selected provenance
   fails the export. Failure to verify a required signed receipt also fails

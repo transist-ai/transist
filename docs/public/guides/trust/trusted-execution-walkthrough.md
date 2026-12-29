@@ -249,6 +249,8 @@ transist runs evidence export quickstart-run
 The export renders a markdown summary from the persisted execution history
 and provenance, including the verified workflow digest, the verified
 `shell@0.1.0` plugin digest, and the signer key id.
+The transfer summary counts declared external dispatches, including retries
+and cleanup. It does not prove delivery or include undeclared traffic.
 
 ## Clean up
 
