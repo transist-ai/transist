@@ -281,6 +281,17 @@ fn managed_egress_rejects_tampered_bytes_identity_policy_and_pairs() {
     commit(&root, "main", 1, "process", &changed);
     assert_invalid_main(home);
 
+    for (host, count) in [("bad\nheader.example", 1), ("blocked.example", 2)] {
+        let mut changed = original.clone();
+        changed["managed_egress"]["diagnostics"] = json!({
+            "malformed": 0, "authentication": 0, "not_allowlisted": 1, "omitted": 0,
+            "denied_by_pair": [{"host": host, "port": 443, "count": count}],
+            "limits": {}
+        });
+        commit(&root, "main", 1, "process", &changed);
+        assert_invalid_main(home);
+    }
+
     commit(&root, "main", 1, "process", &original);
     let path = evidence_path(&root, "main", 1);
     changed = original.clone();

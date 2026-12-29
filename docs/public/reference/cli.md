@@ -45,6 +45,9 @@ These flags can be used with any `transist` command:
 - **`TRANSIST_ACTOR`**: Fallback operator identity for manual gate decisions.
 - **`TRANSIST_PROGRESS_RENDER=plain`**: Disables the rich UI (same as `--ui plain`).
 - **`TRANSIST_UI`**: Alternative way to set UI mode (`plain` or `tui`).
+- **`TRANSIST_MANAGED_EGRESS_MAX_CONNECTIONS`**: Concurrent broker connections
+  per managed process or MCP attempt. Defaults to `32`. Invalid values outside
+  the integer range `1` through `128` block managed preflight and execution.
 - **`TRANSIST_PREFLIGHT_PROBE_CONCURRENCY`**: Maximum sandbox-isolated process
   or MCP probes within one adapter preflight call. The default is `4`; valid
   values are integers from `1` through `32`. Invalid values fail built-in
@@ -159,6 +162,10 @@ typed summaries agree on findings, scope, and predicates. In live mode,
 `not_ready` when static evidence is incomplete, `not_deliverable` when existing
 checks fail, or `invalid_definition` when the installed workflow cannot be
 loaded or bound. Readiness is evidence, not execution authority.
+
+For managed network steps, `secret_value: deferred_to_preflight` allows grant
+review. Transist checks secret availability during authorized live preflight.
+A missing secret blocks launch.
 
 Resolved `allowlist` network mode on process or MCP invokes fails validation
 with `network_allowlist_unsupported`, including inherited defaults and cleanup.

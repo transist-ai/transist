@@ -77,14 +77,30 @@ impl Network for TestNetwork {
 }
 
 fn start(network: &TestNetwork, password: &str, pairs: &[(&str, u16)]) -> (SocketAddr, Broker) {
+    start_with_capacity(network, password, pairs, super::DEFAULT_CAPACITY)
+}
+
+fn start_with_capacity(
+    network: &TestNetwork,
+    password: &str,
+    pairs: &[(&str, u16)],
+    capacity: usize,
+) -> (SocketAddr, Broker) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let pairs = pairs
         .iter()
         .map(|&(host, port)| (host.to_string(), port))
         .collect();
-    let broker =
-        Broker::start(listener, password.to_string(), pairs, None, network.clone()).unwrap();
+    let broker = Broker::start(
+        listener,
+        password.to_string(),
+        pairs,
+        None,
+        network.clone(),
+        capacity,
+    )
+    .unwrap();
     (address, broker)
 }
 
@@ -270,16 +286,33 @@ fn managed_broker_closed_armed_revoked_cannot_restart() {
     assert_eq!(stats.address, 0);
     assert_eq!(stats.limit, 0);
     assert!(stats.complete);
-    assert!(!stats.policy_denied);
-    assert!(!stats.transport_failed);
+    assert_eq!(stats.diagnostics.transport_errors, 0);
 }
 
 #[test]
-fn managed_broker_rejects_ninth_connection_without_evicting_partial_headers() {
+fn managed_broker_capacity_rejects_invalid_host_settings() {
+    for bad in ["0", "-1", "129", "1.5", "", "many"] {
+        assert!(super::parse_capacity(Some(bad.as_ref())).is_err());
+    }
+    for n in [1, 128] {
+        assert_eq!(
+            super::parse_capacity(Some(n.to_string().as_ref())).unwrap(),
+            n
+        );
+    }
+}
+
+#[test]
+fn managed_broker_accepts_bursts_and_enforces_the_configured_limit() {
+    assert_capacity(super::parse_capacity(None).unwrap(), 32);
+    assert_capacity(super::parse_capacity(Some("3".as_ref())).unwrap(), 3);
+}
+
+fn assert_capacity(capacity: usize, expected: usize) {
     let network = TestNetwork::new(Behavior::PrivateAddress);
-    let (address, broker) = start(&network, PASSWORD, &[(HOST, PORT)]);
+    let (address, broker) = start_with_capacity(&network, PASSWORD, &[(HOST, PORT)], capacity);
     broker.arm().unwrap();
-    let mut partial: Vec<_> = (0..8)
+    let mut partial: Vec<_> = (0..expected)
         .map(|_| {
             let mut stream = client(address);
             stream.write_all(b"CONNECT ").unwrap();
@@ -304,10 +337,10 @@ fn managed_broker_rejects_ninth_connection_without_evicting_partial_headers() {
     network.assert_events(&[]);
     let stats = broker.snapshot();
     assert_eq!(stats.limit, 1);
+    assert_eq!(stats.diagnostics.limits[&super::ManagedLimit::Capacity], 1);
     assert_eq!(stats.connected, [0]);
     assert!(stats.complete);
-    assert!(!stats.policy_denied);
-    assert!(!stats.transport_failed);
+    assert_eq!(stats.diagnostics.transport_errors, 0);
 }
 
 #[test]
@@ -320,8 +353,8 @@ fn managed_broker_worker_panic_closes_and_marks_evidence_incomplete() {
     let mut stream = start_tunnel(address, HOST, PORT, PASSWORD);
     expect_closed(&mut stream);
     expect_closed(&mut waiting);
-    wait_for("worker panic evidence", || {
-        broker.snapshot().transport_failed
+    wait_for("worker panic revocation", || {
+        *broker.phase.borrow() == super::Phase::Revoked
     });
     assert!(broker.arm().is_err());
     expect_inactive(address);
@@ -331,7 +364,6 @@ fn managed_broker_worker_panic_closes_and_marks_evidence_incomplete() {
     let stats = broker.snapshot();
     assert_eq!(stats.connected, [0]);
     assert!(!stats.complete);
-    assert!(stats.transport_failed);
 }
 
 #[test]
@@ -364,21 +396,21 @@ fn managed_broker_concurrent_attempts_keep_credentials_pairs_and_tunnels_separat
         wait_for("cross-credential denial count", || {
             broker.snapshot().authority == 1
         });
-        assert!(!broker.snapshot().policy_denied);
+        assert!(broker.snapshot().diagnostics.denied_by_pair.is_empty());
     }
     expect_rejection(
         first_address,
         OTHER_HOST,
         OTHER_PORT,
         PASSWORD,
-        Reject::Authority,
+        Reject::Authority(OTHER_HOST.into(), OTHER_PORT),
     );
     expect_rejection(
         second_address,
         OTHER_HOST,
         PORT,
         OTHER_PASSWORD,
-        Reject::Authority,
+        Reject::Authority(OTHER_HOST.into(), PORT),
     );
     first_network.assert_events(&[]);
     second_network.assert_events(&[]);
@@ -414,10 +446,39 @@ fn managed_broker_concurrent_attempts_keep_credentials_pairs_and_tunnels_separat
         let stats = broker.snapshot();
         assert_eq!(stats.connected, [1]);
         assert_eq!(stats.authority, 2);
+        assert_eq!(stats.diagnostics.authentication, 1);
+        assert_eq!(stats.diagnostics.not_allowlisted, 1);
+        assert_eq!(stats.diagnostics.denied_by_pair.len(), 1);
+        assert_eq!(stats.diagnostics.denied_by_pair[0].host, OTHER_HOST);
         assert!(stats.complete);
-        assert!(stats.policy_denied);
-        assert!(!stats.transport_failed);
+        assert_eq!(stats.diagnostics.transport_errors, 0);
     }
+}
+
+#[test]
+fn managed_denials_bound_destinations_and_keep_aggregate_counts() {
+    let mut stats = super::Stats::default();
+    for port in 1..=17 {
+        stats.record(super::Failure::Rejected(Reject::Authority(
+            HOST.into(),
+            port,
+        )));
+    }
+    stats.record(super::Failure::Rejected(Reject::Authority(HOST.into(), 1)));
+    stats.record(super::Failure::Rejected(Reject::Malformed));
+    stats.record(super::Failure::Rejected(Reject::Authentication));
+    stats.record(super::Failure::Limit(super::ManagedLimit::DnsTimeout));
+    assert_eq!(stats.authority, 20);
+    assert_eq!(stats.diagnostics.malformed, 1);
+    assert_eq!(stats.diagnostics.authentication, 1);
+    assert_eq!(stats.diagnostics.denied_by_pair.len(), 16);
+    assert_eq!(stats.diagnostics.denied_by_pair[0].count, 2);
+    assert_eq!(stats.diagnostics.omitted, 1);
+    assert_eq!(
+        stats.diagnostics.limits[&super::ManagedLimit::DnsTimeout],
+        1
+    );
+    assert_eq!(stats.diagnostics.transport_errors, 0);
 }
 
 #[test]
@@ -443,6 +504,5 @@ fn managed_broker_counts_hello_and_address_denials_without_connecting() {
     assert_eq!(stats.address, 1);
     assert_eq!(stats.limit, 0);
     assert!(stats.complete);
-    assert!(stats.policy_denied);
-    assert!(!stats.transport_failed);
+    assert_eq!(stats.diagnostics.transport_errors, 0);
 }

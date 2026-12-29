@@ -469,6 +469,8 @@ pub struct WorkflowInspection {
 pub enum ValidationStatus {
     /// The condition was evaluated and passed.
     Passed,
+    /// Managed secret availability requires authorized live preflight.
+    DeferredToPreflight,
     /// Declared data dependency; full input checks occur immediately before dispatch.
     DeferredToDispatch,
     /// The condition was evaluated and failed.
@@ -484,6 +486,7 @@ impl ValidationStatus {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Passed => "passed",
+            Self::DeferredToPreflight => "deferred_to_preflight",
             Self::DeferredToDispatch => "deferred_to_dispatch",
             Self::Failed => "failed",
             Self::Warning => "warning",
@@ -718,7 +721,9 @@ pub(crate) fn plan_workflow_authorization_in_home(
         .filter(|check| {
             !matches!(
                 check.status,
-                ValidationStatus::Passed | ValidationStatus::DeferredToDispatch
+                ValidationStatus::Passed
+                    | ValidationStatus::DeferredToPreflight
+                    | ValidationStatus::DeferredToDispatch
             )
         })
         .all(|check| {
@@ -1412,6 +1417,18 @@ fn collect_static_recipe_validation(
                                     None,
                                 ));
                             }
+                        } else if !prepared.secret_refs.is_empty()
+                            && secrets.is_some()
+                            && !live_adapters
+                        {
+                            // Only managed invocations defer an installed workflow's secret checks.
+                            checks.push(validation_check(
+                                "secret_value",
+                                ValidationStatus::DeferredToPreflight,
+                                Some(step_path.clone()),
+                                "live preflight checks managed secret availability after authorization",
+                                None,
+                            ));
                         } else if !prepared.secret_refs.is_empty() {
                             checks.push(validation_check(
                                 "secret_value",

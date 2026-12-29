@@ -36,9 +36,32 @@ use std::thread;
 use std::time::Instant;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
+use transist_core::ports::{ManagedDiagnostics, ManagedLimit};
 use tunnel::Failure;
 
-const CAPACITY: usize = 8;
+const DEFAULT_CAPACITY: usize = 32;
+const MAX_CAPACITY: usize = 128;
+const CAPACITY_ENV: &str = "TRANSIST_MANAGED_EGRESS_MAX_CONNECTIONS";
+
+pub(crate) fn connection_capacity() -> io::Result<usize> {
+    parse_capacity(std::env::var_os(CAPACITY_ENV).as_deref())
+}
+
+fn parse_capacity(value: Option<&std::ffi::OsStr>) -> io::Result<usize> {
+    let Some(value) = value else {
+        return Ok(DEFAULT_CAPACITY);
+    };
+    value
+        .to_str()
+        .and_then(|s| s.parse().ok())
+        .filter(|n| (1..=MAX_CAPACITY).contains(n))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{CAPACITY_ENV} must be an integer in 1..={MAX_CAPACITY}"),
+            )
+        })
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -55,9 +78,8 @@ pub(crate) struct Stats {
     pub(crate) hello: u64,
     pub(crate) address: u64,
     pub(crate) limit: u64,
+    pub(crate) diagnostics: ManagedDiagnostics,
     pub(crate) complete: bool,
-    pub(crate) transport_failed: bool,
-    pub(crate) policy_denied: bool,
 }
 
 impl Stats {
@@ -65,23 +87,21 @@ impl Stats {
         match failure {
             Failure::Rejected(reason) => {
                 self.authority += 1;
-                // A local process that does not know this attempt's credentials
-                // cannot override a successful action by sending junk to its port.
-                self.policy_denied |= reason == connect::Reject::Authority;
+                match reason {
+                    connect::Reject::Malformed => self.diagnostics.malformed += 1,
+                    connect::Reject::Authentication => self.diagnostics.authentication += 1,
+                    connect::Reject::Authority(host, port) => {
+                        self.diagnostics.record_denial(host, port);
+                    }
+                }
             }
-            Failure::Hello => {
-                self.hello += 1;
-                self.policy_denied = true;
-            }
-            Failure::Address => {
-                self.address += 1;
-                self.policy_denied = true;
-            }
-            Failure::Limit => {
+            Failure::Hello => self.hello += 1,
+            Failure::Address => self.address += 1,
+            Failure::Limit(phase) => {
                 self.limit += 1;
-                self.transport_failed = true;
+                *self.diagnostics.limits.entry(phase).or_default() += 1;
             }
-            Failure::Transport => self.transport_failed = true,
+            Failure::Transport => self.diagnostics.transport_errors += 1,
         }
     }
 }
@@ -105,6 +125,7 @@ impl<N> Attempt<N> {
 /// The adapter retains the reservation through child teardown. Revocation
 /// joins the reactor thread and drops all workers, including DNS drivers.
 pub(crate) struct Broker {
+    capacity: usize,
     live: Arc<OnceLock<LiveCheck>>,
     reservation: TcpListener,
     phase: watch::Sender<Phase>,
@@ -128,6 +149,7 @@ impl Broker {
             vec![("api.example.test".into(), 443)],
             None,
             destination::HostNetwork,
+            DEFAULT_CAPACITY,
         )
         .unwrap()
     }
@@ -139,6 +161,7 @@ impl Broker {
         pairs: Vec<(String, u16)>,
         deadline: Option<Instant>,
         network: impl Network,
+        capacity: usize,
     ) -> io::Result<Self> {
         if listener.local_addr()?.ip() != Ipv4Addr::LOCALHOST || pairs.is_empty() {
             return Err(io::Error::other("invalid managed listener or policy"));
@@ -169,13 +192,14 @@ impl Broker {
         let worker = thread::Builder::new()
             .name("transist-egress".into())
             .spawn(move || {
-                let result = runtime.block_on(serve(listener, receiver, &attempt, deadline));
+                let result =
+                    runtime.block_on(serve(listener, receiver, &attempt, deadline, capacity));
                 state.send_replace(Phase::Revoked);
                 let mut stats = attempt.stats.lock().unwrap_or_else(|e| e.into_inner());
                 stats.complete = result.is_ok();
-                stats.transport_failed |= result.is_err();
             })?;
         Ok(Self {
+            capacity,
             live,
             reservation,
             phase,
@@ -198,7 +222,7 @@ impl Broker {
             }
             // Discard requests queued during handshake. Bound the work even
             // when another local process keeps connecting to this port.
-            for _ in 0..=CAPACITY {
+            for _ in 0..=self.capacity {
                 match self.reservation.accept() {
                     Ok(_) => continue,
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -223,7 +247,6 @@ impl Broker {
         self.phase.send_replace(Phase::Revoked);
         if worker.take().is_some_and(|thread| thread.join().is_err()) {
             let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
-            stats.transport_failed = true;
             stats.complete = false;
         }
         // A TCP handshake may have completed before the reactor polled accept.
@@ -254,6 +277,7 @@ async fn serve<N: Network>(
     mut phase: watch::Receiver<Phase>,
     attempt: &Arc<Attempt<N>>,
     deadline: Option<Instant>,
+    capacity: usize,
 ) -> io::Result<()> {
     let mut tasks = JoinSet::new();
     let expiry = async {
@@ -307,8 +331,8 @@ async fn serve<N: Network>(
                     Ok(false) => break Ok(()),
                     Err(error) => break Err(error),
                 }
-                if tasks.len() >= CAPACITY {
-                    attempt.stats.lock().unwrap().limit += 1;
+                if tasks.len() >= capacity {
+                    attempt.stats.lock().unwrap().record(Failure::Limit(ManagedLimit::Capacity));
                     continue;
                 }
                 tasks.spawn(run_connection(client, attempt.clone(), phase.clone(), deadline));
@@ -348,7 +372,7 @@ async fn run_connection<N: Network>(
         .await?;
         relay::relay(client, upstream).await.map_err(|error| {
             if error.kind() == io::ErrorKind::TimedOut {
-                Failure::Limit
+                Failure::Limit(ManagedLimit::RelayTimeout)
             } else {
                 Failure::Transport
             }

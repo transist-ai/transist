@@ -93,7 +93,12 @@ fn record(root: &Path, id: &str, execution: u32, counts: Option<(u64, u64, bool)
                         { "host": "api.example.com", "port": 443, "connections": api },
                         { "host": "cdn.example.com", "port": 443, "connections": cdn }
                     ],
-                    "denied_by_reason": { "authority": 1, "hello": 2, "address": 3, "limit": 4 }
+                    "denied_by_reason": { "authority": 1, "hello": 2, "address": 3, "limit": 4 },
+                    "diagnostics": {
+                        "malformed": 0, "authentication": 0, "not_allowlisted": 1, "omitted": 0,
+                        "denied_by_pair": [{"host": "blocked.example.com", "port": 443, "count": 1}],
+                        "limits": {"capacity": 3, "dns_timeout": 1}
+                    }
                 }
             }),
         );
@@ -166,6 +171,12 @@ fn managed_egress_export_keeps_verified_siblings_and_marks_unknown_attempts() {
     assert!(
         export
             .markdown
+            .contains("Not allowlisted: `blocked.example.com:443`")
+    );
+    assert!(export.markdown.contains("Limit `dns_timeout`: 1"));
+    assert!(
+        export
+            .markdown
             .contains("authority: 2, hello: 4, address: 6, limit: 8")
     );
     let summary = json!(export.managed_egress_summary.unwrap());
@@ -180,6 +191,12 @@ fn managed_egress_export_keeps_verified_siblings_and_marks_unknown_attempts() {
         ])
     );
     let attempts = summary["attempts"].as_array().unwrap();
+    assert_eq!(attempts[0]["diagnostics"]["limits"]["capacity"], 3);
+    assert_eq!(
+        attempts[0]["diagnostics"]["denied_by_pair"][0]["host"],
+        "blocked.example.com"
+    );
+    assert!(attempts[2..].iter().all(|a| a.get("diagnostics").is_none()));
     assert_eq!(
         attempts
             .iter()

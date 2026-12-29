@@ -2536,7 +2536,7 @@ pub(crate) fn readiness_authorization_available(report: &Value) -> bool {
         .filter(|check| {
             !matches!(
                 check["status"].as_str(),
-                Some("passed" | "deferred_to_dispatch")
+                Some("passed" | "deferred_to_dispatch" | "deferred_to_preflight")
             )
         })
         .all(|check| {
@@ -2746,7 +2746,7 @@ pub(crate) fn add_readiness_diagnostics(report: &mut Value) {
         let category = readiness_check_category(code);
         let group = groups
             .entry(category.to_string())
-            .or_insert_with(|| serde_json::json!({"failed": 0, "warning": 0, "not_evaluated": 0, "deferred_to_dispatch": 0, "check_indices": []}));
+            .or_insert_with(|| serde_json::json!({"failed": 0, "warning": 0, "not_evaluated": 0, "deferred_to_dispatch": 0, "deferred_to_preflight": 0, "check_indices": []}));
         if let Some(count) = group.get_mut(status) {
             if let Some(value) = count.as_u64() {
                 *count = serde_json::json!(value + 1);
@@ -2756,7 +2756,9 @@ pub(crate) fn add_readiness_diagnostics(report: &mut Value) {
             .as_array_mut()
             .expect("indices are an array")
             .push(serde_json::json!(index));
-        if status == "failed" && code != "capability_not_granted" {
+        if matches!(status, "warning" | "not_evaluated")
+            || (status == "failed" && code != "capability_not_granted")
+        {
             blocking_codes.insert(code.to_string());
         }
     }

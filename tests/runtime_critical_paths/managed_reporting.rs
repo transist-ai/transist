@@ -144,6 +144,7 @@ impl ExecutionPort for ReportingHost {
                 }),
             },
             evidence: ManagedEgressEvidence {
+                diagnostics: None,
                 backend: ManagedBackend::SandboxExec,
                 connected_by_pair: pair_counts(attempt.connections),
                 denied_by_reason: attempt.denials,

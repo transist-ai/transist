@@ -290,7 +290,10 @@ fn managed_connect_requires_an_exact_allowed_host_port_pair() {
         let input = request(target, target, PASSWORD, "");
         assert_eq!(
             parse(input.as_bytes(), PASSWORD, &pairs),
-            Err(Reject::Authority),
+            Err({
+                let (host, port) = target.split_once(':').unwrap();
+                Reject::Authority(host.into(), port.parse().unwrap())
+            }),
             "{target}"
         );
     }
@@ -341,7 +344,12 @@ fn managed_connect_error_responses_use_fixed_status_and_do_not_echo_input() {
     for (input, password, expected, status) in [
         (&malformed, PASSWORD, Reject::Malformed, "400"),
         (&denied, OTHER_PASSWORD, Reject::Authentication, "407"),
-        (&denied, PASSWORD, Reject::Authority, "403"),
+        (
+            &denied,
+            PASSWORD,
+            Reject::Authority("private-destination.example.com".into(), 443),
+            "403",
+        ),
     ] {
         let reject = parse(input.as_bytes(), password, &pairs).unwrap_err();
         assert_eq!(reject, expected);

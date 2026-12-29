@@ -18,8 +18,8 @@ mod active_record;
 pub use active_record::{ActiveRecordPort, ActiveRecordWrite};
 mod managed_egress;
 pub use managed_egress::{
-    ManagedBackend, ManagedDenials, ManagedEgressEvidence, ManagedEgressPermit,
-    ManagedExecutionResult, ManagedPairCount,
+    ManagedBackend, ManagedDenials, ManagedDeniedPair, ManagedDiagnostics, ManagedEgressEvidence,
+    ManagedEgressPermit, ManagedExecutionResult, ManagedLimit, ManagedPairCount,
 };
 
 /// Borrowed run identifier used by observer hooks.

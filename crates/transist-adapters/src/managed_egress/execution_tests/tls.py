@@ -125,6 +125,18 @@ for line in sys.stdin:
             timeout=30, text=True,
         ).strip()
         output = {"outcome": outcome}
+        # This fixture requires delivery. Report the failed redirect to the adapter.
+        if outcome == "denied":
+            if role == "process":
+                emit({"type": "app.invoke.result.v1", "protocol_version": "app.v1",
+                      "invoke_id": frame["invoke_id"], "status": "failed", "output": {},
+                      "artifact_hints": [], "evidence_hints": [], "metrics": {},
+                      "error": {"code": "tool_execution_error", "class": "tool",
+                                "message": "required redirect denied", "retryability": "safe"}})
+            else:
+                emit({"jsonrpc": "2.0", "id": frame["id"],
+                      "result": {"isError": True, "content": []}})
+            break
         if role == "process":
             emit({"type": "app.invoke.result.v1", "protocol_version": "app.v1",
                   "invoke_id": frame["invoke_id"], "status": "success", "output": output,

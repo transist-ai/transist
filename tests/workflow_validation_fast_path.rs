@@ -1182,6 +1182,54 @@ fn repeat_inputs_policy_and_live_non_probe_blockers_remain_fresh() {
 }
 
 #[test]
+fn managed_secret_allows_grant_review_but_missing_secret_blocks_live_readiness() {
+    use transist::WorkflowAuthorizationStatus as Status;
+    if !transist_adapters::managed_egress_available(transist_protocol::AdapterKind::Process) {
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.plugin("process", true);
+    fs::create_dir_all(fixture.home.join("policy/workflow-authorizations")).unwrap();
+    fs::write(fixture.home.join("config.yaml"), "version: v1\nruntime:\n  mode: standalone\npolicy:\n  profile: allowlist\n  sources: [workflow-authorizations]\n  remote_secret_delivery:\n    process: true\n").unwrap();
+    fixture.compile(
+        "plugins: {fast.plugin: 1.0.0}\n",
+        "  - id: echo
+    uses: process:fast.plugin/echo
+    network: {mode: managed, allow_hosts: [api.example.test], allow_ports: [443], tls_required: true}
+    with: {message: hello, secret_refs: [MISSING]}
+",
+    );
+    let context = &fixture.context;
+    let plan = context
+        .authorize_workflow_summary("fast.demo@v1", BTreeMap::new(), None, false)
+        .unwrap();
+    assert_eq!(plan.status, Status::Planned, "{plan:#?}");
+    assert!(plan.readiness.authorization_eligible);
+    let full = context
+        .authorize_workflow("fast.demo@v1", BTreeMap::new(), None, false)
+        .unwrap();
+    assert_eq!(full.status, Status::Planned);
+    assert_eq!(full.policy, plan.policy);
+    let applied = context
+        .apply_reviewed_workflow_authorization_summary(BTreeMap::new(), &plan)
+        .unwrap();
+    assert_eq!(applied.status, Status::Applied);
+    let fast = fixture.validation(BTreeMap::new());
+    assert!(fast.is_validation_passed(), "{fast:#?}");
+    assert!(fast.checks.iter().any(|check| {
+        check.code == "secret_value" && check.status == ValidationStatus::DeferredToPreflight
+    }));
+    let live = context
+        .workflow_readiness_report("fast.demo@v1", BTreeMap::new(), false, false)
+        .unwrap();
+    assert!(!live.is_ready());
+    assert!(!live.run_created);
+    assert!(live.checks.iter().any(|check| {
+        check.code == "secret_resolution" && check.status == ValidationStatus::Failed
+    }));
+}
+
+#[test]
 fn authorization_already_authorized_is_probe_free_read_only_and_policy_stays_current() {
     use transist::WorkflowAuthorizationStatus as Status;
     let fixture = authorization_fixture();

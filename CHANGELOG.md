@@ -8,6 +8,10 @@
   uses authenticated CONNECT and verifies TLS. `--local-only` rejects this mode.
   `runs evidence export` reports managed connections and denials separately
   from external-provider dispatches.
+  A rejected or failed tunnel no longer replaces a successful plugin result.
+  Per-attempt diagnostics show denied destinations, limits and connection errors.
+  The broker now accepts 32 concurrent connections per attempt by default,
+  configurable with `TRANSIST_MANAGED_EGRESS_MAX_CONNECTIONS` (1–128).
 
 - Show recorded external dispatches and recording gaps across a run tree with
   `runs show --transfers` and `runs evidence export`.

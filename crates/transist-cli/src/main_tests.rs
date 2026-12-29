@@ -2988,13 +2988,38 @@ fn readiness_diagnostics_index_input_and_authority_findings_without_changing_che
     assert_eq!(report["diagnostics"]["authorization"]["eligible"], false);
     assert_eq!(
         report["diagnostics"]["authorization"]["blocking_codes"],
-        serde_json::json!(["input_schema"])
+        serde_json::json!(["input_schema", "unknown_check"])
     );
     assert_eq!(
         report["diagnostics"]["authorization"]["missing_capabilities"],
         1
     );
     assert!(!report["diagnostics"].to_string().contains("instance path"));
+}
+
+#[test]
+fn grant_diagnostics_distinguish_deferred_and_incomplete_secret_checks() {
+    let mut report = serde_json::json!({
+        "status": "not_deliverable",
+        "checks": [
+            {"code": "capability_not_granted", "status": "failed"},
+            {"code": "secret_value", "status": "deferred_to_preflight"}
+        ],
+        "validation": {"missing_capabilities": [{"capability": "secret"}]}
+    });
+    add_readiness_diagnostics(&mut report);
+    assert_eq!(report["diagnostics"]["authorization"]["eligible"], true);
+    assert_eq!(
+        report["diagnostics"]["groups"]["secrets"]["deferred_to_preflight"],
+        1
+    );
+    report["checks"][1]["status"] = serde_json::json!("not_evaluated");
+    add_readiness_diagnostics(&mut report);
+    assert_eq!(report["diagnostics"]["authorization"]["eligible"], false);
+    assert_eq!(
+        report["diagnostics"]["authorization"]["blocking_codes"],
+        serde_json::json!(["secret_value"])
+    );
 }
 
 #[test]

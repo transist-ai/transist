@@ -6,6 +6,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
+use transist_core::ports::ManagedLimit;
 
 const PHASE: Duration = Duration::from_secs(5);
 const ACCEPTED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
@@ -15,7 +16,7 @@ pub(super) enum Failure {
     Rejected(connect::Reject),
     Hello,
     Address,
-    Limit,
+    Limit(ManagedLimit),
     Transport,
 }
 
@@ -84,23 +85,23 @@ pub(super) async fn establish(
 ) -> Result<TcpStream, Failure> {
     let index = timeout(PHASE, read_request(client, password, pairs))
         .await
-        .map_err(|_| Failure::Limit)??;
+        .map_err(|_| Failure::Limit(ManagedLimit::RequestTimeout))??;
     let (host, port) = &pairs[index];
     let hello = timeout(PHASE, read_hello(client, host))
         .await
-        .map_err(|_| Failure::Limit)??;
+        .map_err(|_| Failure::Limit(ManagedLimit::HelloTimeout))??;
     let address = timeout(PHASE, destination::pin(network, host, *port))
         .await
-        .map_err(|_| Failure::Limit)?
+        .map_err(|_| Failure::Limit(ManagedLimit::DnsTimeout))?
         .map_err(|_| Failure::Address)?;
     let mut upstream = timeout(PHASE, network.dial(address))
         .await
-        .map_err(|_| Failure::Limit)?
+        .map_err(|_| Failure::Limit(ManagedLimit::ConnectTimeout))?
         .map_err(|_| Failure::Transport)?;
     connected(index);
     timeout(PHASE, upstream.write_all(&hello))
         .await
-        .map_err(|_| Failure::Limit)?
+        .map_err(|_| Failure::Limit(ManagedLimit::WriteTimeout))?
         .map_err(|_| Failure::Transport)?;
     Ok(upstream)
 }

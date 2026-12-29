@@ -9,7 +9,7 @@
     { "$ref": "#/$defs/authoredValidation" }
   ],
   "$defs": {
-    "validationStatus": { "enum": ["passed", "deferred_to_dispatch", "failed", "warning", "not_evaluated"] },
+    "validationStatus": { "enum": ["passed", "deferred_to_dispatch", "deferred_to_preflight", "failed", "warning", "not_evaluated"] },
     "readinessStatus": { "enum": ["ready", "not_ready", "not_deliverable", "invalid_definition"] },
     "evaluationMode": { "enum": ["validation", "live_readiness"] },
     "check": {

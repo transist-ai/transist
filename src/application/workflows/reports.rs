@@ -133,7 +133,9 @@ pub(super) struct CheckCollector {
 
 fn rank(status: ValidationStatus) -> u8 {
     match status {
-        ValidationStatus::Passed | ValidationStatus::DeferredToDispatch => 0,
+        ValidationStatus::Passed
+        | ValidationStatus::DeferredToPreflight
+        | ValidationStatus::DeferredToDispatch => 0,
         ValidationStatus::NotEvaluated => 1,
         ValidationStatus::Warning => 2,
         ValidationStatus::Failed => 3,
@@ -146,9 +148,9 @@ pub(super) fn readiness_status(status: ValidationStatus) -> WorkflowReadinessSta
             WorkflowReadinessStatus::Ready
         }
         ValidationStatus::Failed => WorkflowReadinessStatus::NotDeliverable,
-        ValidationStatus::Warning | ValidationStatus::NotEvaluated => {
-            WorkflowReadinessStatus::NotReady
-        }
+        ValidationStatus::Warning
+        | ValidationStatus::NotEvaluated
+        | ValidationStatus::DeferredToPreflight => WorkflowReadinessStatus::NotReady,
     }
 }
 
@@ -249,8 +251,10 @@ impl CheckCollector {
             self.passed += occurrences;
             return;
         }
-        if status != ValidationStatus::DeferredToDispatch
-            && (status != ValidationStatus::Failed || !authority_failure_code(code))
+        if !matches!(
+            status,
+            ValidationStatus::DeferredToDispatch | ValidationStatus::DeferredToPreflight
+        ) && (status != ValidationStatus::Failed || !authority_failure_code(code))
         {
             self.only_authority_failures = false;
         }
