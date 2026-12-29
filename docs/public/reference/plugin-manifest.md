@@ -309,7 +309,7 @@ schema prevents installation before any action can run.
 `provider_kind` matters for governed runs:
 
 - `transist runs start ... --local-only`, `transist workflows run ... --local-only`, and `transist workflows prepare ... --local-only` deny any invoke step whose effective `provider_kind` is `external` before dispatch.
-- governed runs may record additive `transist.external_transfer.v1` evidence for allowed external calls when a governance mode enables transfer recording.
+- new runs record `transist.external_transfer.v1` evidence for regular external-provider dispatches, including in standalone mode.
 - local-only runs persist `external_transfer_summary.count = 0` because no external step is allowed to dispatch.
 
 ---

@@ -2203,6 +2203,7 @@ impl RuntimeKernel {
         record.trusted_execution_mode = trusted_execution_mode;
         record.trust_decision = trust_decision;
         record.local_only_mode = local_only_mode;
+        record.transfer_recording = Some(crate::TransferRecording::Always);
         record.runtime_mode = pinned_mode;
         self.check_recipe_gate_posture(&record, &recipe)?;
         record.policy_profile = self.posture.policy_profile.clone();
@@ -5415,7 +5416,10 @@ impl RuntimeKernel {
         result: &mut ExecutionResult,
         minimal_transfer: Option<ExternalTransferMetadata>,
     ) -> Result<()> {
-        if !record.trusted_execution_mode && !record.local_only_mode {
+        if record.transfer_recording != Some(crate::TransferRecording::Always)
+            && !record.trusted_execution_mode
+            && !record.local_only_mode
+        {
             return Ok(());
         }
         let metadata = if record.trusted_execution_mode {

@@ -293,8 +293,6 @@ fn collect_provider_provenance(
 
 /// Reads the run-local external-transfer evidence ledger from files actually
 /// written beneath `artifacts/**/evidence/transist_external_transfer_*.json`.
-/// Default-mode runs record zero because transfer recording is only active in
-/// trusted-execution or local-only modes.
 fn collect_external_transfer_summary(
     run_store: Option<&dyn RunStorePort>,
     home_dir: &Path,

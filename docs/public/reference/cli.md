@@ -781,11 +781,10 @@ The report contains:
 | `gaps[]` | `run_id`, `step_id`, `execution`, `source`, and `code`. Rejected links are reported against the parent. |
 
 Unavailable fields are `null`; lists are always arrays. `recording_mode` comes
-from saved trusted-execution and local-only flags in state and provenance.
-If state and provenance disagree on either flag, the mode is `unknown`.
-Otherwise it is `enabled` if either flag is true, `disabled` if both are
-explicitly false, and `unknown` if neither condition holds. The flags
-describe saved run mode, not mode changes during individual attempts.
+from state and provenance. New runs save `transfer_recording: always`, which
+means `enabled`. Runs without that field use the saved trusted-execution and
+local-only flags: `enabled` if either is true, `disabled` if both are explicitly
+false, and `unknown` otherwise. If saved values conflict, the mode is `unknown`.
 
 | Gap codes | Meaning |
 | --- | --- |
@@ -793,6 +792,7 @@ describe saved run mode, not mode changes during individual attempts.
 | `missing_record`, `unreadable_record`, `invalid_record`, `pending_sync` | A record is absent, unreadable, invalid, or blocked by pending recipe synchronization. |
 | `link_conflict` | A reported child link cannot be used. |
 | `not_finalized` | The run is not terminal or its provenance has no finalization timestamp. |
+| `interrupted_execution` | A run with the new recording contract has an interrupted attempt that might have reached an external provider. |
 | `missing_file`, `invalid_file`, `ledger_mismatch` | A referenced transfer file is missing, a file or path is invalid, or the run-local ledger differs from the observed files. |
 
 The `source` is `locator`, `state`, `recipe`, `execution`, `child_link`,

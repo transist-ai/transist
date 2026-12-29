@@ -396,6 +396,77 @@ fn transfer_tree_interrupted_invokes_are_partial_only_for_new_contract() {
 }
 
 #[test]
+fn transfer_tree_interrupted_invokes_exclude_known_local_attempts() {
+    let home = tempfile::tempdir().unwrap();
+    let root = run(home.path(), "root", None);
+    for path in [root.join("state.json"), root.join("provenance.json")] {
+        edit_json(&path, |value| value["transfer_recording"] = json!("always"));
+    }
+    let recipe_path = root.join("recipe.yaml");
+    edit_json(&recipe_path, |recipe| {
+        recipe["steps"][1]["execution"] = json!({
+            "kind":"invoke", "adapter":"process", "plugin":"p",
+            "action":"a", "execution_kind":"process"
+        });
+    });
+    edit_json(&root.join("state.json"), |state| {
+        state["recipe_snapshot"]["sha256"] =
+            json!(hex::encode(Sha256::digest(fs::read(&recipe_path).unwrap())));
+        state["steps"]["step"]["executions"] = json!(1);
+        state["executions"]["step"] = json!(1);
+    });
+    let matched_request = json!({
+        "type":"tep.invoke.request.v1", "protocol_version":"1", "invoke_id":"invoke",
+        "run_id":"root", "workflow_id":"wf", "step":{"id":"step","execution":1},
+        "adapter_kind":"process", "action":"a",
+        "paths":{"run_root":"","artifacts_dir":"","evidence_dir":"","workspace_dir":""},
+        "metadata":{"provider_kind":"local","plugin_id":"p"}
+    });
+    let mut stale_request = matched_request.clone();
+    stale_request["step"]["execution"] = json!(2);
+    let mut unknown_provider = matched_request.clone();
+    unknown_provider["metadata"] = json!({});
+    let mut external_request = matched_request.clone();
+    external_request["metadata"]["provider_kind"] = json!("external");
+    let execution_path = root.join("step_executions/step/execution_001.json");
+    for (request, gap) in [
+        (matched_request, false),
+        (stale_request, true),
+        (unknown_provider, true),
+        (external_request, true),
+        (Value::Null, true),
+    ] {
+        write_json(
+            &execution_path,
+            &json!({
+                "run_id":"root", "step_id":"step", "execution":1, "status":"interrupted",
+                "request":request
+            }),
+        );
+        let summary = report(home.path(), "root");
+        assert_eq!(has_gap(&summary, "root", "interrupted_execution"), gap);
+        assert_eq!(
+            summary["completeness"],
+            if gap { "partial" } else { "complete" }
+        );
+        assert_eq!(summary["total_count"], 0);
+    }
+    for path in [root.join("state.json"), root.join("provenance.json")] {
+        edit_json(&path, |value| value["local_only_mode"] = json!(true));
+    }
+    let summary = report(home.path(), "root");
+    assert_eq!(summary["completeness"], "complete");
+    assert!(!has_gap(&summary, "root", "interrupted_execution"));
+
+    edit_json(&root.join("provenance.json"), |value| {
+        value["local_only_mode"] = json!(false);
+    });
+    let summary = report(home.path(), "root");
+    assert!(has_gap(&summary, "root", "mode_conflict"));
+    assert!(has_gap(&summary, "root", "interrupted_execution"));
+}
+
+#[test]
 fn transfer_tree_bad_child_does_not_hide_healthy_sibling() {
     let home = tempfile::tempdir().unwrap();
     let root = run(home.path(), "root", None);

@@ -480,8 +480,11 @@ fn summarize_run(
     }));
     let provenance_mode = run.provenance.as_ref().ok().map(|(_, flags)| *flags);
     let (mode, local_only) = recording_mode(id, run.state_mode, provenance_mode, gaps);
-    if run.state_mode.transfer_recording.is_some()
-        || provenance_mode.is_some_and(|flags| flags.transfer_recording.is_some())
+    let known_local_only =
+        local_only && provenance_mode.and_then(|flags| flags.local_only_mode) != Some(false);
+    if !known_local_only
+        && (run.state_mode.transfer_recording.is_some()
+            || provenance_mode.is_some_and(|flags| flags.transfer_recording.is_some()))
     {
         for (step, records) in &run.executions {
             let descriptor = run.recipe.as_ref().ok().and_then(|recipe| {
@@ -496,7 +499,17 @@ fn summarize_run(
                 matches!(execution, StepExecutionDescriptor::Invoke { .. })
             });
             for (&execution, record) in records {
-                if record.status == "interrupted" && (possible_invoke || record.request.is_some()) {
+                if record.status != "interrupted" {
+                    continue;
+                }
+                let declared_local = record.request.as_ref().is_some_and(|request| {
+                    request.run_id == *id
+                        && request.workflow_id == run.state.workflow_id
+                        && request.step.id == *step
+                        && request.step.execution == execution
+                        && request.metadata["provider_kind"].as_str() == Some("local")
+                });
+                if !declared_local && (possible_invoke || record.request.is_some()) {
                     gaps.insert(RunTransferGap::new(
                         id,
                         Some(step),

@@ -32,6 +32,8 @@ use transist_protocol::{
 mod loop_cap_routing;
 mod network_policy_birth;
 mod network_policy_recovery;
+#[path = "kernel_runtime/transfer_recording.rs"]
+mod transfer_recording;
 
 struct AllowPluginVerification;
 

@@ -523,6 +523,11 @@ This contract protects the local runtime behavior that must not drift silently w
   bytes persisted by the artifact store. Serialization-order corrections apply
   only to newly generated evidence; historical references remain immutable. See
   the [evidence and timing change record](evidence-and-timing-change-record.md).
+- **External Transfer Recording**: Every new run, including a replay or a
+  contained run, saves `transfer_recording: always` in state and provenance.
+  The kernel records regular external-provider dispatches regardless of trust
+  mode. Retry, resume, and reused children keep the saved recording contract.
+  Runs without the marker still use their trusted-execution and local-only flags.
 - **Managed Egress Evidence**: The kernel records host-owned `managed_egress`
   in `transist_runtime_invoke_evidence.json` per attempt, regardless of
   external-transfer recording. It records the backend, successful upstream TCP
