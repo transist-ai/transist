@@ -188,6 +188,7 @@ fn build_run_provenance_record(
         plugins,
         trusted_execution_mode: record.trusted_execution_mode,
         local_only_mode: record.local_only_mode,
+        transfer_recording: record.transfer_recording,
         runtime_mode: record.runtime_mode.clone(),
         policy_profile: record.policy_profile.clone(),
         capability_enforcement: record.capability_enforcement.clone(),
@@ -534,7 +535,8 @@ mod tests {
 
     #[test]
     fn denied_provenance_record_round_trips_with_policy_offending_kind() {
-        let record = minimal_record();
+        let mut record = minimal_record();
+        record.transfer_recording = Some(crate::TransferRecording::Always);
         let policy = RunProvenancePolicyDecision {
             allowed: false,
             reason_code: Some("policy_denied".to_string()),
@@ -551,6 +553,7 @@ mod tests {
         )
         .expect("build provenance");
         assert_eq!(provenance.schema, RUN_PROVENANCE_SCHEMA_V1);
+        assert_eq!(provenance.transfer_recording, record.transfer_recording);
         assert_eq!(provenance.decision, "allowed");
         assert!(provenance.denied.is_none());
 

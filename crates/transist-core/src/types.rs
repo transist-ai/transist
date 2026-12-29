@@ -429,6 +429,23 @@ pub struct RunProvenanceDenied {
     pub at_ms: u64,
 }
 
+/// Persisted transfer recording contract.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferRecording {
+    /// Record transfers independently of runtime mode.
+    Always,
+}
+
+fn deserialize_transfer_recording<'de, D>(
+    deserializer: D,
+) -> Result<Option<TransferRecording>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    TransferRecording::deserialize(deserializer).map(Some)
+}
+
 /// Durable run provenance written beside `state.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RunProvenanceRecord {
@@ -458,6 +475,13 @@ pub struct RunProvenanceRecord {
     /// Whether local-only mode was enforced for this run.
     #[serde(default)]
     pub local_only_mode: bool,
+    /// Optional persisted transfer recording contract.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_transfer_recording"
+    )]
+    pub transfer_recording: Option<TransferRecording>,
     /// Effective runtime operating mode for the run.
     #[serde(default = "default_runtime_mode")]
     pub runtime_mode: String,
@@ -786,6 +810,13 @@ pub struct PersistedRunRecord {
     /// whose effective `provider_kind` is `external` is denied before dispatch.
     #[serde(default)]
     pub local_only_mode: bool,
+    /// Optional persisted transfer recording contract.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_transfer_recording"
+    )]
+    pub transfer_recording: Option<TransferRecording>,
     /// Effective runtime operating mode for the run.
     #[serde(default = "default_runtime_mode")]
     pub runtime_mode: String,
@@ -872,6 +903,7 @@ impl PersistedRunRecord {
             pending_feedback_cleanup: BTreeMap::new(),
             trust_decision: None,
             local_only_mode: false,
+            transfer_recording: None,
             runtime_mode: default_runtime_mode(),
             policy_profile: default_policy_profile(),
             capability_enforcement: default_capability_enforcement(),

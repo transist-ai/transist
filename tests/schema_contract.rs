@@ -1782,6 +1782,19 @@ fn run_state_schema_rejects_unknown_statuses_and_invalid_envelopes() {
         "resume_count": 0
     });
     let mut unknown_run_status = base.clone();
+    assert!(schema.is_valid(&base));
+    let mut marked = base.clone();
+    marked["transfer_recording"] = serde_json::json!("always");
+    assert!(schema.is_valid(&marked));
+    for invalid in [
+        Value::Null,
+        serde_json::json!("never"),
+        serde_json::json!(true),
+        serde_json::json!(1),
+    ] {
+        marked["transfer_recording"] = invalid;
+        assert!(!schema.is_valid(&marked));
+    }
     for field in ["asset_lock_version", "capability_authority_version"] {
         for version in [0, 1, 2, 3, u32::MAX] {
             let mut value = base.clone();

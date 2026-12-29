@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 use serde_json::Value;
 use transist_core::{
-    RUN_PROVENANCE_SCHEMA_V1, RunExternalTransferSummary, RunProvenanceDenied,
-    RunProvenancePolicyDecision, RunProvenanceRecord,
+    KernelRunSnapshot, PersistedRunRecord, RUN_PROVENANCE_SCHEMA_V1, RunExternalTransferSummary,
+    RunProvenanceDenied, RunProvenancePolicyDecision, RunProvenanceRecord, TransferRecording,
 };
 
 fn fixture(name: &str) -> Value {
@@ -12,6 +12,45 @@ fn fixture(name: &str) -> Value {
     let raw = std::fs::read_to_string(&path)
         .unwrap_or_else(|_| panic!("failed reading fixture: {}", path.display()));
     serde_json::from_str(&raw).expect("fixture must be valid JSON")
+}
+
+#[test]
+fn transfer_recording_contract_round_trips_and_rejects_invalid_values() {
+    let provenance = fixture("run_provenance_allowed.json");
+    let state = serde_json::to_value(PersistedRunRecord::from_snapshot(
+        KernelRunSnapshot::new("run", "wf", "v1", &[]),
+        None,
+        None,
+        Default::default(),
+        0,
+        1,
+        1,
+    ))
+    .unwrap();
+    for (original, is_state) in [(state, true), (provenance, false)] {
+        let round_trip = |value: Value| -> Result<Value, serde_json::Error> {
+            if is_state {
+                serde_json::to_value(serde_json::from_value::<PersistedRunRecord>(value)?)
+            } else {
+                serde_json::to_value(serde_json::from_value::<RunProvenanceRecord>(value)?)
+            }
+        };
+        let legacy = round_trip(original.clone()).unwrap();
+        assert!(legacy.get("transfer_recording").is_none());
+        let mut marked = original.clone();
+        marked["transfer_recording"] = serde_json::to_value(TransferRecording::Always).unwrap();
+        assert_eq!(round_trip(marked).unwrap()["transfer_recording"], "always");
+        for invalid in [
+            Value::Null,
+            serde_json::json!("never"),
+            serde_json::json!(true),
+            serde_json::json!(1),
+        ] {
+            let mut value = original.clone();
+            value["transfer_recording"] = invalid;
+            assert!(round_trip(value).is_err());
+        }
+    }
 }
 
 #[test]
@@ -77,6 +116,7 @@ fn serde_round_trip_preserves_forward_reserve_nulls() {
         plugins: Vec::new(),
         trusted_execution_mode: false,
         local_only_mode: false,
+        transfer_recording: None,
         runtime_mode: "unknown".to_string(),
         policy_profile: "unknown".to_string(),
         capability_enforcement: "unknown".to_string(),
