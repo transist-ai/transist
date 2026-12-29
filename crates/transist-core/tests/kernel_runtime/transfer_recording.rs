@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use transist_protocol::ExternalTransferRecord;
+use transist_protocol::{CleanupTrigger, ExternalTransferRecord, RecipeCleanupStep};
 
-fn transfers(store: &MemoryRunStore, run_id: &str) -> Vec<ExternalTransferRecord> {
+pub(super) fn transfers(store: &MemoryRunStore, run_id: &str) -> Vec<ExternalTransferRecord> {
     store
         .step_executions()
         .into_iter()
@@ -19,6 +19,156 @@ fn transfers(store: &MemoryRunStore, run_id: &str) -> Vec<ExternalTransferRecord
                 .then(|| serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap())
         })
         .collect()
+}
+
+#[test]
+fn cleanup_retries_record_only_dispatches_with_saved_recording() {
+    for enabled in [false, true] {
+        let repo = tempfile::tempdir().unwrap();
+        let home = test_home_dir(&repo);
+        let execution = Arc::new(RecordingExecution::default());
+        let store = Arc::new(MemoryRunStore::default());
+        let kernel = test_kernel_with_artifacts(
+            execution.clone(),
+            store.clone(),
+            Arc::new(RecordingEvents::default()),
+            Arc::new(RunOwnedArtifacts {
+                home_dir: home.clone(),
+            }),
+        );
+        let mut recipe = recipe(
+            "cleanup_demo",
+            vec![control_step("finish", "control.finish", BTreeMap::new())],
+            None,
+        );
+        recipe.cleanup.push(RecipeCleanupStep {
+            when: vec![CleanupTrigger::Success],
+            step: invoke_step("release"),
+        });
+        kernel
+            .start_recipe(repo.path(), &home, &recipe, Some("run"), BTreeMap::new())
+            .unwrap();
+        let mut record = store.load_run("run").unwrap().unwrap();
+        if !enabled {
+            record.transfer_recording = None;
+        }
+        store.inject_record(record);
+        for n in [1, 2] {
+            execution.plan_result(
+                "run",
+                "release",
+                n,
+                failed_result("run", "release", n, "boom"),
+            );
+        }
+        kernel.run_started_run(repo.path(), &home, "run").unwrap();
+        assert!(kernel.cleanup_run(repo.path(), &home, "run").is_err());
+        let committed = store.step_executions();
+        kernel.cleanup_run(repo.path(), &home, "run").unwrap();
+        kernel.cleanup_run(repo.path(), &home, "run").unwrap();
+        assert!(store.step_executions().starts_with(&committed));
+        assert_eq!(execution.invocations().len(), 3);
+        let ordinals = transfers(&store, "run")
+            .into_iter()
+            .map(|t| t.execution)
+            .collect::<Vec<_>>();
+        assert_eq!(ordinals, if enabled { vec![1, 2, 3] } else { vec![] });
+    }
+}
+
+#[test]
+fn denied_cleanup_has_no_transfer_on_automatic_or_explicit_attempt() {
+    let repo = tempfile::tempdir().unwrap();
+    let home = test_home_dir(&repo);
+    let execution = Arc::new(RecordingExecution::default());
+    let store = Arc::new(MemoryRunStore::default());
+    let kernel = test_kernel_with_policy(
+        execution.clone(),
+        store.clone(),
+        Arc::new(RecordingEvents::default()),
+        Arc::new(DenyStepAtDispatchPolicy::default()),
+    );
+    let mut recipe = recipe(
+        "cleanup_demo",
+        vec![control_step("finish", "control.finish", BTreeMap::new())],
+        None,
+    );
+    recipe.cleanup.push(RecipeCleanupStep {
+        when: vec![CleanupTrigger::Success],
+        step: invoke_step("release"),
+    });
+    kernel
+        .execute_recipe(repo.path(), &home, &recipe, Some("run"))
+        .unwrap();
+    assert!(kernel.cleanup_run(repo.path(), &home, "run").is_err());
+    assert!(execution.invocations().is_empty());
+    assert!(transfers(&store, "run").is_empty());
+}
+
+#[test]
+fn transfer_write_failure_leaves_interrupted_ordinal_before_replacement() {
+    for cleanup in [false, true] {
+        let repo = tempfile::tempdir().unwrap();
+        let home = test_home_dir(&repo);
+        let execution = Arc::new(RecordingExecution::default());
+        let store = Arc::new(MemoryRunStore::default());
+        let kernel = test_kernel_with_artifacts(
+            execution.clone(),
+            store.clone(),
+            Arc::new(RecordingEvents::default()),
+            Arc::new(RunOwnedArtifacts {
+                home_dir: home.clone(),
+            }),
+        );
+        let step = invoke_step_with(
+            "send",
+            BTreeMap::from([("retry_max".into(), serde_json::json!(2).into())]),
+        );
+        let mut recipe = recipe("write_fault", vec![step.clone()], None);
+        if cleanup {
+            recipe.steps = vec![control_step("finish", "control.finish", BTreeMap::new())];
+            recipe.cleanup.push(RecipeCleanupStep {
+                when: vec![CleanupTrigger::Success],
+                step,
+            });
+        }
+        let blocked = home.join("runs/run_fault/artifacts/send/execution_001/evidence/transist_external_transfer_1.json");
+        std::fs::create_dir_all(&blocked).unwrap();
+        let error = kernel
+            .execute_recipe(repo.path(), &home, &recipe, Some("fault"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("effect may have occurred")
+                && error.contains("run 'fault' step 'send' execution 1"),
+            "{error}"
+        );
+        assert_eq!(execution.invocations().len(), 1);
+        assert!(
+            !store
+                .step_executions()
+                .iter()
+                .any(|e| e["step_id"] == "send")
+        );
+        std::fs::remove_dir(blocked).unwrap();
+        if cleanup {
+            kernel.cleanup_run(repo.path(), &home, "fault").unwrap();
+        } else {
+            kernel.run_started_run(repo.path(), &home, "fault").unwrap();
+        }
+        assert_eq!(execution.invocations().len(), 2);
+        assert!(
+            store
+                .step_executions()
+                .iter()
+                .any(|e| e["step_id"] == "send"
+                    && e["execution"] == 1
+                    && e["status"] == "interrupted")
+        );
+        let recorded = transfers(&store, "fault");
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].execution, 2);
+    }
 }
 
 #[test]

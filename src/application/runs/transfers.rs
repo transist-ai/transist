@@ -451,7 +451,13 @@ fn summarize_run(
     if let Err(code) = run.provenance {
         gaps.insert(RunTransferGap::new(id, None, None, Provenance, code.into()));
     }
-    if !run.state.status.is_terminal() {
+    if !run.state.status.is_terminal()
+        || run
+            .state
+            .cleanup
+            .as_ref()
+            .is_some_and(|cleanup| cleanup.state == transist_core::CleanupPhaseState::Running)
+    {
         gaps.insert(RunTransferGap::new(id, None, None, State, NotFinalized));
     }
     if run

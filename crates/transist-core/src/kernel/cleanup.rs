@@ -138,6 +138,27 @@ impl RuntimeKernel {
             }
             Ok(run_summary_from_snapshot(&record.snapshot()))
         })();
+        // Even a failed or interrupted cleanup can leave new ledger entries.
+        // A retry with no remaining steps also repairs a failed summary write.
+        let operation = if record.transfer_recording == Some(crate::TransferRecording::Always) {
+            match provenance::refresh_cleanup_transfer_summary(
+                self.services.run_store.as_ref(),
+                home_dir,
+                &record,
+            ) {
+                Ok(()) => operation,
+                Err(error) => {
+                    let message =
+                        format!("failed to refresh transfer summary for run '{root_run_id}'");
+                    match operation {
+                        Ok(_) => Err(error.context(message)),
+                        Err(cause) => Err(error.context(format!("{cause:#}; {message}"))),
+                    }
+                }
+            }
+        } else {
+            operation
+        };
         self.finish_mutation_operation(operation, lease, "run cleanup")
             .map(|outcome| {
                 let mut summary = outcome.value;
@@ -623,6 +644,7 @@ impl RuntimeKernel {
             )?;
 
             let mut managed = None;
+            let mut transfer = None;
             let mut result = {
                 match persisted_capabilities_for_step(recipe, &step.id, None).and_then(
                     |persisted| {
@@ -889,6 +911,13 @@ impl RuntimeKernel {
                                                         })
                                                         {
                                                             Ok(mut result) => {
+                                                                if record.transfer_recording == Some(crate::TransferRecording::Always) {
+                                                                    transfer = Self::minimal_external_transfer_metadata(
+                                                                        &request,
+                                                                        self.services.plugin_metadata.as_ref(),
+                                                                        &redactor,
+                                                                    );
+                                                                }
                                                                 if let Err(denial) = self
                                                                     .guard_result_files_against_policy(
                                                                         &adapter_request,
@@ -1096,6 +1125,9 @@ impl RuntimeKernel {
                 &mut result,
                 managed.as_ref(),
             )?;
+            if let Some(metadata) = transfer {
+                self.write_external_transfer_evidence(record, &mut result, metadata)?;
+            }
             let runtime_evidence = result.evidence.clone();
             if let Some(request) = request_for_evidence {
                 if let Err(denial) =

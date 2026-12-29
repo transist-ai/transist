@@ -5589,7 +5589,11 @@ impl RuntimeKernel {
                     result.execution
                 ),
                 payload: payload.into(),
-            })?;
+            })
+            .with_context(|| format!(
+                "failed to write external transfer evidence for run '{}' step '{}' execution {}; the external effect may have occurred",
+                result.run_id, result.step_id, result.execution
+            ))?;
         result.evidence.push(FileRef {
             path: path.display().to_string(),
             sha256: sha256_hex(&body),
