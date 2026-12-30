@@ -122,7 +122,12 @@ Transist also supports a run-time locality control: `--local-only`.
   and environment proxies cannot widen the ceiling.
 - The denial follows the normal policy path: the run emits `policy.denied`, the step fails through the regular failure path, and `provenance.json` is updated before the kernel bails.
 
-For allowed external-provider calls in governed modes that activate transfer recording, the runtime records additive `transist.external_transfer.v1` evidence containing destination, adapter kind, provider/provider_kind, request content hash, and policy decision. Run state, provenance, and run-detail inspection also expose `runtime_mode`, `policy_profile`, and `capability_enforcement`.
+New runs record `transist.external_transfer.v1` evidence for external-provider
+dispatches in every runtime mode, including retries and cleanup. The evidence
+includes adapter kind, provider kind, and policy decision. Provider and
+destination are optional. Ordinary trusted dispatches may include an input
+hash; newly covered dispatches do not. Run state, provenance, and run-detail
+inspection also expose `runtime_mode`, `policy_profile`, and `capability_enforcement`.
 
 Important scope note:
 

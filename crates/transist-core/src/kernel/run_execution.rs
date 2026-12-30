@@ -5,11 +5,12 @@ use super::gate_requests::{GATE_MODE_SKIP, GateDisposition};
 use super::*;
 use crate::ports::{
     InvocationStagingPort, LeaseConflict, PluginLifecycleReservationCanceled,
-    PluginLifecycleReservationTimeout, RemoteSecretPolicy, WorkflowAssetBlob,
+    PluginLifecycleReservationTimeout, PluginMetadataPort, RemoteSecretPolicy, WorkflowAssetBlob,
 };
 use crate::templating::resolve_set_kernel_value;
 use crate::types::RunProvenancePolicyDecision;
 use transist_protocol::runtime::GateKind;
+use transist_protocol::{AdapterKind, IdentifierKind, ProviderKind, validate_identifier};
 
 const PLUGIN_LIFECYCLE_RESERVATION_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 const PLUGIN_LIFECYCLE_RESERVATION_RETRY: std::time::Duration =
@@ -492,10 +493,18 @@ impl Drop for ControlWatcherGuard {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DispatchOutcome {
-    Dispatched,
+    Dispatched(Option<ExternalTransferMetadata>),
     NotDispatched,
+}
+
+/// Transfer fields prepared from the invocation, ready to write with a result.
+pub(crate) struct ExternalTransferMetadata {
+    adapter_kind: AdapterKind,
+    provider_kind: ProviderKind,
+    provider: Option<String>,
+    destination: Option<String>,
+    content_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2194,6 +2203,7 @@ impl RuntimeKernel {
         record.trusted_execution_mode = trusted_execution_mode;
         record.trust_decision = trust_decision;
         record.local_only_mode = local_only_mode;
+        record.transfer_recording = Some(crate::TransferRecording::Always);
         record.runtime_mode = pinned_mode;
         self.check_recipe_gate_posture(&record, &recipe)?;
         record.policy_profile = self.posture.policy_profile.clone();
@@ -2967,11 +2977,12 @@ impl RuntimeKernel {
             &mut result,
             validation.managed.as_ref(),
         )?;
-        if dispatch_outcome == DispatchOutcome::Dispatched {
+        if let DispatchOutcome::Dispatched(minimal_transfer) = dispatch_outcome {
             self.append_external_transfer_evidence(
                 step_state.last_request.as_ref(),
                 persisted_record,
                 &mut result,
+                minimal_transfer,
             )?;
         }
         let state_mutations =
@@ -3200,6 +3211,15 @@ impl RuntimeKernel {
                     staging,
                     redactor,
                 } = *dispatched;
+                let minimal_transfer = if persisted_record.trusted_execution_mode {
+                    None
+                } else {
+                    Self::minimal_external_transfer_metadata(
+                        &request,
+                        self.services.plugin_metadata.as_ref(),
+                        &redactor,
+                    )
+                };
                 let validated =
                     self.validate_loaded_invoke_result(LoadedInvokeResultValidationInput {
                         managed,
@@ -3235,7 +3255,7 @@ impl RuntimeKernel {
                             redactor.redact_execution_result(&mut result);
                             return Ok(LoadedStepExecution {
                                 result,
-                                dispatch_outcome: DispatchOutcome::Dispatched,
+                                dispatch_outcome: DispatchOutcome::Dispatched(minimal_transfer),
                                 validation: Some(validated.metadata),
                             });
                         }
@@ -3271,7 +3291,7 @@ impl RuntimeKernel {
                 )?;
                 Ok(LoadedStepExecution {
                     result,
-                    dispatch_outcome: DispatchOutcome::Dispatched,
+                    dispatch_outcome: DispatchOutcome::Dispatched(minimal_transfer),
                     validation: Some(validation),
                 })
             }
@@ -5389,30 +5409,49 @@ impl RuntimeKernel {
         Ok(())
     }
 
-    /// Records external-transfer evidence for one completed invoke when the
-    /// effective `provider_kind` is `external`. Local-only runs never reach
-    /// this point because external steps are denied before dispatch; thus
-    /// local-only runs produce `external_transfers: []`.
-    pub(crate) fn append_external_transfer_evidence(
+    fn append_external_transfer_evidence(
         &self,
         request: Option<&ExecutionRequest>,
         record: &PersistedRunRecord,
         result: &mut ExecutionResult,
+        minimal_transfer: Option<ExternalTransferMetadata>,
     ) -> Result<()> {
-        let Some(request) = request else {
-            return Ok(());
-        };
-        if !record.trusted_execution_mode && !record.local_only_mode {
+        if record.transfer_recording != Some(crate::TransferRecording::Always)
+            && !record.trusted_execution_mode
+            && !record.local_only_mode
+        {
             return Ok(());
         }
-        let provider_kind = request
+        let metadata = if record.trusted_execution_mode {
+            request
+                .map(|request| Self::trusted_external_transfer_metadata(request, result))
+                .transpose()?
+                .flatten()
+        } else {
+            minimal_transfer
+        };
+        if let Some(metadata) = metadata {
+            self.write_external_transfer_evidence(record, result, metadata)?;
+        }
+        Ok(())
+    }
+
+    fn external_transfer_provider_kind(request: &ExecutionRequest) -> ProviderKind {
+        request
             .metadata
             .get("provider_kind")
             .and_then(serde_json::Value::as_str)
-            .and_then(|value| value.parse::<transist_protocol::ProviderKind>().ok())
-            .unwrap_or(transist_protocol::ProviderKind::External);
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(ProviderKind::External)
+    }
+
+    fn trusted_external_transfer_metadata(
+        request: &ExecutionRequest,
+        result: &ExecutionResult,
+    ) -> Result<Option<ExternalTransferMetadata>> {
+        let provider_kind = Self::external_transfer_provider_kind(request);
         if !provider_kind.is_external() {
-            return Ok(());
+            return Ok(None);
         }
         let provider = result
             .usage
@@ -5426,11 +5465,86 @@ impl RuntimeKernel {
                     .map(str::to_string)
             });
         let destination = Self::infer_external_transfer_destination(request, provider.as_deref());
-        let content_hash = {
-            let input_bytes =
-                serde_json::to_vec(&request.input).context("serialize transfer input payload")?;
-            Some(sha256_hex(&input_bytes))
-        };
+        let input_bytes =
+            serde_json::to_vec(&request.input).context("serialize transfer input payload")?;
+        Ok(Some(ExternalTransferMetadata {
+            adapter_kind: request.adapter_kind,
+            provider_kind,
+            provider,
+            destination,
+            content_hash: Some(sha256_hex(&input_bytes)),
+        }))
+    }
+
+    /// Prepares privacy-safe evidence fields for a dispatched external invoke.
+    /// Use the active redactor after dispatch, when all secrets are registered.
+    pub(crate) fn minimal_external_transfer_metadata(
+        request: &ExecutionRequest,
+        plugin_metadata: &dyn PluginMetadataPort,
+        redactor: &Redactor,
+    ) -> Option<ExternalTransferMetadata> {
+        let provider_kind = Self::external_transfer_provider_kind(request);
+        if !provider_kind.is_external() {
+            return None;
+        }
+        let plugin_id = request.metadata["plugin_id"]
+            .as_str()
+            .filter(|id| validate_identifier(IdentifierKind::PluginId, id).is_ok());
+        let provider = plugin_id
+            .filter(|id| !redactor.contains_secret(id))
+            .map(str::to_string);
+        let destination = match request.adapter_kind {
+            AdapterKind::Http => plugin_id
+                .zip(request.metadata["plugin_version"].as_str())
+                .and_then(|(id, version)| {
+                    validate_identifier(IdentifierKind::PluginVersion, version).ok()?;
+                    plugin_metadata.resolve_network_origin(id, version).ok()?
+                })
+                .as_deref()
+                .and_then(Self::parse_external_transfer_destination),
+            AdapterKind::Process | AdapterKind::Mcp => ["site_url", "base_url", "url"]
+                .into_iter()
+                .filter_map(|key| request.input[key].as_str())
+                .find_map(Self::parse_external_transfer_destination),
+        }
+        .and_then(|(authority, destination)| {
+            (!redactor.contains_secret(&authority)
+                && !redactor.contains_secret_ascii_case_insensitive(&destination))
+            .then_some(destination)
+        });
+        Some(ExternalTransferMetadata {
+            adapter_kind: request.adapter_kind,
+            provider_kind,
+            provider,
+            destination,
+            content_hash: None,
+        })
+    }
+
+    fn parse_external_transfer_destination(raw: &str) -> Option<(String, String)> {
+        let raw = raw.trim();
+        let (scheme, after_scheme) = raw.split_once("://")?;
+        if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+            return None;
+        }
+        // Check the original host too: URL parsing can normalize secret text.
+        let authority = after_scheme.split(['/', '\\', '?', '#']).next()?;
+        let host_port = authority.rsplit('@').next()?.trim();
+        if host_port.is_empty() {
+            return None;
+        }
+        let url = url::Url::parse(raw).ok()?;
+        let destination = format!("{}:{}", url.host_str()?, url.port_or_known_default()?);
+        Some((host_port.to_string(), destination))
+    }
+
+    /// Writes a transfer record and adds its file reference to the invoke result.
+    pub(crate) fn write_external_transfer_evidence(
+        &self,
+        record: &PersistedRunRecord,
+        result: &mut ExecutionResult,
+        metadata: ExternalTransferMetadata,
+    ) -> Result<()> {
         let now_ms = self.services.clock.now_unix_ms();
         let mode = if record.local_only_mode {
             "local_only"
@@ -5445,12 +5559,12 @@ impl RuntimeKernel {
             step_id: result.step_id.clone(),
             execution: result.execution,
             timestamp_ms: now_ms,
-            destination,
-            adapter_kind: request.adapter_kind,
-            provider,
-            provider_kind,
+            destination: metadata.destination,
+            adapter_kind: metadata.adapter_kind,
+            provider: metadata.provider,
+            provider_kind: metadata.provider_kind,
             bytes_sent: None,
-            content_hash,
+            content_hash: metadata.content_hash,
             redaction_applied: false,
             policy_decision: transist_protocol::ExternalTransferPolicyDecision {
                 allowed: true,
@@ -5475,7 +5589,11 @@ impl RuntimeKernel {
                     result.execution
                 ),
                 payload: payload.into(),
-            })?;
+            })
+            .with_context(|| format!(
+                "failed to write external transfer evidence for run '{}' step '{}' execution {}; the external effect may have occurred",
+                result.run_id, result.step_id, result.execution
+            ))?;
         result.evidence.push(FileRef {
             path: path.display().to_string(),
             sha256: sha256_hex(&body),
@@ -5757,11 +5875,12 @@ mod tests {
         normalize_result_file_refs, select_preset_workflow_assets, sha256_hex,
         verify_result_file_refs,
     };
+    use crate::Redactor;
     use crate::ports::{
         ControlRequestPort, ControlRequestRecord, ControlRequestType, LeaseBreakOptions,
-        LeaseConflict, LeaseHandle, LeasePort, ManagementMode, PluginLifecycleReservationCanceled,
-        PluginLifecycleReservationTimeout, RunTreeLeaseRecord, RuntimeOwnerIdentity,
-        WorkflowAssetBlob,
+        LeaseConflict, LeaseHandle, LeasePort, ManagementMode, PluginActionMetadata,
+        PluginLifecycleReservationCanceled, PluginLifecycleReservationTimeout, PluginMetadataPort,
+        RunTreeLeaseRecord, RuntimeOwnerIdentity, WorkflowAssetBlob,
     };
     use std::collections::BTreeMap;
     use std::fs;
@@ -6284,6 +6403,151 @@ mod tests {
         assert_eq!(
             RuntimeKernel::infer_external_transfer_destination(&provider_request, Some("openspec")),
             Some("openspec".to_string())
+        );
+    }
+
+    struct TransferTestPluginMetadata(Option<&'static str>);
+
+    impl PluginMetadataPort for TransferTestPluginMetadata {
+        fn resolve_action(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> anyhow::Result<Option<PluginActionMetadata>> {
+            unreachable!("transfer evidence uses only network origin metadata")
+        }
+
+        fn resolve_network_origin(
+            &self,
+            plugin_id: &str,
+            plugin_version: &str,
+        ) -> anyhow::Result<Option<String>> {
+            assert_eq!((plugin_id, plugin_version), ("test.plugin", "1.0.0"));
+            match self.0 {
+                Some(origin) => Ok(Some(origin.to_string())),
+                None => anyhow::bail!("network origin unavailable"),
+            }
+        }
+    }
+
+    #[test]
+    fn minimal_external_transfer_uses_first_valid_absolute_http_url() {
+        let mut request = sample_request(
+            serde_json::json!({
+                "site_url": "https:///missing-authority",
+                "base_url": "http://user:password@[2001:DB8::1]/private?q=token#fragment",
+                "url": "https://ignored.example",
+                "repo_path": "/private/repository"
+            }),
+            serde_json::json!({"plugin_id": "test.plugin"}),
+        );
+        let plugin_metadata = TransferTestPluginMetadata(None);
+        let redactor = Redactor::from_secrets(["password", "token"]);
+        for adapter in [AdapterKind::Process, AdapterKind::Mcp] {
+            request.adapter_kind = adapter;
+            let metadata = RuntimeKernel::minimal_external_transfer_metadata(
+                &request,
+                &plugin_metadata,
+                &redactor,
+            )
+            .expect("external metadata");
+            assert_eq!(metadata.adapter_kind, adapter);
+            assert!(metadata.provider_kind.is_external());
+            assert_eq!(metadata.provider.as_deref(), Some("test.plugin"));
+            assert_eq!(metadata.destination.as_deref(), Some("[2001:db8::1]:80"));
+            assert!(metadata.content_hash.is_none());
+        }
+    }
+
+    #[test]
+    fn minimal_external_transfer_uses_only_the_http_plugin_origin() {
+        let mut request = sample_request(
+            serde_json::json!({"site_url": "https://input.example"}),
+            serde_json::json!({
+                "plugin_id": "test.plugin",
+                "plugin_version": "1.0.0",
+                "entrypoint_base_url": "https://metadata.example"
+            }),
+        );
+        request.adapter_kind = AdapterKind::Http;
+        let redactor = Redactor::default();
+        for (origin, destination) in [
+            (
+                Some("https://user:pass@Plugin.Example:8443/path?q=token#fragment"),
+                Some("plugin.example:8443"),
+            ),
+            (Some("HTTPS://plugin.example"), Some("plugin.example:443")),
+            (Some("ftp://plugin.example"), None),
+            (None, None),
+        ] {
+            let metadata = RuntimeKernel::minimal_external_transfer_metadata(
+                &request,
+                &TransferTestPluginMetadata(origin),
+                &redactor,
+            )
+            .expect("external metadata");
+            assert_eq!(metadata.destination.as_deref(), destination);
+        }
+    }
+
+    #[test]
+    fn minimal_external_transfer_omits_raw_and_encoded_secrets() {
+        let mut redactor = Redactor::default();
+        redactor.register("secret");
+        let plugin_metadata = TransferTestPluginMetadata(None);
+        for (host, plugin) in [
+            ("secret.example", "example-secret"),
+            ("c2VjcmV0.example", "example-c2VjcmV0"),
+            ("%53ECRET.example", "../not-an-id"),
+        ] {
+            let request = sample_request(
+                serde_json::json!({
+                    "site_url": format!("https://{host}/private"),
+                    "base_url": "https://not-selected.example"
+                }),
+                serde_json::json!({"plugin_id": plugin}),
+            );
+            let metadata = RuntimeKernel::minimal_external_transfer_metadata(
+                &request,
+                &plugin_metadata,
+                &redactor,
+            )
+            .expect("external metadata");
+            assert!(metadata.destination.is_none());
+            assert!(metadata.provider.is_none());
+        }
+    }
+
+    #[test]
+    fn minimal_external_transfer_does_not_need_a_destination() {
+        let mut request = sample_request(
+            serde_json::json!({
+                "site_url": "//relative.example",
+                "base_url": "https:invalid.example/path://not-an-authority",
+                "url": "ftp://unsupported.example",
+                "repo_path": "/private/repository"
+            }),
+            serde_json::json!({"plugin_id": "test.plugin"}),
+        );
+        let plugin_metadata = TransferTestPluginMetadata(None);
+        let redactor = Redactor::default();
+        let metadata = RuntimeKernel::minimal_external_transfer_metadata(
+            &request,
+            &plugin_metadata,
+            &redactor,
+        )
+        .expect("external metadata");
+        assert_eq!(metadata.provider.as_deref(), Some("test.plugin"));
+        assert!(metadata.destination.is_none());
+        request.metadata["provider_kind"] = "local".into();
+        assert!(
+            RuntimeKernel::minimal_external_transfer_metadata(
+                &request,
+                &plugin_metadata,
+                &redactor
+            )
+            .is_none()
         );
     }
 }

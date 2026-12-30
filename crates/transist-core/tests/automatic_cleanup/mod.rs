@@ -586,7 +586,12 @@ fn failed_automatic_cleanup_recovers_commit_without_repeating_effects() {
     );
     assert_eq!(store.step_executions().len(), 2);
     assert!(kernel.resume_run(tmp.path(), &home, "run").is_err());
+    let committed = transfer_recording::transfers(&store, "run");
+    assert_eq!(committed.len(), 2);
     kernel.cleanup_run(tmp.path(), &home, "run").unwrap();
+    let recovered = transfer_recording::transfers(&store, "run");
+    assert_eq!(recovered.len(), 3);
+    assert!(recovered.starts_with(&committed));
     let calls = execution.inner.invocations();
     assert_eq!(
         calls
@@ -1447,6 +1452,9 @@ fn explicit_failed_cleanup_honors_new_cancel_generation_after_retiring_old_marke
         .insert("unrelated".to_string(), "unrelated".to_string());
     let error = kernel.cleanup_run(tmp.path(), &home, "run").unwrap_err();
     assert!(error.to_string().contains("was interrupted"));
+    let transfers = transfer_recording::transfers(&store, "run");
+    assert_eq!(transfers.len(), 1);
+    assert_eq!(transfers[0].execution, 1);
     let newer_id = control.pending_id().unwrap();
     assert_ne!(newer_id, old.request_id);
     assert_eq!(

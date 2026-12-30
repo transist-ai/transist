@@ -230,6 +230,7 @@ fn sample_provenance(
         plugins: Vec::new(),
         trusted_execution_mode: trusted_execution,
         local_only_mode: false,
+        transfer_recording: None,
         runtime_mode: "governed".to_string(),
         policy_profile: "allowlist".to_string(),
         capability_enforcement: "enforced".to_string(),

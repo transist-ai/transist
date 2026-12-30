@@ -278,7 +278,7 @@ impl ManagedEvidenceFixture {
                 recipe,
                 Some(run_id),
             )
-            .expect("execute managed recipe with external transfer recording disabled")
+            .expect("execute managed recipe")
             .status
     }
 
@@ -308,9 +308,12 @@ impl ManagedEvidenceFixture {
         assert_eq!(request.invoke_id, call.invoke_id);
         assert_eq!(request.metadata["provider_kind"], "external");
         let result = execution.result.expect("saved result");
-        let [reference] = result.evidence.as_slice() else {
-            panic!("expected only runtime invoke evidence with transfer recording disabled");
-        };
+        assert_eq!(result.evidence.len(), 2);
+        let reference = result
+            .evidence
+            .iter()
+            .find(|reference| Path::new(&reference.path).file_name().unwrap() == EVIDENCE_FILE)
+            .expect("runtime invoke evidence reference");
         let path = Path::new(&reference.path);
         assert_eq!(path.file_name().unwrap(), EVIDENCE_FILE);
         let bytes = std::fs::read(path).expect("runtime invoke evidence");
@@ -342,12 +345,35 @@ impl ManagedEvidenceFixture {
                 "complete": true,
             })
         );
+        let transfer_name = format!("transist_external_transfer_{}.json", call.execution);
+        let transfer_ref = result
+            .evidence
+            .iter()
+            .find(|reference| {
+                Path::new(&reference.path).file_name().unwrap() == transfer_name.as_str()
+            })
+            .expect("transfer evidence reference");
+        let transfer_bytes = std::fs::read(&transfer_ref.path).expect("transfer evidence");
+        assert_eq!(transfer_ref.bytes, transfer_bytes.len() as u64);
+        assert_eq!(
+            transfer_ref.sha256,
+            hex::encode(Sha256::digest(&transfer_bytes))
+        );
+        assert_no_credential(
+            std::str::from_utf8(&transfer_bytes).expect("UTF-8 transfer evidence"),
+            &call.password,
+        );
+        let transfer: Value = serde_json::from_slice(&transfer_bytes).expect("transfer json");
+        assert_eq!(transfer["run_id"], call.run_id);
+        assert_eq!(transfer["step_id"], call.step_id);
+        assert_eq!(transfer["execution"], call.execution);
+        assert_eq!(transfer["policy_decision"]["mode"], "default");
         result
     }
 }
 
 #[test]
-fn managed_evidence_binds_each_invoke_and_records_typed_counts_without_transfers() {
+fn managed_evidence_binds_each_invoke_and_records_typed_counts_and_transfers() {
     let fixture = ManagedEvidenceFixture::new();
     let mut recipe = recipe(
         "managed_evidence",

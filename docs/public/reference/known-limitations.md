@@ -38,11 +38,10 @@ confirm delivery or measure network traffic.
 - **Locality is declared.** The runtime uses the action's `provider_kind`,
   then the manifest's `default_provider_kind`, then `external`. A plugin
   incorrectly declared `local` can be missing from the ledger.
-- **Recording depends on the run mode.** Governed homes enable trusted
-  execution automatically. Standalone runs without `--trusted-execution` or
-  `--local-only` report zero entries even if they called an external provider.
-  Local-only runs block declared external calls before dispatch.
-  Runtime-managed cleanup does not write external-transfer records.
+- **New runs always record dispatches.** This includes standalone runs,
+  retries, and automatic or explicit cleanup. Local-only runs block declared
+  external calls before dispatch. Legacy runs without the recording marker
+  retain their original mode.
 - **The ledger covers one run.** A parent's `external_transfer_summary.count`
   can be zero while a child records two dispatches. Use
   [`runs show --transfers`](cli.md#run-tree-transfer-report) or
@@ -53,11 +52,18 @@ confirm delivery or measure network traffic.
   `recording_disabled`. An unreadable child shows zero with `unknown` recording.
   A local-only run can show a complete zero with recording enabled.
   `complete` describes only the records checked.
-- **Payload details are limited.** `content_hash` covers the serialized
-  invocation input, which can differ from the outbound payload. The runtime
+- **Payload details are limited.** Newly covered dispatches record minimal
+  validated plugin identity and optionally an HTTP(S) hostname and effective
+  port, without an input hash. Ordinary trusted dispatches retain their
+  existing fields, including a hash of serialized input when available. That
+  input can differ from the outbound payload. The runtime
   omits `bytes_sent` because it does not measure transport bytes.
   `redaction_applied` is always `false` in `transist.external_transfer.v1`.
   The ledger provides no data loss prevention or compliance guarantee.
+- **A dispatched attempt can have an uncertain outcome.** Recording can fail
+  after dispatch; this does not prove that the external action failed.
+  An interrupted attempt that may have dispatched is reported as an
+  `interrupted_execution` gap.
 - **Managed connections are counted separately.** A declared local provider
   can have zero recorded external dispatches and two broker connections.
   The evidence export counts successful upstream TCP connections even if TLS

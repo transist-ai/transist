@@ -222,6 +222,11 @@ invoke, redirect, or cancellation requests.
 
 This declaration is independent of `adapter`. A `process` plugin can still be `external` if it shells out to a remote model or API.
 
-For governed runs that do allow an external-provider step to dispatch, the runtime may write additive `transist.external_transfer.v1` evidence under the step's `evidence/` directory. That record includes destination, provider/provider_kind, adapter kind, and a SHA-256 of the JSON request payload sent. In a governed run, `redaction_applied` is always `false`.
+New runs record each declared external-provider dispatch in the step's
+`evidence/` directory, including retries and cleanup. Newly covered dispatches
+save minimal validated plugin identity and optionally an HTTP(S) hostname and
+effective port, without an input hash. Ordinary trusted dispatches retain
+their existing fields, including an input hash when available. That hash does
+not prove what was sent. `redaction_applied` is always `false`.
 
 For local-only runs, `provenance.json.external_transfer_summary.count` stays `0` because no external-provider step is allowed to dispatch.

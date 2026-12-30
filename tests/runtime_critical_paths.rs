@@ -811,7 +811,7 @@ steps:
         .expect("get run detail")
         .expect("run detail");
     assert_eq!(run_detail.artifact_count, 1);
-    assert_eq!(run_detail.evidence_count, 2);
+    assert_eq!(run_detail.evidence_count, 3);
 
     let artifacts = inspection
         .list_blobs(
@@ -854,7 +854,7 @@ steps:
         )
         .expect("evidence list")
         .expect("evidence blobs");
-    assert_eq!(evidence.len(), 2);
+    assert_eq!(evidence.len(), 3);
     let plugin_evidence = evidence
         .iter()
         .find(|blob| blob.relative_path == "000_trace.log")
@@ -863,6 +863,10 @@ steps:
         .iter()
         .find(|blob| blob.relative_path == "transist_runtime_invoke_evidence.json")
         .expect("runtime evidence");
+    let transfer_evidence = evidence
+        .iter()
+        .find(|blob| blob.relative_path == "transist_external_transfer_1.json")
+        .expect("transfer evidence");
     assert_eq!(
         plugin_evidence
             .descriptor
@@ -925,6 +929,24 @@ steps:
         "fixture.process"
     );
     assert!(runtime_evidence_json.get("usage").is_none());
+
+    let transfer_content = inspection
+        .read_blob_content(
+            "evidence-run",
+            BlobFamily::Evidence,
+            "collect",
+            1,
+            &transfer_evidence.relative_path,
+        )
+        .expect("transfer evidence content")
+        .expect("transfer evidence bytes");
+    let transfer: Value =
+        serde_json::from_slice(&transfer_content.bytes).expect("transfer evidence json");
+    assert_eq!(transfer["provider"], "fixture.process");
+    assert_eq!(transfer["policy_decision"]["mode"], "default");
+    for optional in ["content_hash", "bytes_sent", "destination"] {
+        assert!(transfer.get(optional).is_none());
+    }
 
     let exported = transist::TransistContext::repo_local(repo.path())
         .run_evidence_export("evidence-run")
@@ -1141,6 +1163,11 @@ steps:
   - id: emit
     uses: process:fixture.local/emit
     with: {}
+cleanup:
+  - id: release
+    when: [success]
+    uses: process:fixture.local/emit
+    with: {}
 "#,
     );
 
@@ -1210,6 +1237,134 @@ steps:
             .unwrap_or_default()
             .contains("transist_external_transfer")
     }));
+}
+
+#[test]
+fn cleanup_transfer_summary_refreshes_after_failed_explicit_dispatch() {
+    let repo = tempfile::tempdir().unwrap();
+    init_repo(repo.path());
+    install_fixture_process_plugin(repo.path());
+    let flow = write_flow(
+        repo.path(),
+        "transfer.flow.yaml",
+        r#"
+schema: transist.flow.v1
+id: cleanup_transfer
+version: v1
+plugins:
+  fixture.process: 1.0.0
+steps:
+  - id: emit
+    uses: process:fixture.process/emit
+    with: {}
+cleanup:
+  - id: release
+    when: [success]
+    uses: process:fixture.process/malformed_type
+    with: {}
+"#,
+    );
+    let id = "cleanup-transfer";
+    compile_prepare(
+        repo.path(),
+        &flow,
+        "cleanup_transfer@v1",
+        id,
+        BTreeMap::new(),
+    );
+    let ctx = transist::TransistContext::repo_local(repo.path());
+    ctx.run_started_run(id).unwrap();
+    let mut before = read_provenance(repo.path(), id);
+    assert_eq!(before["external_transfer_summary"]["count"], 2);
+    let first = read_execution(repo.path(), id, "release", 1);
+    assert!(ctx.runs_cleanup(id).is_err());
+    let after = read_provenance(repo.path(), id);
+    assert_eq!(after["external_transfer_summary"]["count"], 3);
+    before["external_transfer_summary"] = after["external_transfer_summary"].clone();
+    assert_eq!(after, before);
+    assert_eq!(read_execution(repo.path(), id, "release", 1), first);
+    let summary = serde_json::to_value(ctx.run_tree_transfer_summary(id).unwrap()).unwrap();
+    assert_eq!(summary["total_count"], 3);
+    assert_eq!(summary["completeness"], "complete");
+    let mut state = read_state(repo.path(), id);
+    state["cleanup"]["state"] = "running".into();
+    write_json(&run_root(repo.path(), id).join("state.json"), &state);
+    let active = serde_json::to_value(ctx.run_tree_transfer_summary(id).unwrap()).unwrap();
+    assert_eq!(active["completeness"], "partial");
+}
+
+#[test]
+fn trusted_cleanup_transfer_is_minimal_and_refresh_retry_preserves_committed_work() {
+    let repo = tempfile::tempdir().unwrap();
+    let home = gov_demo_support::init_gov_repo(repo.path());
+    let ctx = transist::TransistContext::with_home(repo.path(), &home);
+    let plugin_dir = repo.path().join("fixture-process-plugin");
+    runtime_test_support::write_fixture_process_plugin_dir(&plugin_dir);
+    gov_demo_support::sign_plugin(&plugin_dir, "fixture.process", "1.0.0").unwrap();
+    ctx.install_plugin_dir_with_trust(&plugin_dir, true)
+        .unwrap();
+    let flow = write_flow(
+        repo.path(),
+        "cleanup.flow.yaml",
+        r#"
+schema: transist.flow.v1
+id: trusted_cleanup
+version: v1
+plugins:
+  fixture.process: 1.0.0
+steps:
+  - id: emit
+    uses: process:fixture.process/emit
+    with: {}
+cleanup:
+  - id: release
+    when: [success]
+    uses: process:fixture.process/emit
+    with:
+      usage:
+        provider: openai
+        model: gpt-5.4
+"#,
+    );
+    gov_demo_support::sign_workflow(&flow, "trusted_cleanup", "v1").unwrap();
+    ctx.compile_flow_file_with_trust(&flow, true).unwrap();
+    let id = "trusted-cleanup";
+    ctx.launch_workflow_with_trust("trusted_cleanup@v1", Some(id), BTreeMap::new(), true, false)
+        .unwrap();
+    let root = run_root(repo.path(), id);
+    let mut saved = read_provenance(repo.path(), id);
+    saved["decision"] = "denied".into();
+    saved["denied"] = serde_json::json!({"reason":"policy", "offending_kind":"policy", "offending_id":"release", "at_ms": 42});
+    saved["extension"] = serde_json::json!({"retained":true});
+    let ledger = &saved["external_transfer_summary"];
+    assert_eq!(ledger["count"], 2);
+    let transfer = ledger["external_transfers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["step_id"] == "release")
+        .unwrap();
+    assert_eq!(transfer["provider"], "fixture.process");
+    assert!(transfer["content_hash"].is_null());
+    let committed = read_execution(repo.path(), id, "release", 1);
+    let mut stale = saved.clone();
+    stale["external_transfer_summary"] = serde_json::json!({"count":0,"external_transfers":[]});
+    write_json(&root.join("provenance.json"), &stale);
+    let broken = root.join("artifacts/transist_external_transfer_invalid.json");
+    fs::write(&broken, "{").unwrap();
+    let error = ctx.runs_cleanup(id).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("refresh transfer summary"),
+        "{error:#}"
+    );
+    fs::remove_file(broken).unwrap();
+    ctx.runs_cleanup(id).unwrap();
+    assert_eq!(read_provenance(repo.path(), id), saved);
+    assert_eq!(read_execution(repo.path(), id, "release", 1), committed);
+    assert_eq!(
+        read_state(repo.path(), id)["cleanup"]["steps"]["release"]["executions"],
+        1
+    );
 }
 
 #[test]

@@ -28,7 +28,8 @@ pub(crate) fn finalize_run_provenance_record(
     record: &PersistedRunRecord,
     finalized_at_ms: u64,
 ) -> Result<()> {
-    let Some(existing) = read_and_validate_provenance(run_store, home_dir, &record.run_id)? else {
+    let Some((existing, _)) = read_and_validate_provenance(run_store, home_dir, &record.run_id)?
+    else {
         return Ok(());
     };
     let payload = build_run_provenance_record(
@@ -40,6 +41,33 @@ pub(crate) fn finalize_run_provenance_record(
         Some(finalized_at_ms),
     )?;
     write_run_provenance_record(run_store, home_dir, &record.run_id, &payload)
+}
+
+/// Explicit cleanup updates the ledger summary without finalizing the run again.
+pub(super) fn refresh_cleanup_transfer_summary(
+    run_store: &dyn RunStorePort,
+    home_dir: &Path,
+    record: &PersistedRunRecord,
+) -> Result<()> {
+    let Some((saved, raw)) = read_and_validate_provenance(run_store, home_dir, &record.run_id)?
+    else {
+        return Ok(());
+    };
+    if saved.run_id != record.run_id {
+        bail!("provenance belongs to a different run");
+    }
+    let summary = collect_external_transfer_summary(Some(run_store), home_dir, record)?;
+    if summary == saved.external_transfer_summary {
+        return Ok(());
+    }
+    // Keep unknown fields and omitted defaults exactly as the writer left them.
+    let mut payload: serde_json::Value = serde_json::from_slice(&raw)?;
+    payload["external_transfer_summary"] = serde_json::to_value(summary)?;
+    run_store.write_run_provenance(
+        home_dir,
+        &record.run_id,
+        &serde_json::to_vec_pretty(&payload)?,
+    )
 }
 
 /// Records a step-dispatch policy or filesystem-policy denial in the run's
@@ -54,7 +82,8 @@ pub(crate) fn record_step_dispatch_denied_provenance(
     failed_verification_type: &str,
     now_ms: u64,
 ) -> Result<()> {
-    let Some(existing) = read_and_validate_provenance(run_store, home_dir, &record.run_id)? else {
+    let Some((existing, _)) = read_and_validate_provenance(run_store, home_dir, &record.run_id)?
+    else {
         return Ok(());
     };
     let plugin_id = record
@@ -94,7 +123,7 @@ fn read_and_validate_provenance(
     run_store: &dyn RunStorePort,
     home_dir: &Path,
     run_id: &str,
-) -> Result<Option<RunProvenanceRecord>> {
+) -> Result<Option<(RunProvenanceRecord, Vec<u8>)>> {
     let path = run_store.run_provenance_path(home_dir, run_id)?;
     let Some(raw) = run_store.read_run_provenance(home_dir, run_id)? else {
         return Ok(None);
@@ -109,7 +138,7 @@ fn read_and_validate_provenance(
             RUN_PROVENANCE_SCHEMA_V1
         );
     }
-    Ok(Some(record))
+    Ok(Some((record, raw)))
 }
 
 fn write_run_provenance_record(
@@ -188,6 +217,7 @@ fn build_run_provenance_record(
         plugins,
         trusted_execution_mode: record.trusted_execution_mode,
         local_only_mode: record.local_only_mode,
+        transfer_recording: record.transfer_recording,
         runtime_mode: record.runtime_mode.clone(),
         policy_profile: record.policy_profile.clone(),
         capability_enforcement: record.capability_enforcement.clone(),
@@ -292,8 +322,6 @@ fn collect_provider_provenance(
 
 /// Reads the run-local external-transfer evidence ledger from files actually
 /// written beneath `artifacts/**/evidence/transist_external_transfer_*.json`.
-/// Default-mode runs record zero because transfer recording is only active in
-/// trusted-execution or local-only modes.
 fn collect_external_transfer_summary(
     run_store: Option<&dyn RunStorePort>,
     home_dir: &Path,
@@ -534,7 +562,8 @@ mod tests {
 
     #[test]
     fn denied_provenance_record_round_trips_with_policy_offending_kind() {
-        let record = minimal_record();
+        let mut record = minimal_record();
+        record.transfer_recording = Some(crate::TransferRecording::Always);
         let policy = RunProvenancePolicyDecision {
             allowed: false,
             reason_code: Some("policy_denied".to_string()),
@@ -551,6 +580,7 @@ mod tests {
         )
         .expect("build provenance");
         assert_eq!(provenance.schema, RUN_PROVENANCE_SCHEMA_V1);
+        assert_eq!(provenance.transfer_recording, record.transfer_recording);
         assert_eq!(provenance.decision, "allowed");
         assert!(provenance.denied.is_none());
 

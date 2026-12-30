@@ -93,6 +93,8 @@ pub struct SavedRecordingFlags {
     pub trusted_execution_mode: Option<bool>,
     /// Explicit local-only value, if saved.
     pub local_only_mode: Option<bool>,
+    /// Explicit independent transfer-recording contract, if saved.
+    pub transfer_recording: Option<transist_core::TransferRecording>,
 }
 
 /// A bad execution file or a gap in a step's committed execution history.

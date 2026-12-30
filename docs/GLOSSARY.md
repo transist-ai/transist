@@ -159,6 +159,8 @@ reports saved recording modes and gaps. The run-local provenance ledger may
 differ because it excludes descendants and can lag before finalization.
 Zero does not prove that no network traffic occurred. See
 [run-tree transfer inspection](public/reference/storage-layout.md#run-tree-transfer-inspection).
+Each recorded retry or cleanup dispatch counts separately. A record does not
+prove delivery.
 
 ## Event
 

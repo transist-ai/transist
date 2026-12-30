@@ -211,7 +211,8 @@ impl HomeSettingsPort for ReportingHost {
 fn run_fixture(
     repo: &Path,
     provider: ProviderKind,
-    recording: bool,
+    trusted: bool,
+    legacy: bool,
     attempts: &[Attempt],
     expected_status: KernelRunStatus,
 ) -> TransistContext {
@@ -316,8 +317,7 @@ steps:
         home_settings: host,
         telemetry: Arc::new(NoopTelemetry),
     }));
-    // Inject a trust decision for recording mode tests. The kernel writes the ledger.
-    let trust = recording.then(|| TrustDecisionRecord {
+    let trust = trusted.then(|| TrustDecisionRecord {
         schema: TRUST_DECISION_SCHEMA_V1.into(),
         run_id: RUN.into(),
         trusted_execution_mode: true,
@@ -338,19 +338,42 @@ steps:
         policy_revision: None,
         decided_at_ms: 1,
     });
-    let report = kernel
-        .execute_recipe_with_inputs_and_trust(
+    kernel
+        .prepare_recipe_with_trust(
             repo,
             &home,
             &recipe,
             Some(RUN),
             BTreeMap::new(),
-            recording,
+            trusted,
             trust,
             false,
         )
+        .expect("prepare managed fixture");
+    let root = context.run_root(RUN).unwrap();
+    for name in ["state.json", "provenance.json"] {
+        let path = root.join(name);
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(record["transfer_recording"], "always");
+        assert_eq!(record["trusted_execution_mode"], trusted);
+        if legacy {
+            // Model a run born before the recording marker was introduced.
+            record.as_object_mut().unwrap().remove("transfer_recording");
+            fs::write(&path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+        }
+    }
+    let report = kernel
+        .run_prepared_run(repo, &home, RUN)
         .expect("run managed fixture");
     assert_eq!(report.status, expected_status, "{report:?}");
+    for name in ["state.json", "provenance.json"] {
+        let record: Value = serde_json::from_slice(&fs::read(root.join(name)).unwrap()).unwrap();
+        if legacy {
+            assert!(record.get("transfer_recording").is_none());
+        } else {
+            assert_eq!(record["transfer_recording"], "always");
+        }
+    }
     context
 }
 
@@ -407,11 +430,11 @@ fn inspect_reports(context: &TransistContext) -> (Value, Value, String) {
 
 #[test]
 fn managed_reporting_separates_external_dispatches_from_broker_connections() {
-    for (provider, recording, connections, recorded, completeness) in [
-        (ProviderKind::External, true, [2, 1], 1, "complete"),
-        (ProviderKind::External, true, [0, 0], 1, "complete"),
-        (ProviderKind::Local, true, [1, 1], 0, "complete"),
-        (ProviderKind::External, false, [0, 1], 0, "partial"),
+    for (provider, trusted, legacy, connections, recorded, completeness) in [
+        (ProviderKind::External, false, false, [2, 1], 1, "complete"),
+        (ProviderKind::External, true, false, [0, 0], 1, "complete"),
+        (ProviderKind::Local, false, false, [1, 1], 0, "complete"),
+        (ProviderKind::External, false, true, [0, 1], 0, "partial"),
     ] {
         let repo = tempfile::tempdir().expect("tempdir");
         let attempt = Attempt {
@@ -422,13 +445,14 @@ fn managed_reporting_separates_external_dispatches_from_broker_connections() {
         let context = run_fixture(
             repo.path(),
             provider,
-            recording,
+            trusted,
+            legacy,
             &[attempt],
             KernelRunStatus::Success,
         );
         let (transfers, broker, markdown) = inspect_reports(&context);
         let total: u64 = connections.into_iter().sum();
-        let mode = if recording { "enabled" } else { "disabled" };
+        let mode = if legacy { "disabled" } else { "enabled" };
         assert_eq!(
             transfers["runs"],
             json!([{
@@ -441,17 +465,44 @@ fn managed_reporting_separates_external_dispatches_from_broker_connections() {
         assert_eq!(transfers["completeness"], completeness);
         let dispatches = transfers["dispatches"].as_array().unwrap();
         assert_eq!(dispatches.len(), recorded);
+        let evidence_dir = context
+            .run_root(RUN)
+            .unwrap()
+            .join("artifacts/invoke/execution_001/evidence");
+        let transfer_files: Vec<_> = fs::read_dir(evidence_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("transist_external_transfer_")
+            })
+            .collect();
+        assert_eq!(transfer_files.len(), recorded);
         if let [dispatch] = dispatches.as_slice() {
             assert_eq!(dispatch["step_id"], "invoke");
             assert_eq!(dispatch["execution"], 1);
             assert_eq!(dispatch["plugin_id"], PLUGIN);
+            let record: Value =
+                serde_json::from_slice(&fs::read(&transfer_files[0]).unwrap()).unwrap();
+            if trusted {
+                assert_eq!(record["policy_decision"]["mode"], "trusted_execution");
+                assert!(record["content_hash"].is_string());
+            } else {
+                assert_eq!(record["policy_decision"]["mode"], "default");
+                assert_eq!(record["provider"], PLUGIN);
+                for optional in ["content_hash", "bytes_sent", "destination"] {
+                    assert!(record.get(optional).is_none());
+                }
+            }
         }
         let gaps = transfers["gaps"].as_array().unwrap();
-        if recording {
-            assert!(gaps.is_empty(), "{transfers}");
-        } else {
+        if legacy {
             assert_eq!(gaps.len(), 1);
             assert_eq!(gaps[0]["code"], "recording_disabled");
+        } else {
+            assert!(gaps.is_empty(), "{transfers}");
         }
 
         assert_eq!(
@@ -504,6 +555,7 @@ fn managed_reporting_missing_broker_evidence_preserves_recorded_dispatches() {
         repo.path(),
         ProviderKind::External,
         true,
+        false,
         &attempts,
         KernelRunStatus::Failed,
     );

@@ -77,6 +77,14 @@ It is not validation, authorization, readiness, semantic equivalence, or executi
 consent. Optional omitted inputs bind as null (`unset_null`); opaque external
 output is never reinterpreted as executable workflow syntax.
 
+## Transfer recording adoption
+
+New runs, including replays, save `transfer_recording: always`. Runs without
+the marker retain their saved legacy recording mode. Use a runtime that
+understands the marker to inspect, retry, resume, or clean up marked runs.
+Do not use an older binary for those runs: it may not preserve the recording
+contract.
+
 ## Network policy adoption
 
 The next minor release adds `network.mode: managed` as an explicit opt-in on

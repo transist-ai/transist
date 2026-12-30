@@ -563,6 +563,7 @@ mod tests {
             pending_feedback_cleanup: BTreeMap::new(),
             trust_decision: None,
             local_only_mode: false,
+            transfer_recording: None,
             runtime_mode: "unknown".to_string(),
             policy_profile: "unknown".to_string(),
             capability_enforcement: "unknown".to_string(),

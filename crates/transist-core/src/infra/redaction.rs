@@ -74,6 +74,17 @@ impl Redactor {
             .any(|pattern| !pattern.is_empty() && input.contains(pattern))
     }
 
+    /// Checks raw and encoded secrets in text with ASCII case normalization.
+    pub(crate) fn contains_secret_ascii_case_insensitive(&self, input: &str) -> bool {
+        self.patterns.iter().any(|pattern| {
+            !pattern.is_empty()
+                && input
+                    .as_bytes()
+                    .windows(pattern.len())
+                    .any(|window| window.eq_ignore_ascii_case(pattern.as_bytes()))
+        })
+    }
+
     /// Returns whether bytes contain a known raw or encoded secret sequence.
     pub fn contains_secret_bytes(&self, input: &[u8]) -> bool {
         self.patterns.iter().any(|pattern| {
