@@ -131,6 +131,10 @@ harness = false
 name = "workflow_readiness_benchmark"
 harness = false
 
+[[bench]]
+name = "transfer_recording_benchmark"
+harness = false
+
 [lints]
 workspace = true
 
