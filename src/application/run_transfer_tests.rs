@@ -662,6 +662,51 @@ fn history_record(root: &Path, id: &str, execution: u32, status: &str, request: 
 }
 
 #[test]
+fn execution_policy_history_builtin_filesystem_default_requires_saved_evidence() {
+    let home = tempfile::tempdir().unwrap();
+    let root = run(home.path(), "root", None);
+    history_invoke(&root, Value::Null);
+    let recipe = root.join("recipe.yaml");
+    edit_json(&recipe, |value| {
+        value["steps"][1]["filesystem_policy"] = json!({"read_allow_paths": ["/external"]});
+        value["steps"][1]["effective_filesystem_policy"] =
+            json!({"read_allow_paths": ["/external"]});
+        value["steps"][1]["effective_filesystem_policy_source"] = json!("builtin");
+    });
+    edit_json(&root.join("state.json"), |state| {
+        state["recipe_snapshot"]["sha256"] =
+            json!(hex::encode(Sha256::digest(fs::read(&recipe).unwrap())));
+    });
+    let mut request = history_request("root", 1);
+    request["policy"]["filesystem"] = json!({
+        "source": "builtin", "workspace_access": null, "read_allow_paths": ["/external"]
+    });
+    history_record(&root, "root", 1, "success", request.clone());
+    request["policy"]["filesystem"]
+        .as_object_mut()
+        .unwrap()
+        .remove("workspace_access");
+    history_record(&root, "root", 2, "success", request.clone());
+    request["policy"]["filesystem"]["workspace_access"] = Value::Null;
+    request["policy"]["filesystem"]
+        .as_object_mut()
+        .unwrap()
+        .remove("source");
+    history_record(&root, "root", 3, "success", request);
+
+    let report = history(home.path(), "root");
+    let step = &report["runs"][0]["steps"][0];
+    assert!(step["requested"]["step"]["filesystem"]["workspace_access"].is_null());
+    assert_eq!(step["resolved"]["filesystem"]["workspace_access"], "full");
+    assert_eq!(
+        step["attempts"][0]["effective"]["filesystem"]["workspace_access"],
+        "full"
+    );
+    assert!(step["attempts"][1]["effective"]["filesystem"]["workspace_access"].is_null());
+    assert!(step["attempts"][2]["effective"]["filesystem"]["workspace_access"].is_null());
+}
+
+#[test]
 fn execution_policy_history_prepared_failed_and_retried_use_only_saved_attempts() {
     let home = tempfile::tempdir().unwrap();
     let root = run(home.path(), "root", None);

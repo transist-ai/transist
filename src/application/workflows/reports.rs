@@ -944,6 +944,12 @@ mod tests {
             "  - id: first\n    uses: process:shell/echo\n    with: {args: [input-sentinel]}\n  - id: second\n    uses: process:shell/echo\n    with: {args: [input-sentinel]}\n",
             false,
         );
+        let workflow = fs::read_to_string(&fixture.workflow).unwrap();
+        fs::write(
+            &fixture.workflow,
+            workflow.replace("access: read_only", "access: full"),
+        )
+        .unwrap();
         fixture
             .context
             .install_plugin_file(
@@ -987,6 +993,21 @@ mod tests {
         };
         assert_eq!(validation_status, ordinary.validation_status);
         assert_eq!(steps.len(), 2);
+        for step in &steps {
+            assert!(step.step.requested.step.filesystem.is_none());
+            let resolved = step.step.resolved.filesystem.as_ref().unwrap();
+            assert_eq!(resolved.source.as_deref(), Some("builtin"));
+            assert_eq!(
+                resolved.policy.workspace_access,
+                Some(transist_protocol::WorkspaceAccessMode::Full)
+            );
+            let effective = step.current.effective.filesystem.as_ref().unwrap();
+            assert_eq!(effective.source.as_deref(), Some("builtin"));
+            assert_eq!(
+                effective.policy.workspace_access,
+                Some(transist_protocol::WorkspaceAccessMode::Full)
+            );
+        }
         assert_eq!(
             checks
                 .iter()

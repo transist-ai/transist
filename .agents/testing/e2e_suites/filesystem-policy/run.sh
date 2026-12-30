@@ -107,6 +107,7 @@ rm -f "$custom_flow" "$SUITE_ROOT/custom-validate.log"
 run_id="fs-policy-$(now_ms)"
 $TRANSIST_BIN --home "$TRANSIST_HOME" workflows prepare demo_11_filesystem_policy@0.1.0 --run-ref "$run_id" --inputs-file "$inputs_file"
 policy_show > "$SUITE_ROOT/policy-prepared.json"
+jq -e '([.runs[].steps[].attempts | length] | length > 0 and all(. == 0))' "$SUITE_ROOT/policy-prepared.json" >/dev/null
 cp "$TRANSIST_HOME/settings.yaml" "$SUITE_ROOT/settings.original.yaml"
 sed 's/mode: full/mode: read_only/' "$SUITE_ROOT/settings.original.yaml" > "$TRANSIST_HOME/settings.yaml"
 policy_check > "$SUITE_ROOT/policy-prepared-drift-current.json"
@@ -141,6 +142,15 @@ if [ "$HAVE_FS_SANDBOX" = "1" ]; then
   jq -e '.steps.read_only_probe.last_result.output.workspace_read_allowed == true and .steps.read_only_probe.last_result.output.workspace_write_denied == true' "$state_path" >/dev/null && echo "OK: read_only probe proved workspace mutation denial" || { echo "FAIL: read_only probe output missing expected assertions"; exit 1; }
   jq -e '.steps.verify_workspace_intact.last_result.status == "success"' "$state_path" >/dev/null && echo "OK: verification step recorded success" || { echo "FAIL: verification step missing success result"; exit 1; }
   policy_show > "$SUITE_ROOT/policy-executed.json"
+  jq -e '
+    ([.runs[].steps[] | select(.step_path == "full_access_probe") | .attempts[] |
+      .effective.filesystem | .source == "global" and .workspace_access == "full"] == [true]) and
+    ([.runs[].steps[] | select(.step_path == "read_only_probe") | .attempts[] |
+      .effective.filesystem | .source == "step" and .workspace_access == "read_only"] == [true]) and
+    ([.runs[].steps[] | select(.step_path == "external_path_probe") | .attempts[] |
+      .effective.filesystem.read_allow_paths | (index("~/.gitconfig") != null and index("~/.ssh") != null)] == [true])
+  ' "$SUITE_ROOT/policy-executed.json" >/dev/null
+  echo "OK: saved attempts contain the effective filesystem policies"
   $TRANSIST_BIN --home "$TRANSIST_HOME" --format json runs evidence export "$run_id" > "$SUITE_ROOT/policy-export.json"
   jq -e --arg workspace "$WORKSPACE_DIR" --arg home "$HOME" '
     .execution_policy.path_mode == "masked" and

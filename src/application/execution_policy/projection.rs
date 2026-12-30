@@ -108,7 +108,13 @@ pub(crate) fn recipe_step(
                 || !step.effective_filesystem_policy.is_default())
             .then(|| SourcedFilesystem {
                 source: filesystem_source.map(str::to_owned),
-                policy: filesystem(&step.effective_filesystem_policy, None),
+                policy: {
+                    let mut policy = filesystem(&step.effective_filesystem_policy, None);
+                    if filesystem_source == Some("builtin") && policy.workspace_access.is_none() {
+                        policy.workspace_access = Some(WorkspaceAccessMode::Full);
+                    }
+                    policy
+                },
             }),
         },
     })
@@ -141,7 +147,17 @@ pub(crate) fn request_evaluation(request: &ExecutionRequest) -> PolicyEvaluation
                 .ok()
                 .map(|policy| SourcedFilesystem {
                     source: policy_source(fs),
-                    policy: filesystem(&policy, fs["workspace_root"].as_str()),
+                    policy: {
+                        let mut projection = filesystem(&policy, fs["workspace_root"].as_str());
+                        if policy_source(fs).as_deref() == Some("builtin")
+                            && fs
+                                .get("workspace_access")
+                                .is_some_and(|access| access.is_null())
+                        {
+                            projection.workspace_access = Some(WorkspaceAccessMode::Full);
+                        }
+                        projection
+                    },
                 }),
         },
         denial_reason: request.policy["denial_reason"]
