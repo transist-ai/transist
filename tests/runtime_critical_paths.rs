@@ -811,7 +811,7 @@ steps:
         .expect("get run detail")
         .expect("run detail");
     assert_eq!(run_detail.artifact_count, 1);
-    assert_eq!(run_detail.evidence_count, 2);
+    assert_eq!(run_detail.evidence_count, 3);
 
     let artifacts = inspection
         .list_blobs(
@@ -854,7 +854,7 @@ steps:
         )
         .expect("evidence list")
         .expect("evidence blobs");
-    assert_eq!(evidence.len(), 2);
+    assert_eq!(evidence.len(), 3);
     let plugin_evidence = evidence
         .iter()
         .find(|blob| blob.relative_path == "000_trace.log")
@@ -863,6 +863,10 @@ steps:
         .iter()
         .find(|blob| blob.relative_path == "transist_runtime_invoke_evidence.json")
         .expect("runtime evidence");
+    let transfer_evidence = evidence
+        .iter()
+        .find(|blob| blob.relative_path == "transist_external_transfer_1.json")
+        .expect("transfer evidence");
     assert_eq!(
         plugin_evidence
             .descriptor
@@ -925,6 +929,24 @@ steps:
         "fixture.process"
     );
     assert!(runtime_evidence_json.get("usage").is_none());
+
+    let transfer_content = inspection
+        .read_blob_content(
+            "evidence-run",
+            BlobFamily::Evidence,
+            "collect",
+            1,
+            &transfer_evidence.relative_path,
+        )
+        .expect("transfer evidence content")
+        .expect("transfer evidence bytes");
+    let transfer: Value =
+        serde_json::from_slice(&transfer_content.bytes).expect("transfer evidence json");
+    assert_eq!(transfer["provider"], "fixture.process");
+    assert_eq!(transfer["policy_decision"]["mode"], "default");
+    for optional in ["content_hash", "bytes_sent", "destination"] {
+        assert!(transfer.get(optional).is_none());
+    }
 
     let exported = transist::TransistContext::repo_local(repo.path())
         .run_evidence_export("evidence-run")

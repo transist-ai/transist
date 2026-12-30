@@ -184,7 +184,7 @@ fn secret_values_are_redacted_from_artifacts_evidence_and_inspection_reads() {
         .expect("evidence list");
 
     assert_eq!(artifacts.len(), 1);
-    assert_eq!(evidence.len(), 2);
+    assert_eq!(evidence.len(), 3);
 
     let artifact_content = inspection
         .read_blob_content(
@@ -204,6 +204,10 @@ fn secret_values_are_redacted_from_artifacts_evidence_and_inspection_reads() {
         .iter()
         .find(|blob| blob.relative_path == "transist_runtime_invoke_evidence.json")
         .expect("runtime evidence");
+    let transfer_evidence = evidence
+        .iter()
+        .find(|blob| blob.relative_path == "transist_external_transfer_1.json")
+        .expect("transfer evidence");
     let evidence_content = inspection
         .read_blob_content(
             "secret-blob-run",
@@ -229,6 +233,26 @@ fn secret_values_are_redacted_from_artifacts_evidence_and_inspection_reads() {
     assert_eq!(evidence_content.bytes, b"[REDACTED]".to_vec());
     let runtime_text = String::from_utf8(runtime_evidence_content.bytes).expect("runtime utf8");
     assert!(!runtime_text.contains("topsecret"));
+    let transfer_content = inspection
+        .read_blob_content(
+            "secret-blob-run",
+            BlobFamily::Evidence,
+            &transfer_evidence.step_id,
+            transfer_evidence.execution,
+            &transfer_evidence.relative_path,
+        )
+        .expect("transfer evidence read")
+        .expect("transfer evidence content");
+    let transfer_text = String::from_utf8(transfer_content.bytes).expect("transfer utf8");
+    assert!(!transfer_text.contains("topsecret"));
+    assert!(!transfer_text.contains("API_TOKEN"));
+    let transfer: serde_json::Value =
+        serde_json::from_str(&transfer_text).expect("transfer evidence json");
+    assert_eq!(transfer["provider"], "fixture.secret");
+    assert_eq!(transfer["policy_decision"]["mode"], "default");
+    for optional in ["content_hash", "bytes_sent", "destination"] {
+        assert!(transfer.get(optional).is_none());
+    }
 }
 
 #[test]
