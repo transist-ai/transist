@@ -8,10 +8,39 @@ cargo +1.88.0 bench --bench tui_load_benchmark -- --noplot
 cargo +1.88.0 bench --bench workflow_readiness_benchmark -- --noplot
 ```
 
-Criterion writes reports under `target/criterion/`. PR readiness compiles the
-benchmark targets through `cargo test --locked --workspace --all-targets`; it
+Criterion writes the TUI and readiness reports under `target/criterion/`.
+PR readiness runs the benchmark targets in test mode through
+`cargo test --locked --workspace --all-targets`; it
 does not evaluate timing regressions or upload benchmark results. Benchmark
 timing has no portable pass/fail threshold.
+
+## Transfer Recording
+
+```bash
+# Check two dispatches per provider without running the timing matrix.
+cargo test --locked -p transist --bench transfer_recording_benchmark
+# Collect one size, or omit the size for 10, 100 and 1,000 dispatches.
+cargo bench --locked -p transist --bench transfer_recording_benchmark -- 10
+cargo bench --locked -p transist --bench transfer_recording_benchmark > target/transfers.jsonl
+```
+
+The full run can take over an hour. Each size runs a local control and an
+external provider. Each case discards one warmup and prints five JSON lines,
+one per measured run. Fixed sample counts keep long filesystem workloads
+bounded. Each run gets a fresh standalone home and workspace, removed afterward.
+
+The timer covers `RuntimeKernel::execute_recipe`, including run birth, loop
+control, real local storage and finalization. A scripted execution port returns
+success without starting a plugin or contacting a network. Setup, inspection
+and removal are outside the timer. The fixture checks the execution count,
+recording markers, transfer files and provenance count on every run.
+
+Group by `provider` and `dispatches`. Compare medians of `seconds`,
+`logical_bytes` (run file lengths), `allocated_bytes` (filesystem blocks for
+files and directories), `provenance_bytes` and `transfer_files`. Divide the
+storage deltas by `dispatches` for the extra bytes per attempt. Keep the
+revision, toolchain and filesystem with each report. Compare identical fixtures
+on the same machine and check the local control for timing drift.
 
 ## TUI Inspection
 
