@@ -999,6 +999,13 @@ impl TransistContext {
     pub fn run_tree_transfer_summary(&self, run_id: &str) -> Result<RunTreeTransferSummary> {
         self.runs.run_tree_transfer_summary(run_id)
     }
+    /// Inspects execution policy saved for one run and its contained descendants.
+    pub fn run_execution_policy(
+        &self,
+        run_id: &str,
+    ) -> Result<crate::execution_policy::ExecutionPolicyReport> {
+        self.runs.run_execution_policy(run_id)
+    }
     /// Returns up to `limit` latest runtime events for a run.
     pub fn runs_tail(
         &self,

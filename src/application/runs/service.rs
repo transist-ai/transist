@@ -5,6 +5,8 @@ use std::sync::Arc;
 use transist_core::PreflightReport;
 use transist_protocol::{KernelValue, RuntimeEvent};
 
+use crate::execution_policy::ExecutionPolicyReport;
+
 use super::{
     ActiveRunCancellation, GateDecision, GateDecisionInput, GateDecisionReport,
     RunCancellationRequest, RunCapabilityReport, RunEvidenceExport, RunRecipeSyncReport, RunReport,
@@ -390,6 +392,11 @@ impl RunService {
     /// Inspects recorded external transfers for one run and its descendants.
     pub fn run_tree_transfer_summary(&self, run_id: &str) -> Result<RunTreeTransferSummary> {
         super::run_tree_transfer_summary(&self.home_dir, run_id)
+    }
+
+    /// Inspects execution policy saved for one run and its contained descendants.
+    pub fn run_execution_policy(&self, run_id: &str) -> Result<ExecutionPolicyReport> {
+        super::transfers::execution_policy::run_execution_policy(&self.home_dir, run_id)
     }
 
     /// Returns up to `limit` latest runtime events for a run.

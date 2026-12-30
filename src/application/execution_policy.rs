@@ -5,6 +5,7 @@
 //! project only the listed fields and sanitize untrusted identifiers and origins.
 
 use serde::{Deserialize, Serialize};
+use transist_core::ports::{ManagedBackend, ManagedDenials, ManagedDiagnostics, ManagedPairCount};
 use transist_protocol::{FilesystemPolicy, NetworkPolicy, WorkspaceAccessMode};
 
 pub(crate) mod projection;
@@ -355,33 +356,13 @@ pub struct PolicyAttempt {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManagedEgressProjection {
     /// Backend code.
-    pub backend: Option<String>,
+    pub backend: Option<ManagedBackend>,
     /// Verified per-pair connection counts, or null if incomplete.
-    pub connected_by_pair: Option<Vec<ManagedPair>>,
+    pub connected_by_pair: Option<Vec<ManagedPairCount>>,
     /// Verified denial counts by stable code, or null if incomplete.
-    pub denials: Option<Vec<ManagedCount>>,
-    /// Verified diagnostic counts by stable code, or null if unavailable.
-    pub diagnostics: Option<Vec<ManagedCount>>,
-}
-
-/// Verified connection count for a host and port.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ManagedPair {
-    /// Safe host.
-    pub host: String,
-    /// Port.
-    pub port: u16,
-    /// Connection count.
-    pub connections: u64,
-}
-
-/// Count associated with a stable diagnostic code.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ManagedCount {
-    /// Stable code.
-    pub code: String,
-    /// Verified count.
-    pub count: u64,
+    pub denials: Option<ManagedDenials>,
+    /// Verified per-pair denials, limits and other broker diagnostics, if saved.
+    pub diagnostics: Option<ManagedDiagnostics>,
 }
 
 /// One requested capability and its coverage, not an authorization decision.

@@ -2,7 +2,10 @@
 //! Synthetic on-disk runs for read-only managed egress export.
 use crate::application::runs::execution::export_run_evidence;
 use crate::application::runs::transfers::{
-    RunTreeTransferSummary, run_tree_transfer_summary, tests::run,
+    RunTreeTransferSummary,
+    execution_policy::build_execution_policy,
+    read_run_tree, run_tree_transfer_summary,
+    tests::{history, run},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -287,4 +290,83 @@ fn managed_egress_missing_evidence_only_marks_broker_summary_partial() {
     assert_eq!(summary["verified_connections"], 0);
     assert_eq!(summary["total_connections"], Value::Null);
     assert_eq!(summary["gaps"][0]["code"], "missing_record");
+}
+
+#[test]
+fn execution_policy_history_preserves_verified_broker_diagnostics_and_unknown_counts() {
+    let home = tempfile::tempdir().unwrap();
+    let root = run(home.path(), "root", None);
+    let child = run(home.path(), "child", Some(("root", &root)));
+    configure(&root, false, false);
+    configure(&child, false, true);
+    record(&root, "root", 1, Some((0, 0, true)));
+    record(&root, "root", 2, None);
+    record(&root, "root", 3, Some((50, 50, false)));
+    record(&root, "root", 4, Some((50, 50, true)));
+    record(&child, "child", 1, Some((2, 1, true)));
+    let attempt = root.join("step_executions/step/execution_004.json");
+    let mut record = read_json(&attempt);
+    record["request"]["action"] = json!("different");
+    write_json(&attempt, &record);
+
+    let report = history(home.path(), "root");
+    assert_eq!(report["completeness"], "partial");
+    let attempts = report["runs"][0]["steps"][0]["attempts"]
+        .as_array()
+        .unwrap();
+    assert_eq!(attempts[0]["status"], "success");
+    let managed = &attempts[0]["managed_egress"];
+    assert_eq!(managed["backend"], "bwrap");
+    assert_eq!(
+        managed["connected_by_pair"],
+        json!([
+            {"host":"api.example.com","port":443,"connections":0},
+            {"host":"cdn.example.com","port":443,"connections":0}
+        ])
+    );
+    assert_eq!(
+        managed["denials"],
+        json!({"authority":1,"hello":2,"address":3,"limit":4})
+    );
+    assert_eq!(
+        managed["diagnostics"]["denied_by_pair"][0],
+        json!({
+            "host":"blocked.example.com", "port":443, "count":1
+        })
+    );
+    assert_eq!(
+        managed["diagnostics"]["limits"],
+        json!({"capacity":3,"dns_timeout":1})
+    );
+    for attempt in &attempts[1..3] {
+        assert!(attempt["managed_egress"]["connected_by_pair"].is_null());
+        assert!(attempt["managed_egress"]["denials"].is_null());
+        assert!(attempt["managed_egress"]["diagnostics"].is_null());
+    }
+    assert_eq!(attempts[2]["managed_egress"]["backend"], "bwrap");
+    assert!(attempts[3]["managed_egress"].is_null());
+    assert!(attempts[3]["effective"]["network"].is_null());
+    let gaps = report["gaps"].as_array().unwrap();
+    for (execution, source, code) in [
+        (2, "broker", "missing_record"),
+        (3, "broker", "incomplete"),
+        (4, "broker", "invalid_record"),
+        (4, "request", "invalid_record"),
+    ] {
+        assert!(gaps.iter().any(|gap| gap["execution"] == execution
+            && gap["source"] == source
+            && gap["code"] == code));
+    }
+    let cleanup = &report["runs"][1]["steps"][0];
+    assert_eq!(cleanup["phase"], "cleanup");
+    assert_eq!(
+        cleanup["attempts"][0]["managed_egress"]["connected_by_pair"][0]["connections"],
+        2
+    );
+    assert_eq!(history(home.path(), "child")["completeness"], "complete");
+
+    let tree = read_run_tree(home.path(), "root").unwrap();
+    let summary = tree.managed_egress_summary().unwrap();
+    fs::remove_dir_all(root.join("artifacts")).unwrap();
+    assert_eq!(json!(build_execution_policy(&tree, Some(&summary))), report);
 }
