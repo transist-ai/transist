@@ -7,6 +7,7 @@
 mod errors;
 mod in_use;
 mod install_index;
+mod policy_inspection;
 mod reports;
 mod validation_reuse;
 pub use errors::{
@@ -24,6 +25,7 @@ pub use reports::{
 pub mod service;
 pub use service::WorkflowService;
 
+use crate::application::execution_policy::{GrantCoverage, StepPhase, projection, safe_identifier};
 use crate::application::runs;
 use crate::composition::router_cache::RouterCache;
 use crate::composition::{LocalHomeSettings, LocalPluginMetadata, LocalPromptFiles};
@@ -1199,32 +1201,38 @@ fn collect_static_recipe_validation(
     workflow_stack: &mut Vec<String>,
     secrets: Option<&dyn SecretProviderPort>,
     live_adapters: bool,
+    validate_subtree: bool,
 ) -> Result<()> {
-    if !collect_workflow_prerequisites(recipe, workspace_dir, prefix, checks) {
+    let validate_subtree =
+        validate_subtree && collect_workflow_prerequisites(recipe, workspace_dir, prefix, checks);
+    if !validate_subtree && checks.inspection.is_none() {
         return Ok(());
     }
-    let reachable = transist_core::reachable_recipe_step_ids_in_scope(
+    let reachable = match transist_core::reachable_recipe_step_ids_in_scope(
         recipe,
         None,
         Some(inputs),
         deferred_inputs,
-    )?;
-    for step in recipe
-        .steps
-        .iter()
-        .filter(|step| reachable.contains(&step.id))
-        .chain(recipe.cleanup.iter().map(|cleanup| &cleanup.step))
+    ) {
+        Ok(reachable) => reachable,
+        Err(_) if !validate_subtree => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for (step, phase) in policy_inspection::recipe_steps(recipe)
+        .filter(|(step, phase)| *phase == StepPhase::Cleanup || reachable.contains(&step.id))
     {
-        let step_path = if prefix.is_empty() {
-            step.id.clone()
-        } else {
-            format!("{prefix}/{}", step.id)
-        };
-        let step_capabilities = recipe
+        let step_path = policy_inspection::step_path(prefix, &step.id);
+        let requests = recipe
             .capabilities
             .get(&step.id)
-            .cloned()
-            .unwrap_or_default();
+            .map_or(&[][..], Vec::as_slice);
+        if let Some(inspection) = &mut checks.inspection {
+            inspection.add_invoke(recipe, step, &step_path, phase, requests);
+        }
+        if !validate_subtree && !matches!(step.execution, StepExecutionDescriptor::Subflow { .. }) {
+            continue;
+        }
+        let step_capabilities = requests.to_vec();
         let gate_kind = transist_protocol::runtime::GateKind::from_execution(&step.execution);
         if let Some(kind) = gate_kind {
             let mode = crate::runtime_policy::load_posture(home_dir)?.operating_mode;
@@ -1247,16 +1255,20 @@ fn collect_static_recipe_validation(
         } else {
             step_capabilities.clone()
         };
-        required.extend(applicable_capabilities.iter().cloned());
-        let runtime_dependencies = runtime_dependent_bindings(step);
-        for code in &runtime_dependencies {
-            checks.push(validation_check(
-                *code,
-                ValidationStatus::DeferredToDispatch,
-                Some(step_path.clone()),
-                "step depends on a value unavailable during static validation",
-                Some("evaluate this condition during live preparation or execution".to_string()),
-            ));
+        if validate_subtree {
+            required.extend(applicable_capabilities.iter().cloned());
+            let runtime_dependencies = runtime_dependent_bindings(step);
+            for code in &runtime_dependencies {
+                checks.push(validation_check(
+                    *code,
+                    ValidationStatus::DeferredToDispatch,
+                    Some(step_path.clone()),
+                    "step depends on a value unavailable during static validation",
+                    Some(
+                        "evaluate this condition during live preparation or execution".to_string(),
+                    ),
+                ));
+            }
         }
         match &step.execution {
             StepExecutionDescriptor::Invoke { .. } => {
@@ -1286,11 +1298,20 @@ fn collect_static_recipe_validation(
                     Ok(Some(mut prepared)) => {
                         prepared.request.step.id = step_path.clone();
                         let requested = &prepared.request.requested_capabilities;
+                        if let Some(row) = checks.policy_row(&step_path) {
+                            let mut current = projection::request_evaluation(&prepared.request);
+                            current.support = row.current.support.take();
+                            row.current = current;
+                        }
                         if let Err(message) = validate_managed_capability_projection(
                             step,
                             &step_capabilities,
                             requested,
                         ) {
+                            if let Some(row) = checks.policy_row(&step_path) {
+                                row.current.grants =
+                                    projection::grants(requested, |_| GrantCoverage::Unknown);
+                            }
                             checks.push(validation_check(
                                 "managed_egress_invalid",
                                 ValidationStatus::Failed,
@@ -1325,6 +1346,17 @@ fn collect_static_recipe_validation(
                             exact_grants,
                             plugin_grants,
                         );
+                        if let Some(row) = checks.policy_row(&step_path) {
+                            row.current.grants =
+                                projection::grants(requested, |request| match &coverage {
+                                    Ok(_) if !enforce_capabilities => GrantCoverage::Bypassed,
+                                    Ok(step_grants) if step_grants.contains(request) => {
+                                        GrantCoverage::Granted
+                                    }
+                                    Ok(_) => GrantCoverage::Missing,
+                                    Err(_) => GrantCoverage::Unknown,
+                                });
+                        }
                         let missing_grants = match coverage {
                             Ok(step_grants) => {
                                 descriptor_missing.extend(
@@ -1355,12 +1387,17 @@ fn collect_static_recipe_validation(
                         ) {
                             Ok(decision) => {
                                 policy_allowed = decision.allowed;
-                                checks.push(step_policy_check(
+                                let check = step_policy_check(
                                     &decision,
                                     "step_policy",
                                     step_path.clone(),
                                     missing_grants,
-                                ));
+                                );
+                                if !policy_allowed && let Some(row) = checks.policy_row(&step_path)
+                                {
+                                    row.current.denial_reason = safe_identifier(&check.code);
+                                }
+                                checks.push(check);
                                 remote_secret_policy = decision.remote_secret_policy;
                             }
                             Err(error) => checks.push(policy_error_check(
@@ -1513,12 +1550,14 @@ fn collect_static_recipe_validation(
                         if workflow_stack.contains(&child_workflow_ref)
                             || child_depth > MAX_SUBFLOW_VALIDATION_DEPTH
                         {
-                            checks.push(subflow_recursion_check(
-                                &step_path,
-                                &child_workflow_ref,
-                                child_depth,
-                                workflow_stack.contains(&child_workflow_ref),
-                            ));
+                            if validate_subtree {
+                                checks.push(subflow_recursion_check(
+                                    &step_path,
+                                    &child_workflow_ref,
+                                    child_depth,
+                                    workflow_stack.contains(&child_workflow_ref),
+                                ));
+                            }
                             continue;
                         }
                         workflow_stack.push(child_workflow_ref);
@@ -1546,11 +1585,15 @@ fn collect_static_recipe_validation(
                             workflow_stack,
                             secrets,
                             live_adapters,
+                            validate_subtree,
                         );
                         workflow_stack.pop();
                         result?;
                     }
-                    Err(error) => checks.push(static_request_preparation_check(&step_path, error)),
+                    Err(error) if validate_subtree => {
+                        checks.push(static_request_preparation_check(&step_path, error));
+                    }
+                    Err(_) => {}
                 }
             }
             StepExecutionDescriptor::Control { .. } if gate_kind.is_some() => {

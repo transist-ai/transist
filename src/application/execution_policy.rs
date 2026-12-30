@@ -7,6 +7,8 @@
 use serde::{Deserialize, Serialize};
 use transist_protocol::{FilesystemPolicy, NetworkPolicy, WorkspaceAccessMode};
 
+pub(crate) mod projection;
+
 /// Wire schema for execution-policy reports.
 pub const EXECUTION_POLICY_SCHEMA: &str = "transist.execution_policy.v1";
 
@@ -427,6 +429,17 @@ pub struct PolicySupport {
 }
 
 impl ExecutionPolicyReport {
+    /// Returns whether required static validation passed, without implying live readiness.
+    pub fn is_validation_passed(&self) -> bool {
+        matches!(
+            self.view,
+            ExecutionPolicyView::Prospective {
+                validation_status: super::workflows::ValidationStatus::Passed,
+                ..
+            }
+        )
+    }
+
     /// Construct a report with the current schema identifier.
     pub fn new(view: ExecutionPolicyView) -> Self {
         Self {

@@ -119,6 +119,41 @@ impl WorkflowService {
         )
     }
 
+    /// Inspects effective policy for an installed workflow through one static validation.
+    /// No run, live probe or secret-value resolution is performed.
+    pub fn workflow_execution_policy(
+        &self,
+        workflow_ref: &str,
+        workflow_inputs: BTreeMap<String, KernelValue>,
+        trusted_execution: bool,
+        local_only: bool,
+    ) -> crate::execution_policy::ExecutionPolicyReport {
+        match super::evaluate_workflow_with_cache(
+            &self.repo_root,
+            &self.home_dir,
+            &self.router_cache,
+            workflow_ref,
+            workflow_inputs,
+            crate::application::runs::execution::RunModes {
+                trusted_execution,
+                local_only,
+            },
+            super::WorkflowEvaluationMode::Validation,
+            super::ReportDetail::ExecutionPolicy,
+        ) {
+            Ok(evaluation) => evaluation
+                .execution_policy
+                .expect("execution policy detail"),
+            Err(error) => super::reports::invalid_policy_report(
+                workflow_ref,
+                &error,
+                &self.home_dir,
+                trusted_execution,
+                local_only,
+            ),
+        }
+    }
+
     fn evaluation_summary(
         &self,
         workflow_ref: &str,
