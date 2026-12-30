@@ -498,6 +498,24 @@
       "release_id": 488573518,
       "state": "superseded"
     },
+    "7e6ee5322efc0b383254d3408c98c4bda722d102-52848572319-2": {
+      "identity": {
+        "attempt": 2,
+        "candidate_id": "7e6ee5322efc0b383254d3408c98c4bda722d102-52848572319-2",
+        "draft_tag": "candidate-7e6ee5322efc0b383254d3408c98c4bda722d102-52848572319-2",
+        "draft_title": "v0.3.0 candidate 7e6ee53",
+        "final_tag": "v0.3.0",
+        "repository_id": 1444908011,
+        "run_id": 52848572319,
+        "source_sha": "7e6ee5322efc0b383254d3408c98c4bda722d102",
+        "tree_sha": "1aa106180548829aa3f1d8e91a5d7fb90f4d02d6",
+        "version": "0.3.0",
+        "workflow": "release-eligibility.yml"
+      },
+      "receipt": null,
+      "release_id": null,
+      "state": "preparing"
+    },
     "7e8b52f9381e049ead0beaf6190172eda6ddf118-49673033167-1": {
       "identity": {
         "attempt": 1,
