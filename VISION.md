@@ -1,22 +1,20 @@
 # Transist: Vision
 
-> Become the most trustworthy runtime for AI and automation workloads at the edge.
+**Vision:** Make AI-assisted automation predictable, controlled and inspectable.
+
+**Mission:** Help teams define what AI can influence, enforce permissions where work runs, and inspect and recover workflows.
 
 ## Why Transist Exists
 
-AI and automation are moving closer to the machines, devices, and data they
-act on. These systems may operate without reliable connectivity or continuous
-human supervision.
+When a model recommends a change to a live system, which actions can follow?
+Who can approve them? How do you recover if the work stops halfway?
 
-Running locally brings tools closer to the work. It does not tell operators
-which code to trust.
+Transist is an open-source runtime that governs explicit workflows. The
+workflow defines the possible paths. The runtime checks permissions locally
+and records what happened so operators can inspect and recover the run.
 
-Operators still need to decide what may run, what it may access, and who can
-authorize consequential actions. When something goes wrong, they need evidence
-of what happened.
-
-Transist exists to make those decisions explicit and enforce them where the
-work runs.
+The same controls apply on workstations, servers and edge devices. A
+workflow can run offline when all its dependencies are local.
 
 ## What Operators Should Be Able to Trust
 
@@ -24,24 +22,24 @@ These five goals guide the design of Transist.
 
 | Property | Intended outcome | Operator question |
 | --- | --- | --- |
-| Signed workloads | Prevent unauthorized or modified workloads from executing. | Which trusted key signed the exact workflow and plugins installed here? |
-| Bounded authority | Reduce the risk of uncontrolled AI and automation actions. | Can a model recommendation cause an action outside my policy? |
-| Execution evidence | Support investigations, accountability, recovery, and compliance. | After an interruption, can the operator tell what was approved, what actually ran, and what still needs attention? |
+| Signed workloads | Verify workflow and plugin signatures against trusted keys in governed mode. | Which trusted key signed the exact workflow and plugins installed here? |
+| Bounded authority | Check requested actions and resources against local policy. | Can a model recommendation cause an action outside my policy? |
+| Execution evidence | Help operators investigate failures and recover interrupted work. | What was approved, what ran and what still needs attention? |
 | Offline governance | Maintain execution controls under unreliable connectivity. | If this machine loses connectivity, which workflows can it still run under local policy? |
 | Data sovereignty | Keep sensitive data within operator-defined processing, storage, and transfer boundaries. | Which data may leave this machine, where may it go, and what evidence stays here? |
 
 ## Design Principles
 
+> AI can be unpredictable. The process that acts on its decisions should be predictable, controlled and inspectable.
+
 - **Keep control local.** Keep orchestration, policy enforcement, authoritative
   history, inspection, and recovery on the machine that runs the workload. A
   workflow can declare a remote dependency, but it cannot use it while it is
   unavailable.
-- **Make workflows explicit.** An authored workflow defines its steps and the
-  conditions for moving between them. Automation can act independently within
-  those steps. AI is optional.
-- **Limit authority.** Models and tools can recommend actions. Operators
-  decide who may approve them. A reviewer can let a declared step proceed
-  without giving the workflow new permissions.
+- **Make workflows explicit.** Define the steps, conditions and recovery
+  rules. Model responses and tool results can vary. AI is optional.
+- **Limit authority.** Trusting a package and approving a step are separate
+  decisions. Neither grants the workflow new permissions.
 - **Keep the kernel small.** The kernel is the protected core that makes
   essential execution, trust enforcement, and recovery decisions. Put other work
   in workflows, plugins, adapters, or host tools. Keep key creation and signing
@@ -67,9 +65,9 @@ over planning, inference, software delivery, or device management.
 
 ## How We Evaluate Changes
 
-Ask what trust gap a proposal closes and which outcome or edge deployment it
-improves. Could an extension do the work instead? Will local control, inspection,
-and recovery still work after a failure?
+Which workflow decision does the proposal make clearer or easier to enforce?
+Could an extension do the work instead? Will local control, inspection and
+recovery still work after a failure?
 
 For example, a plugin can generate a report. The kernel should check whether
 that action may run and record what happened. It should not decide what goes

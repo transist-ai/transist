@@ -1,10 +1,9 @@
 # Contributing to Transist
 
-Transist is a governed local execution runtime for explicit AI and automation
-workflows running on devices, machines, and edge infrastructure. Most changes
-extend workflows, plugins, adapters, documentation, or examples and do not
-touch the protected kernel. This guide explains how to participate and how
-changes enter the official upstream project.
+Transist is a local-first runtime for explicit workflows with or without AI.
+Most changes extend workflows, plugins, adapters, documentation, or examples
+and do not touch the protected kernel. This guide explains how to participate
+and how changes enter the official upstream project.
 
 ## Curated Upstream Development Model
 
