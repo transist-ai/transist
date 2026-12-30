@@ -7,6 +7,8 @@
 
 /// Read models and query ports for inspecting persisted runs, steps, events, and workflows.
 pub use transist_inspection as inspection;
+/// Safe, typed execution-policy inspection reports.
+pub mod execution_policy;
 /// Serializable inspection snapshot envelope builder for outbound sync use cases.
 pub mod inspection_snapshot;
 /// Read models and rebuild logic for durable and live metrics.
