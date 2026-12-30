@@ -1099,6 +1099,14 @@
         "aliases": [],
         "defaults": [],
         "global": false,
+        "name": "--execution-policy",
+        "required": false,
+        "short": null
+      },
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
         "name": "--failed",
         "required": false,
         "short": null
@@ -1545,6 +1553,14 @@
   {
     "aliases": [],
     "options": [
+      {
+        "aliases": [],
+        "defaults": [],
+        "global": false,
+        "name": "--execution-policy",
+        "required": false,
+        "short": null
+      },
       {
         "aliases": [],
         "defaults": [],

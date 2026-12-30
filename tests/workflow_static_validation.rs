@@ -4,10 +4,87 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use transist::execution_policy::{ExecutionPolicyView, GrantCoverage, ProspectiveStep, StepPhase};
 use transist::{
     KernelValue, PreflightMeasurement, RuntimeOperatingMode, TransistContext, ValidationStatus,
     WorkflowReadinessStatus, capture_preflight_measurements, init_home_dir_with_mode,
 };
+use transist_protocol::{NetworkAccessMode, WorkspaceAccessMode};
+
+fn inspect_policy(
+    context: &TransistContext,
+    reference: &str,
+    trusted: bool,
+    local_only: bool,
+) -> ExecutionPolicyView {
+    let report = context
+        .workflow_execution_policy(reference, BTreeMap::new(), trusted, local_only)
+        .unwrap();
+    let ordinary = context
+        .workflow_validation_report(reference, BTreeMap::new(), trusted, local_only)
+        .unwrap();
+    assert_eq!(
+        report.is_validation_passed(),
+        ordinary.is_validation_passed()
+    );
+    let ExecutionPolicyView::Prospective {
+        validation_status,
+        status,
+        run_created,
+        checks,
+        ..
+    } = &report.view
+    else {
+        panic!("expected prospective policy");
+    };
+    assert!(!run_created);
+    assert_eq!(*validation_status, ordinary.validation_status);
+    assert_eq!(
+        status,
+        serde_json::to_value(ordinary.status)
+            .unwrap()
+            .as_str()
+            .unwrap()
+    );
+    assert_eq!(
+        checks
+            .iter()
+            .map(|check| (&check.step_path, &check.code, check.status))
+            .collect::<Vec<_>>(),
+        ordinary
+            .checks
+            .iter()
+            .map(|check| (&check.step_path, &check.code, check.status))
+            .collect::<Vec<_>>(),
+    );
+    report.view
+}
+
+fn policy_row<'a>(steps: &'a [ProspectiveStep], path: &str) -> &'a ProspectiveStep {
+    steps
+        .iter()
+        .find(|row| row.step.step_path == path)
+        .expect(path)
+}
+
+fn home_snapshot(home: &Path) -> BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
+    fn collect(dir: &Path, snapshot: &mut BTreeMap<std::path::PathBuf, Option<Vec<u8>>>) {
+        for item in fs::read_dir(dir).unwrap() {
+            let item = item.unwrap();
+            let path = item.path();
+            if item.file_type().unwrap().is_dir() {
+                collect(&path, snapshot);
+                snapshot.insert(path, None);
+            } else {
+                snapshot.insert(path.clone(), Some(fs::read(path).unwrap()));
+            }
+        }
+    }
+
+    let mut snapshot = BTreeMap::new();
+    collect(home, &mut snapshot);
+    snapshot
+}
 
 fn write_allowlist_config(home: &Path) {
     fs::write(
@@ -15,6 +92,630 @@ fn write_allowlist_config(home: &Path) {
         "version: v1\nruntime:\n  mode: standalone\npolicy:\n  profile: allowlist\n",
     )
     .expect("allowlist config");
+}
+
+struct PolicyFixture {
+    temp: tempfile::TempDir,
+    workspace: std::path::PathBuf,
+    home: std::path::PathBuf,
+    context: TransistContext,
+}
+
+impl PolicyFixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        let home = temp.path().join("home");
+        fs::create_dir(&workspace).unwrap();
+        init_home_dir_with_mode(&home, RuntimeOperatingMode::Standalone).unwrap();
+        let context = TransistContext::with_home(&workspace, &home);
+        context
+            .install_plugin_file(
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/shell/plugin.yaml"),
+            )
+            .unwrap();
+        Self {
+            temp,
+            workspace,
+            home,
+            context,
+        }
+    }
+
+    fn compile(&self, declarations_and_steps: &str) -> std::path::PathBuf {
+        let workflow = self.temp.path().join("policy.yaml");
+        fs::write(&workflow, format!(
+            "schema: transist.flow.v1\nid: policy.demo\nversion: v1\nworkspace: {{path: {}, access: read_only}}\n{declarations_and_steps}",
+            self.workspace.display(),
+        )).unwrap();
+        self.context.compile_flow_file(&workflow).unwrap();
+        workflow
+    }
+
+    fn install_adapter(&self, id: &str, adapter: &str, locality: &str) {
+        let dir = self.temp.path().join(id);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("schema.json"), r#"{"type":"object"}"#).unwrap();
+        fs::write(
+            dir.join("probe.sh"),
+            format!(
+                "#!/bin/sh\ntouch '{}'\nexit 1\n",
+                self.temp.path().join("probe-started").display(),
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir.join("probe.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let (entrypoint, bindings) = match adapter {
+            "http" => ("type: http, base_url: 'http://127.0.0.1:39101'", ""),
+            "mcp" => ("type: mcp, command: probe.sh", "tool_name: echo"),
+            _ => panic!("unexpected adapter"),
+        };
+        fs::write(
+            dir.join("plugin.yaml"),
+            format!(
+                "\
+schema: transist.plugin.v1
+id: {id}
+version: 0.1.0
+adapter: {adapter}
+{locality}entrypoint: {{{entrypoint}}}
+package: {{files: [schema.json, probe.sh]}}
+actions:
+  - name: echo
+    input_schema: schema.json
+    output_schema: schema.json
+    secret_inputs: []
+    bindings: {{{bindings}}}
+capabilities:
+  supports_cancel: false
+  supports_health: false
+  supports_artifact_hints: false
+  supports_evidence_hints: false
+",
+            ),
+        )
+        .unwrap();
+        self.context
+            .install_plugin_file(&dir.join("plugin.yaml"))
+            .unwrap();
+    }
+}
+
+#[test]
+fn execution_policy_http_local_only_and_trust_are_distinct() {
+    let fixture = PolicyFixture::new();
+    fixture.install_adapter("policy.http", "http", "default_provider_kind: local\n");
+    fixture.install_adapter("policy.external", "mcp", "");
+    let workflow = fixture.compile(
+        "\
+plugins: {policy.http: 0.1.0, policy.external: 0.1.0}
+steps:
+  - id: filtered
+    uses: http:policy.http/echo
+    network: {mode: allowlist, allow_hosts: [127.0.0.1], allow_ports: [39101]}
+  - id: disabled
+    uses: http:policy.http/echo
+    network: {mode: none}
+  - id: external
+    uses: mcp:policy.external/echo
+",
+    );
+    let before = home_snapshot(&fixture.home);
+    let (view, measurements) = capture_preflight_measurements(|| {
+        fixture
+            .context
+            .workflow_execution_policy("policy.demo@v1", BTreeMap::new(), false, true)
+            .unwrap()
+            .view
+    });
+    assert_eq!(
+        view,
+        inspect_policy(&fixture.context, "policy.demo@v1", false, true)
+    );
+    assert_eq!(home_snapshot(&fixture.home), before);
+    assert!(
+        !measurements
+            .iter()
+            .any(|entry| matches!(entry, PreflightMeasurement::ProbeBatch { .. }))
+    );
+    let ExecutionPolicyView::Prospective { steps, context, .. } = view else {
+        unreachable!()
+    };
+    assert_eq!(context.runtime_mode.as_deref(), Some("standalone"));
+    assert_eq!(context.trusted_execution_mode.as_deref(), Some("disabled"));
+    assert_eq!(context.transfer_recording.as_deref(), Some("always"));
+    assert_eq!(context.recording_mode.as_deref(), Some("enabled"));
+    let filtered = policy_row(&steps, "filtered");
+    let network = filtered.current.effective.network.as_ref().unwrap();
+    assert_eq!(network.policy.mode, NetworkAccessMode::Loopback);
+    assert_eq!(network.policy.allow_hosts, [Some("127.0.0.1".into())]);
+    assert_eq!(network.policy.allow_ports, [39101]);
+    assert_eq!(network.source.as_deref(), Some("builtin"));
+    assert_eq!(
+        filtered
+            .step
+            .resolved
+            .network
+            .as_ref()
+            .unwrap()
+            .source
+            .as_deref(),
+        Some("step")
+    );
+    assert!(
+        filtered
+            .current
+            .changes
+            .contains(&"local_only_ceiling".to_owned())
+    );
+    assert!(
+        filtered
+            .current
+            .support
+            .as_ref()
+            .unwrap()
+            .limits
+            .contains(&"http_host_filtering".to_owned())
+    );
+    let disabled = policy_row(&steps, "disabled");
+    assert_eq!(
+        disabled
+            .current
+            .effective
+            .network
+            .as_ref()
+            .unwrap()
+            .policy
+            .mode,
+        NetworkAccessMode::None
+    );
+    assert!(
+        !disabled
+            .current
+            .changes
+            .contains(&"local_only_ceiling".to_owned())
+    );
+    let external = policy_row(&steps, "external");
+    assert_eq!(external.current.provider_kind.as_deref(), Some("external"));
+    assert_eq!(
+        external.current.denial_reason.as_deref(),
+        Some("local_only_denied_external")
+    );
+
+    let trust = fixture.home.join("registry/trust");
+    fs::create_dir_all(&trust).unwrap();
+    fs::write(
+        trust.join("policy.demo-v1.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "transist.workflow_trust_install.v1",
+            "workflow_id": "policy.demo",
+            "workflow_version": "v1",
+            "workflow_source_path": workflow,
+            "signature_source_path": null
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    for (mode, profile, forced) in [
+        ("standalone", "permissive", true),
+        ("governed", "allowlist", false),
+    ] {
+        fs::write(
+            fixture.home.join("config.yaml"),
+            format!("version: v1\nruntime: {{mode: {mode}}}\npolicy: {{profile: {profile}}}\n",),
+        )
+        .unwrap();
+        let ExecutionPolicyView::Prospective {
+            context,
+            checks,
+            steps,
+            ..
+        } = inspect_policy(&fixture.context, "policy.demo@v1", forced, false)
+        else {
+            unreachable!()
+        };
+        assert_eq!(context.runtime_mode.as_deref(), Some(mode));
+        assert_eq!(context.trusted_execution_mode.as_deref(), Some("enabled"));
+        assert_eq!(context.trust_decision.as_deref(), Some("denied"));
+        assert!(
+            checks.iter().any(|check| check.code == "trusted_execution"
+                && check.status == ValidationStatus::Failed)
+        );
+        assert_eq!(steps.len(), 3);
+        assert!(
+            steps
+                .iter()
+                .all(|row| row.current.denial_reason.as_deref()
+                    != Some("local_only_denied_external"))
+        );
+    }
+    assert!(!fixture.temp.path().join("probe-started").exists());
+}
+
+#[test]
+fn execution_policy_workspace_and_exact_grant_coverage() {
+    let fixture = PolicyFixture::new();
+    let outside = fixture.temp.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let read = outside.join("read");
+    let more = outside.join("more");
+    let write = outside.join("write");
+    for path in [&read, &more, &write] {
+        fs::write(path, "").unwrap();
+    }
+    let global = format!(
+        "read_allow_paths: [{}], write_allow_paths: [{}]",
+        read.display(),
+        write.display()
+    );
+    fs::write(
+        fixture.home.join("settings.yaml"),
+        format!("filesystem_policy: {{{global}}}\n"),
+    )
+    .unwrap();
+    fs::write(fixture.temp.path().join("child.yaml"), format!(
+        "\
+schema: transist.module.v1
+id: child
+version: v1
+steps:
+  - id: echo
+    uses: process:shell/echo
+    with: {{args: [child]}}
+    filesystem_policy: {{workspace_access: {{mode: full}}, read_allow_paths: [{}, {}], write_allow_paths: [{}]}}
+",
+        read.display(), more.display(), write.display(),
+    )).unwrap();
+    fixture.compile(&format!(
+        "\
+plugins: {{shell: 0.1.0}}
+filesystem_policy: {{{global}}}
+modules: {{child: {{path: child.yaml}}}}
+steps:
+  - id: root_echo
+    uses: process:shell/echo
+    with: {{args: [root]}}
+    filesystem_policy: {{workspace_access: {{mode: full}}, read_allow_paths: [{}]}}
+  - id: child
+    module: child
+",
+        more.display(),
+    ));
+    let workspace = fixture.workspace.canonicalize().unwrap();
+    let workspace_resource = format!("workspace://{}", workspace.display());
+    let read_resource = format!("file://{}", read.canonicalize().unwrap().display());
+    let write_resource = format!("file://{}", write.canonicalize().unwrap().display());
+    for bypassed in [true, false] {
+        if !bypassed {
+            fs::write(fixture.home.join("config.yaml"), format!(
+                "version: v1\nruntime: {{mode: standalone}}\npolicy:\n  profile: allowlist\n  allow:\n    capabilities:\n      - {{capability: filesystem, resource: '{read_resource}', operations: [list, read]}}\n",
+            )).unwrap();
+        }
+        let ExecutionPolicyView::Prospective { steps, .. } =
+            inspect_policy(&fixture.context, "policy.demo@v1", false, false)
+        else {
+            unreachable!()
+        };
+        for path in ["root_echo", "child/echo"] {
+            let row = policy_row(&steps, path);
+            assert_eq!(
+                row.step
+                    .requested
+                    .workspace
+                    .as_ref()
+                    .unwrap()
+                    .path
+                    .as_deref(),
+                workspace.to_str()
+            );
+            assert_eq!(
+                row.step
+                    .requested
+                    .step
+                    .filesystem
+                    .as_ref()
+                    .unwrap()
+                    .workspace_access,
+                Some(WorkspaceAccessMode::Full)
+            );
+            let fs = &row.current.effective.filesystem.as_ref().unwrap().policy;
+            assert_eq!(fs.workspace_access, Some(WorkspaceAccessMode::ReadOnly));
+            assert_eq!(
+                fs.read_allow_paths,
+                [read.display().to_string(), more.display().to_string()]
+            );
+            assert_eq!(fs.write_allow_paths, [write.display().to_string()]);
+            assert!(
+                row.current
+                    .changes
+                    .contains(&"workspace_read_only_ceiling".to_owned())
+            );
+            let grants = &row.current.grants;
+            let grant = |resource: &str| {
+                grants
+                    .iter()
+                    .find(|grant| grant.resource.as_deref() == Some(resource))
+                    .unwrap()
+            };
+            assert_eq!(grant(&workspace_resource).operations, ["list", "read"]);
+            assert_eq!(grant(&read_resource).operations, ["list", "read"]);
+            assert_eq!(
+                grant(&write_resource).operations,
+                ["create", "delete", "list", "read", "rename", "write"]
+            );
+            if bypassed {
+                assert!(
+                    grants
+                        .iter()
+                        .all(|grant| grant.coverage == GrantCoverage::Bypassed)
+                );
+            } else {
+                assert_eq!(grant(&read_resource).coverage, GrantCoverage::Granted);
+                assert_eq!(grant(&workspace_resource).coverage, GrantCoverage::Missing);
+                assert_eq!(grant(&write_resource).coverage, GrantCoverage::Missing);
+            }
+        }
+        assert!(
+            policy_row(&steps, "root_echo")
+                .current
+                .changes
+                .contains(&"merged_external_paths".to_owned())
+        );
+    }
+}
+
+#[test]
+fn execution_policy_managed_grants_deferrals_and_blockers() {
+    let fixture = PolicyFixture::new();
+    fixture.install_adapter("policy.mcp", "mcp", "");
+    fixture.compile(
+        "\
+plugins: {shell: 0.1.0, policy.mcp: 0.1.0}
+steps:
+  - id: sibling
+    uses: process:shell/echo
+    with: {args: [seed]}
+  - id: process
+    uses: process:shell/exec_with_secret_env
+    with: {command: '{{steps.sibling.out.stdout}}', secret_refs: [MY_API_TOKEN]}
+    network: {mode: managed, allow_hosts: [b.example.test, a.example.test], allow_ports: [8443, 443], tls_required: true}
+  - id: mcp
+    uses: mcp:policy.mcp/echo
+    network: {mode: managed, allow_hosts: [b.example.test, a.example.test], allow_ports: [8443, 443], tls_required: true}
+",
+    );
+    fs::write(
+        fixture.home.join("config.yaml"),
+        "\
+version: v1
+runtime: {mode: standalone}
+policy:
+  profile: allowlist
+  allow:
+    plugin_grants:
+      - {plugin: 'shell@0.1.0', actions: [exec_with_secret_env]}
+      - {plugin: 'policy.mcp@0.1.0', actions: [echo]}
+    capabilities:
+      - {capability: network, resource: 'https://a.example.test:443', operations: [tunnel]}
+      - {capability: network, resource: 'https://b.example.test:8443', operations: [connect]}
+",
+    )
+    .unwrap();
+    let ExecutionPolicyView::Prospective { steps, checks, .. } =
+        inspect_policy(&fixture.context, "policy.demo@v1", false, false)
+    else {
+        unreachable!()
+    };
+    for (path, adapter) in [
+        ("process", transist_protocol::AdapterKind::Process),
+        ("mcp", transist_protocol::AdapterKind::Mcp),
+    ] {
+        let row = policy_row(&steps, path);
+        let supported = transist_adapters::managed_egress_available(adapter);
+        assert_eq!(
+            row.current
+                .support
+                .as_ref()
+                .unwrap()
+                .managed_egress_available,
+            Some(supported)
+        );
+        let tunnels = row
+            .current
+            .grants
+            .iter()
+            .filter(|grant| grant.capability == "network")
+            .map(|grant| {
+                assert_eq!(grant.operations, ["tunnel"]);
+                (grant.resource.as_deref().unwrap(), grant.coverage)
+            })
+            .collect::<Vec<_>>();
+        let expected = [
+            "https://a.example.test:443",
+            "https://a.example.test:8443",
+            "https://b.example.test:443",
+            "https://b.example.test:8443",
+        ]
+        .map(|resource| {
+            (
+                resource,
+                if !supported {
+                    GrantCoverage::Unknown
+                } else if resource == "https://a.example.test:443" {
+                    GrantCoverage::Granted
+                } else {
+                    GrantCoverage::Missing
+                },
+            )
+        });
+        assert_eq!(tunnels, expected);
+        let code = if supported {
+            "capability_not_granted"
+        } else {
+            "managed_egress_unavailable"
+        };
+        assert_eq!(row.current.denial_reason.as_deref(), Some(code));
+        assert!(
+            checks
+                .iter()
+                .any(|check| check.step_path.as_deref() == Some(path) && check.code == code)
+        );
+        if supported && path == "process" {
+            for (code, status) in [
+                ("secret_value", ValidationStatus::DeferredToPreflight),
+                ("deferred_to_dispatch", ValidationStatus::DeferredToDispatch),
+            ] {
+                assert!(
+                    checks
+                        .iter()
+                        .any(|check| check.step_path.as_deref() == Some(path)
+                            && check.code == code
+                            && check.status == status),
+                    "{checks:#?}"
+                );
+            }
+        }
+    }
+
+    for (local_only, code) in [
+        (true, "managed_egress_local_only"),
+        (false, "managed_egress_policy_required"),
+    ] {
+        fs::write(
+            fixture.home.join("config.yaml"),
+            "version: v1\nruntime: {mode: standalone}\npolicy: {profile: permissive}\n",
+        )
+        .unwrap();
+        let ExecutionPolicyView::Prospective { steps, checks, .. } =
+            inspect_policy(&fixture.context, "policy.demo@v1", false, local_only)
+        else {
+            unreachable!()
+        };
+        assert!(
+            policy_row(&steps, "sibling")
+                .current
+                .effective
+                .network
+                .is_some()
+        );
+        for (path, provider) in [("process", "local"), ("mcp", "external")] {
+            let row = policy_row(&steps, path);
+            assert!(row.current.effective.network.is_none());
+            assert_eq!(row.current.provider_kind.as_deref(), Some(provider));
+            assert!(
+                checks
+                    .iter()
+                    .any(|check| check.step_path.as_deref() == Some(path) && check.code == code),
+                "{checks:#?}"
+            );
+        }
+    }
+    assert!(!fixture.temp.path().join("probe-started").exists());
+
+    fs::write(
+        fixture.home.join("settings.yaml"),
+        "network_policy: {mode: none}\n",
+    )
+    .unwrap();
+    let ExecutionPolicyView::Prospective {
+        steps,
+        checks,
+        status,
+        ..
+    } = inspect_policy(&fixture.context, "policy.demo@v1", false, false)
+    else {
+        unreachable!()
+    };
+    assert_eq!(status, "invalid_definition");
+    assert!(steps.is_empty());
+    assert!(
+        checks
+            .iter()
+            .any(|check| check.code == "managed_egress_invalid")
+    );
+}
+
+#[test]
+fn execution_policy_input_binding_failure_is_sanitized() {
+    let fixture = PolicyFixture::new();
+    fixture.compile(
+        "\
+inputs: {required_input_sentinel: {type: string, required: true}}
+steps:
+  - id: finish
+    control: control.finish
+",
+    );
+    let view = inspect_policy(&fixture.context, "policy.demo@v1", false, false);
+    let ExecutionPolicyView::Prospective {
+        steps,
+        checks,
+        status,
+        ..
+    } = &view
+    else {
+        unreachable!()
+    };
+    assert_eq!(status, "invalid_definition");
+    assert!(steps.is_empty());
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].code, "bound_validation");
+    assert!(
+        !serde_json::to_string(&view)
+            .unwrap()
+            .contains("required_input_sentinel")
+    );
+}
+
+#[test]
+fn execution_policy_keeps_unreachable_network_violations_only() {
+    let fixture = PolicyFixture::new();
+    fixture.compile(
+        "\
+plugins: {shell: 0.1.0}
+inputs: {enabled: {type: boolean, default: false}}
+steps:
+  - id: choose
+    control: control.noop
+    if:
+      guard: inputs.enabled == true
+      then:
+        - ref: blocked
+        - ref: ordinary
+      else:
+        - ref: finish
+  - id: blocked
+    uses: process:shell/echo
+    with: {args: [blocked]}
+  - id: ordinary
+    uses: process:shell/echo
+    with: {args: [ordinary]}
+    network: {mode: any}
+  - id: finish
+    control: control.finish
+",
+    );
+    fs::write(
+        fixture.home.join("settings.yaml"),
+        "network_policy: {mode: allowlist}\n",
+    )
+    .unwrap();
+    let ExecutionPolicyView::Prospective { steps, .. } =
+        inspect_policy(&fixture.context, "policy.demo@v1", false, false)
+    else {
+        unreachable!()
+    };
+    assert_eq!(steps.len(), 1);
+    let blocked = policy_row(&steps, "blocked");
+    assert_eq!(
+        blocked.current.denial_reason.as_deref(),
+        Some("network_allowlist_unsupported")
+    );
+    assert!(blocked.current.effective.network.is_none());
 }
 
 #[test]
@@ -913,7 +1614,7 @@ fn bound_validation_limits_subflow_depth_like_runtime_preflight() {
 }
 
 #[test]
-fn network_policy_drift_blocks_bound_and_live_reports_before_probes() {
+fn execution_policy_drift_blocks_bound_and_live_reports_before_probes() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("home");
     let workspace = temp.path().join("workspace");
@@ -1041,6 +1742,56 @@ cleanup:
         .validate_bound_workflow(workflow_ref, BTreeMap::new(), false, false)
         .unwrap();
     assert_eq!(bound.status, ValidationStatus::Failed);
+    let ExecutionPolicyView::Prospective { steps, .. } =
+        inspect_policy(&context, workflow_ref, false, true)
+    else {
+        unreachable!()
+    };
+    assert_eq!(steps.len(), 4);
+    for path in expected {
+        let row = policy_row(&steps, path);
+        assert_eq!(row.current.denial_reason.as_deref(), Some(code));
+        assert_eq!(
+            row.step.resolved.network.as_ref().unwrap().policy.mode,
+            NetworkAccessMode::Allowlist
+        );
+        assert!(row.current.effective.network.is_none());
+        assert_eq!(
+            row.current
+                .support
+                .as_ref()
+                .unwrap()
+                .network_egress_boundary
+                .as_deref(),
+            Some("not_evaluated")
+        );
+    }
+    assert_eq!(steps.last().unwrap().step.phase, StepPhase::Cleanup);
+    let sibling = policy_row(&steps, "sibling");
+    assert_eq!(sibling.current.provider_kind.as_deref(), Some("local"));
+    assert_eq!(
+        sibling
+            .current
+            .effective
+            .network
+            .as_ref()
+            .unwrap()
+            .policy
+            .mode,
+        NetworkAccessMode::Loopback
+    );
+    assert_eq!(
+        sibling
+            .step
+            .resolved
+            .network
+            .as_ref()
+            .unwrap()
+            .source
+            .as_deref(),
+        Some("step")
+    );
+    assert_eq!(sibling.current.changes[0], "local_only_ceiling");
     assert_eq!(
         bound
             .checks

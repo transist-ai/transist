@@ -9,14 +9,14 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 
 TRANSIST_BIN="$REPO_ROOT/target/debug/transist"
 export SUITE_ID=filesystem-policy
-export TRANSIST_HOME="$(mktemp -d -t ".transist-${SUITE_ID}-XXXXXX")"
+export TRANSIST_HOME="$(mktemp -d "${TMPDIR:-/tmp}/.transist-${SUITE_ID}-XXXXXX")"
 export TRANSIST_HOME="$(cd "$TRANSIST_HOME" && pwd -P)"
 SUITE_ROOT="$TRANSIST_HOME"
-export WORKSPACE_DIR="$(mktemp -d -t ".transist-${SUITE_ID}-workspace-XXXXXX")"
+export WORKSPACE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/transist-${SUITE_ID}-workspace-XXXXXX")"
 export WORKSPACE_DIR="$(cd "$WORKSPACE_DIR" && pwd -P)"
 # Home-relative grants resolve against HOME, independently of TRANSIST_HOME.
 # Use an isolated sibling operator home, never the operator's actual files.
-OPS_HOME="$(mktemp -d -t transist-fs-policy-ops-XXXXXX)"
+OPS_HOME="$(mktemp -d "${TMPDIR:-/tmp}/transist-fs-policy-ops-XXXXXX")"
 export HOME="$(cd "$OPS_HOME" && pwd -P)"
 export XDG_CONFIG_HOME="$HOME/.config"
 export XDG_STATE_HOME="$HOME/.local/state"
@@ -52,6 +52,22 @@ inputs_file="$SUITE_ROOT/inputs.json"
 printf '{"repo_path":"%s"}\n' "$WORKSPACE_DIR" > "$inputs_file"
 $TRANSIST_BIN --home "$TRANSIST_HOME" workflows check \
   demo_11_filesystem_policy@0.1.0 --inputs-file "$inputs_file" >/dev/null
+policy_check() {
+  $TRANSIST_BIN --home "$TRANSIST_HOME" --format json workflows check \
+    demo_11_filesystem_policy@0.1.0 --inputs-file "$inputs_file" --execution-policy
+}
+policy_show() {
+  $TRANSIST_BIN --home "$TRANSIST_HOME" runs show "$run_id" --execution-policy
+}
+policy_check > "$SUITE_ROOT/policy-before.json"
+jq -e '
+  ([.steps[] | select(.step_path == "full_access_probe") |
+    .resolved.filesystem | .source == "global" and .workspace_access == "full"] == [true]) and
+  ([.steps[] | select(.step_path == "read_only_probe") |
+    .resolved.filesystem | .source == "step" and .workspace_access == "read_only"] == [true]) and
+  ([.steps[] | select(.step_path == "external_path_probe") |
+    .current.effective.filesystem.read_allow_paths | (index("~/.gitconfig") != null and index("~/.ssh") != null)] == [true])
+' "$SUITE_ROOT/policy-before.json" >/dev/null
 
 recipe_path="$TRANSIST_HOME/registry/recipes/demo_11_filesystem_policy-0.1.0.yaml"
 [ -f "$recipe_path" ] && echo "OK: filesystem-policy recipe exists" || { echo "FAIL: missing filesystem-policy recipe"; exit 1; }
@@ -90,6 +106,17 @@ rm -f "$custom_flow" "$SUITE_ROOT/custom-validate.log"
 # Step 3 -- Prepare and preflight
 run_id="fs-policy-$(now_ms)"
 $TRANSIST_BIN --home "$TRANSIST_HOME" workflows prepare demo_11_filesystem_policy@0.1.0 --run-ref "$run_id" --inputs-file "$inputs_file"
+policy_show > "$SUITE_ROOT/policy-prepared.json"
+jq -e '([.runs[].steps[].attempts | length] | length > 0 and all(. == 0))' "$SUITE_ROOT/policy-prepared.json" >/dev/null
+cp "$TRANSIST_HOME/settings.yaml" "$SUITE_ROOT/settings.original.yaml"
+sed 's/mode: full/mode: read_only/' "$SUITE_ROOT/settings.original.yaml" > "$TRANSIST_HOME/settings.yaml"
+policy_check > "$SUITE_ROOT/policy-prepared-drift-current.json"
+jq -e '[.steps[] | select(.step_path == "full_access_probe") |
+  .resolved.filesystem.workspace_access] == ["read_only"]' "$SUITE_ROOT/policy-prepared-drift-current.json" >/dev/null
+policy_show > "$SUITE_ROOT/policy-prepared-drift.json"
+cmp "$SUITE_ROOT/policy-prepared.json" "$SUITE_ROOT/policy-prepared-drift.json"
+cp "$SUITE_ROOT/settings.original.yaml" "$TRANSIST_HOME/settings.yaml"
+echo "OK: prospective policy drifted; prepared history stayed byte-identical"
 preflight_json="$($TRANSIST_BIN --home "$TRANSIST_HOME" runs preflight "$run_id")"
 show_before_json="$($TRANSIST_BIN --home "$TRANSIST_HOME" runs show "$run_id")"
 
@@ -114,6 +141,23 @@ if [ "$HAVE_FS_SANDBOX" = "1" ]; then
   jq -e '.steps.full_access_probe.last_result.output.workspace_readable == true and .steps.full_access_probe.last_result.output.workspace_mutations_allowed == true and .steps.full_access_probe.last_result.output.outside_write_denied == true' "$state_path" >/dev/null && echo "OK: full probe proved workspace access plus outside-workspace write denial" || { echo "FAIL: full probe output missing expected assertions"; exit 1; }
   jq -e '.steps.read_only_probe.last_result.output.workspace_read_allowed == true and .steps.read_only_probe.last_result.output.workspace_write_denied == true' "$state_path" >/dev/null && echo "OK: read_only probe proved workspace mutation denial" || { echo "FAIL: read_only probe output missing expected assertions"; exit 1; }
   jq -e '.steps.verify_workspace_intact.last_result.status == "success"' "$state_path" >/dev/null && echo "OK: verification step recorded success" || { echo "FAIL: verification step missing success result"; exit 1; }
+  policy_show > "$SUITE_ROOT/policy-executed.json"
+  jq -e '
+    ([.runs[].steps[] | select(.step_path == "full_access_probe") | .attempts[] |
+      .effective.filesystem | .source == "global" and .workspace_access == "full"] == [true]) and
+    ([.runs[].steps[] | select(.step_path == "read_only_probe") | .attempts[] |
+      .effective.filesystem | .source == "step" and .workspace_access == "read_only"] == [true]) and
+    ([.runs[].steps[] | select(.step_path == "external_path_probe") | .attempts[] |
+      .effective.filesystem.read_allow_paths | (index("~/.gitconfig") != null and index("~/.ssh") != null)] == [true])
+  ' "$SUITE_ROOT/policy-executed.json" >/dev/null
+  echo "OK: saved attempts contain the effective filesystem policies"
+  $TRANSIST_BIN --home "$TRANSIST_HOME" --format json runs evidence export "$run_id" > "$SUITE_ROOT/policy-export.json"
+  jq -e --arg workspace "$WORKSPACE_DIR" --arg home "$HOME" '
+    .execution_policy.path_mode == "masked" and
+    (.execution_policy | tostring | contains($workspace) | not) and
+    (.execution_policy | tostring | contains($home) | not) and
+    (.execution_policy | tostring | contains("workspace-1"))
+  ' "$SUITE_ROOT/policy-export.json" >/dev/null
   if [[ "$(uname -s)" == Linux ]]; then
     # Linux must expose only granted home children, never bind the whole home.
     mkdir -p "$HOME/private-runtime" "$HOME/approved-output"
@@ -155,7 +199,23 @@ YAML
     echo "OK: exact home grant exposed no ungranted private bytes or parent writes"
   fi
 else
-  echo "SKIP: no local strict sandbox backend available"
+  echo "FAIL: no local strict sandbox backend; policy drift requires an executed run"
+  exit 1
 fi
+
+# Compare each history at its own point in time; execution changes prepared history.
+sed 's/mode: full/mode: read_only/' "$SUITE_ROOT/settings.original.yaml" > "$TRANSIST_HOME/settings.yaml"
+policy_check > "$SUITE_ROOT/policy-drift.json"
+jq -e '[.steps[] | select(.step_path == "full_access_probe") |
+  .resolved.filesystem.workspace_access] == ["read_only"]' "$SUITE_ROOT/policy-drift.json" >/dev/null
+! cmp -s "$SUITE_ROOT/policy-before.json" "$SUITE_ROOT/policy-drift.json"
+policy_show > "$SUITE_ROOT/policy-executed-drift.json"
+cmp "$SUITE_ROOT/policy-executed.json" "$SUITE_ROOT/policy-executed-drift.json"
+$TRANSIST_BIN --home "$TRANSIST_HOME" --format json runs evidence export "$run_id" > "$SUITE_ROOT/policy-export-drift.json"
+jq -S '.execution_policy' "$SUITE_ROOT/policy-export.json" > "$SUITE_ROOT/policy-export-section.json"
+jq -S '.execution_policy' "$SUITE_ROOT/policy-export-drift.json" > "$SUITE_ROOT/policy-export-drift-section.json"
+cmp "$SUITE_ROOT/policy-export-section.json" "$SUITE_ROOT/policy-export-drift-section.json"
+cp "$SUITE_ROOT/settings.original.yaml" "$TRANSIST_HOME/settings.yaml"
+echo "OK: prospective policy drifted; executed history and masked export remained stable"
 
 echo "PASS: $SUITE_ID"

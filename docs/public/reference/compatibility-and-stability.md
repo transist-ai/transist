@@ -71,6 +71,14 @@ they generate a run ID. `check` and `authorize` default to concise text, includi
 when redirected; scripts needing complete reports must request `--format json`.
 `runs capabilities --exact` selects the normalized capability list.
 
+The `transist.execution_policy.v1` report separates current static validation
+from saved run history. `workflows check --execution-policy` defaults to plain
+text and exits 0 only for passed validation. `runs show --execution-policy`
+defaults to JSON and exits 0 for complete or partial history. Both support
+plain and JSON, not YAML. Evidence export adds a masked execution policy
+section; other sections retain their existing path handling. Missing historical
+evidence remains unknown and may make the report partial.
+
 `workflows explain --path` is read-only and deterministic for identical captured
 definitions, inputs, and local contract snapshots within this implementation.
 It is not validation, authorization, readiness, semantic equivalence, or execution

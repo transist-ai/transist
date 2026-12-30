@@ -135,6 +135,32 @@ fn record(
     path
 }
 
+#[test]
+fn execution_policy_export_omits_request_secrets_but_keeps_verified_counts() {
+    let repo = super::support::TestRepo::new();
+    let root = run(&repo.home_dir, "root", None);
+    configure(&root, false);
+    record(&root, "root", "step", 1, (2, 0));
+    edit_json(
+        &root.join("step_executions/step/execution_001.json"),
+        |entry| {
+            entry["request"]["metadata"] = json!({"provider_kind":"local", "token":SENTINEL});
+            entry["request"]["policy"]["auth_context"] = json!({"password":SENTINEL});
+            entry["result"]["output"] = json!({"debug":SENTINEL});
+        },
+    );
+    // success() rejects the sentinel anywhere in JSON, including embedded Markdown.
+    let export: Value = serde_json::from_str(&success(
+        &repo.home_dir,
+        &repo.repo_root,
+        &["--format", "json", "runs", "evidence", "export", "root"],
+    ))
+    .unwrap();
+    let attempt = &export["execution_policy"]["runs"][0]["steps"][0]["attempts"][0];
+    assert_eq!(attempt["provider_kind"], "local");
+    assert_eq!(attempt["managed_egress"]["connected_by_pair"], pairs(2, 0));
+}
+
 fn read_reports(home: &Path, workspace: &Path, run_id: &str) -> Value {
     let home_before = snapshot(home);
     let workspace_before = snapshot(workspace);

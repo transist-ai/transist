@@ -155,6 +155,7 @@ struct PolicyFragment {
 /// Read-only capability grants configured for the effective runtime policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CapabilityPolicySnapshot {
+    pub operating_mode: RuntimeOperatingMode,
     pub profile: String,
     pub enforcement: String,
     pub allow: LocalAllowConfig,
@@ -266,6 +267,7 @@ pub(crate) fn load_capability_policy_snapshot(home_dir: &Path) -> Result<Capabil
     let posture = posture_from_config(&config)?;
     let allow = materialize_allow_config(config.policy)?;
     Ok(CapabilityPolicySnapshot {
+        operating_mode: posture.operating_mode,
         profile: posture.policy_profile,
         enforcement: posture.capability_enforcement,
         allow,

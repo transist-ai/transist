@@ -72,6 +72,7 @@ pub use trust::{
     verify_workflow_definition_signature, workflow_definition_sha256,
 };
 
+pub use application::execution_policy;
 pub use application::inspection::{
     BlobFamily, BlobListScope, DEFAULT_EVENT_LIMIT, DEFAULT_PAGE_LIMIT, EventListQuery,
     FailureClass, FailureFlags, FailureRecord, InspectionBlob, InspectionBlobContent,

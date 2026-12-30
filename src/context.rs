@@ -517,6 +517,23 @@ impl TransistContext {
         ))
     }
 
+    /// Returns the effective execution policy for an installed workflow without starting a run.
+    /// Static validation does not start probes or read secret values.
+    pub fn workflow_execution_policy(
+        &self,
+        workflow_ref: &str,
+        workflow_inputs: BTreeMap<String, transist_protocol::KernelValue>,
+        trusted_execution: bool,
+        local_only: bool,
+    ) -> Result<crate::execution_policy::ExecutionPolicyReport> {
+        Ok(self.workflows.workflow_execution_policy(
+            workflow_ref,
+            workflow_inputs,
+            trusted_execution,
+            local_only,
+        ))
+    }
+
     /// Returns full validation and its compact view from one probe-free evaluation of supplied inputs.
     /// Current policy, trust, prerequisites and secret availability are checked without writes.
     pub fn workflow_validation_report_with_summary(
@@ -981,6 +998,13 @@ impl TransistContext {
     /// Inspects recorded external transfers for one run and its descendants.
     pub fn run_tree_transfer_summary(&self, run_id: &str) -> Result<RunTreeTransferSummary> {
         self.runs.run_tree_transfer_summary(run_id)
+    }
+    /// Inspects execution policy saved for one run and its contained descendants.
+    pub fn run_execution_policy(
+        &self,
+        run_id: &str,
+    ) -> Result<crate::execution_policy::ExecutionPolicyReport> {
+        self.runs.run_execution_policy(run_id)
     }
     /// Returns up to `limit` latest runtime events for a run.
     pub fn runs_tail(

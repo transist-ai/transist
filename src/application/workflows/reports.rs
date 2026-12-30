@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Incremental diagnostic collection shared by authored, bound, and live evaluation.
 
+use super::policy_inspection::{PolicyInspection, new_run_context};
 use super::*;
+use crate::application::execution_policy::{ExecutionPolicyReport, safe_identifier};
 
 /// Scope of a prospective installed-workflow evaluation.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -117,6 +119,7 @@ impl WorkflowCheckSummary {
 pub(super) enum ReportDetail {
     Summary,
     Full,
+    ExecutionPolicy,
 }
 
 type FindingKey = (u8, String, String, Option<String>);
@@ -129,6 +132,7 @@ pub(super) struct CheckCollector {
     findings: Vec<WorkflowCheckFinding>,
     groups: BTreeMap<FindingKey, usize>,
     only_authority_failures: bool,
+    pub(super) inspection: Option<Box<PolicyInspection>>,
 }
 
 fn rank(status: ValidationStatus) -> u8 {
@@ -218,6 +222,7 @@ impl CheckCollector {
             findings: Vec::new(),
             groups: BTreeMap::new(),
             only_authority_failures: true,
+            inspection: (detail == ReportDetail::ExecutionPolicy).then(Box::default),
         }
     }
 
@@ -235,6 +240,13 @@ impl CheckCollector {
         }
     }
 
+    pub(super) fn policy_row(
+        &mut self,
+        step_path: &str,
+    ) -> Option<&mut crate::application::execution_policy::ProspectiveStep> {
+        self.inspection.as_mut()?.steps.get_mut(step_path)
+    }
+
     fn record<'a>(
         &mut self,
         code: &str,
@@ -242,8 +254,11 @@ impl CheckCollector {
         message: &str,
         remediation: Option<&str>,
         occurrences: usize,
-        paths: impl IntoIterator<Item = &'a str>,
+        paths: impl Iterator<Item = &'a str> + Clone,
     ) {
+        if let Some(inspection) = &mut self.inspection {
+            inspection.record(code, status, paths.clone());
+        }
         if rank(status) > rank(self.status) {
             self.status = status;
         }
@@ -352,8 +367,44 @@ impl CheckCollector {
 pub(super) struct BoundEvaluation {
     pub(super) summary: WorkflowCheckSummary,
     pub(super) full: Option<BoundWorkflowValidation>,
+    pub(super) execution_policy: Option<ExecutionPolicyReport>,
     // Transient ordered authority for authorization identity, never part of a summary report.
     pub(super) missing: Vec<CapabilityRequest>,
+}
+
+pub(super) fn invalid_policy_report(
+    workflow_ref: &str,
+    error: &anyhow::Error,
+    home_dir: &Path,
+    trusted_execution: bool,
+    local_only: bool,
+) -> ExecutionPolicyReport {
+    let check = invalid_bound_validation_check(error);
+    let mut inspection = PolicyInspection::default();
+    inspection.record(&check.code, check.status, check.step_path.as_deref());
+    let mut context = new_run_context(local_only);
+    context.trusted_execution_mode = trusted_execution.then(|| "enabled".to_owned());
+    if let Ok(posture) = crate::runtime_policy::load_posture(home_dir) {
+        let trust_required = trusted_execution
+            || posture.operating_mode == transist_core::RuntimeOperatingMode::Governed;
+        context.runtime_mode = Some(posture.operating_mode.as_str().to_owned());
+        context.policy_profile = Some(posture.policy_profile);
+        context.capability_enforcement = Some(posture.capability_enforcement);
+        context.trusted_execution_mode = Some(
+            if trust_required {
+                "enabled"
+            } else {
+                "disabled"
+            }
+            .to_owned(),
+        );
+    }
+    inspection.finish(
+        workflow_ref,
+        check.status,
+        WorkflowReadinessStatus::InvalidDefinition,
+        context,
+    )
 }
 
 pub(super) struct AuthoredEvaluation {
@@ -623,7 +674,11 @@ pub(super) fn validate_bound_workflow_in_home_inner(
         let StepExecutionDescriptor::Invoke { adapter, .. } = &step.execution else {
             continue;
         };
-        let unavailable = if !transist_adapters::managed_egress_available(*adapter) {
+        let available = match &mut checks.inspection {
+            Some(inspection) => inspection.managed_available(*adapter),
+            None => transist_adapters::managed_egress_available(*adapter),
+        };
+        let unavailable = if !available {
             Some("managed egress backend is unavailable")
         } else if preflight.is_some_and(|port| !port.supports_managed_preflight(*adapter)) {
             Some("live preflight does not support managed egress")
@@ -690,7 +745,18 @@ pub(super) fn validate_bound_workflow_in_home_inner(
         &mut vec![root_workflow_ref.clone()],
         secrets,
         preflight.is_some(),
+        true,
     )?;
+    if let Some(inspection) = &mut checks.inspection {
+        let missing_blockers = blocked_network_paths
+            .iter()
+            .map(String::as_str)
+            .filter(|path| !inspection.steps.contains_key(*path))
+            .collect::<BTreeSet<_>>();
+        if !missing_blockers.is_empty() {
+            inspection.add_network_blockers(&bound.recipe, "", &missing_blockers);
+        }
+    }
     drop(policy_measurement);
     let adapter_checks = transist_core::measure_preflight_phase(
         measurement_scope,
@@ -765,6 +831,25 @@ pub(super) fn validate_bound_workflow_in_home_inner(
     summary.missing_capability_count = missing_capabilities.len();
     summary.authorization_eligible = checks.eligible(missing_capabilities.len());
     summary.policy_suggestion = Some(policy_suggestion.clone());
+    let execution_policy = checks.inspection.take().map(|inspection| {
+        let mut context = new_run_context(local_only);
+        context.runtime_mode = Some(policy_snapshot.operating_mode.as_str().to_owned());
+        context.policy_profile = Some(policy_snapshot.profile);
+        context.capability_enforcement = Some(policy_snapshot.enforcement);
+        context.trusted_execution_mode =
+            Some(if trust.mode { "enabled" } else { "disabled" }.to_owned());
+        context.trust_decision = match trust.decision.as_ref() {
+            Some(decision) => safe_identifier(&decision.decision),
+            None if !trust.mode => Some("bypassed".to_owned()),
+            None => None,
+        };
+        inspection.finish(
+            &root_workflow_ref,
+            checks.status,
+            validation_readiness_status(checks.status),
+            context,
+        )
+    });
     // These constructors and capability report copies must remain inside the Full branch.
     let full = if detail == ReportDetail::Full {
         #[cfg(test)]
@@ -785,6 +870,7 @@ pub(super) fn validate_bound_workflow_in_home_inner(
     Ok(BoundEvaluation {
         summary,
         full,
+        execution_policy,
         missing: missing_capabilities,
     })
 }
@@ -847,6 +933,154 @@ mod tests {
             .workflow_readiness_summary("report.demo@v1", BTreeMap::new(), false, false)
             .unwrap();
         LIVE_EVALUATIONS.with(|count| assert_eq!(count.get(), 1));
+    }
+
+    #[test]
+    fn execution_policy_current_reuses_one_static_validation() {
+        use transist_plugins::{ValidationWork, capture_validation_work};
+
+        let fixture = Fixture::new(
+            "plugins: {shell: 0.1.0}\n",
+            "  - id: first\n    uses: process:shell/echo\n    with: {args: [input-sentinel]}\n  - id: second\n    uses: process:shell/echo\n    with: {args: [input-sentinel]}\n",
+            false,
+        );
+        let workflow = fs::read_to_string(&fixture.workflow).unwrap();
+        fs::write(
+            &fixture.workflow,
+            workflow.replace("access: read_only", "access: full"),
+        )
+        .unwrap();
+        fixture
+            .context
+            .install_plugin_file(
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/shell/plugin.yaml"),
+            )
+            .unwrap();
+        fixture.compile();
+        let ordinary = fixture
+            .context
+            .workflow_validation_report("report.demo@v1", BTreeMap::new(), false, false)
+            .unwrap();
+        LIVE_EVALUATIONS.with(|count| count.set(0));
+        FULL_RESULTS.with(|count| count.set(0));
+        let (report, work) = capture_validation_work(|| {
+            fixture
+                .context
+                .workflow_execution_policy("report.demo@v1", BTreeMap::new(), false, false)
+                .unwrap()
+        });
+        assert_eq!(work[&ValidationWork::InputBinding], 1);
+        assert_eq!(work[&ValidationWork::PolicyEvaluation], 1);
+        LIVE_EVALUATIONS.with(|count| assert_eq!(count.get(), 0));
+        FULL_RESULTS.with(|count| assert_eq!(count.get(), 0));
+        assert_eq!(
+            report.is_validation_passed(),
+            ordinary.is_validation_passed()
+        );
+        assert!(
+            !serde_json::to_string(&report)
+                .unwrap()
+                .contains("input-sentinel")
+        );
+        let crate::execution_policy::ExecutionPolicyView::Prospective {
+            validation_status,
+            checks,
+            steps,
+            ..
+        } = report.view
+        else {
+            panic!("expected prospective policy")
+        };
+        assert_eq!(validation_status, ordinary.validation_status);
+        assert_eq!(steps.len(), 2);
+        for step in &steps {
+            assert!(step.step.requested.step.filesystem.is_none());
+            let resolved = step.step.resolved.filesystem.as_ref().unwrap();
+            assert_eq!(resolved.source.as_deref(), Some("builtin"));
+            assert_eq!(
+                resolved.policy.workspace_access,
+                Some(transist_protocol::WorkspaceAccessMode::Full)
+            );
+            let effective = step.current.effective.filesystem.as_ref().unwrap();
+            assert_eq!(effective.source.as_deref(), Some("builtin"));
+            assert_eq!(
+                effective.policy.workspace_access,
+                Some(transist_protocol::WorkspaceAccessMode::Full)
+            );
+        }
+        assert_eq!(
+            checks
+                .iter()
+                .map(|check| (&check.step_path, &check.code, check.status))
+                .collect::<Vec<_>>(),
+            ordinary
+                .checks
+                .iter()
+                .map(|check| (&check.step_path, &check.code, check.status))
+                .collect::<Vec<_>>(),
+        );
+        for id in ["first", "second"] {
+            assert!(
+                checks
+                    .iter()
+                    .any(|check| check.step_path.as_deref() == Some(id)
+                        && check.status == ValidationStatus::Passed
+                        && check.code == "input_schema"),
+                "{checks:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn execution_policy_current_does_not_read_secret_values() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Secrets(AtomicUsize);
+        impl SecretProviderPort for Secrets {
+            fn get_secret(&self, _: &str) -> Result<Option<String>> {
+                panic!("static policy inspection must not read secret values")
+            }
+            fn has_secret(&self, name: &str) -> Result<bool> {
+                assert_eq!(name, "MY_API_TOKEN");
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(true)
+            }
+        }
+        let fixture = Fixture::new(
+            "plugins: {shell: 0.1.0}\n",
+            "  - id: consume\n    uses: process:shell/exec_with_secret_env\n    with: {command: env, secret_refs: [MY_API_TOKEN]}\n",
+            false,
+        );
+        fixture
+            .context
+            .install_plugin_file(
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/shell/plugin.yaml"),
+            )
+            .unwrap();
+        fixture.compile();
+        let secrets = Secrets(AtomicUsize::new(0));
+        let report = validate_bound_workflow_in_home_inner(
+            &fixture.workspace,
+            &fixture.home,
+            "report.demo@v1",
+            BTreeMap::new(),
+            false,
+            false,
+            None,
+            Some(&secrets),
+            ReportDetail::ExecutionPolicy,
+        )
+        .unwrap()
+        .execution_policy
+        .unwrap();
+        assert_eq!(secrets.0.load(Ordering::Relaxed), 1);
+        assert!(
+            !serde_json::to_string(&report)
+                .unwrap()
+                .contains("MY_API_TOKEN")
+        );
+        assert!(fixture.context.runs_list().unwrap().is_empty());
+        assert!(!fixture.home.join(".transist-staging").exists());
     }
 
     #[test]
@@ -1432,7 +1666,7 @@ mod tests {
 
     impl Fixture {
         fn new(extra: &str, steps: &str, allowlist: bool) -> Self {
-            let temp = tempfile::tempdir_in("/tmp").unwrap();
+            let temp = tempfile::tempdir().unwrap();
             // Anchored storage rejects symlinked ancestors (/tmp is a symlink on macOS).
             let root = fs::canonicalize(temp.path()).unwrap();
             let home = root.join("home");
