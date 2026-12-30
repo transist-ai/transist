@@ -298,6 +298,27 @@ pub(crate) fn dispatch(
 
     // Phase 2: all other commands require a resolved home.
     let resolved = transist::resolve_home(repo_root, cwd, cli.home.as_deref())?;
+    if let Some(Commands::Runs {
+        command:
+            RunsSubcommand::Show {
+                run_id,
+                execution_policy: true,
+                ..
+            },
+    }) = &cli.command
+    {
+        let context =
+            transist::TransistContext::with_home(repo_root, resolved.effective_home.clone());
+        context.validate_installation()?;
+        let report = context.run_execution_policy(run_id)?;
+        let command = format!("transist runs show {run_id} --execution-policy");
+        if matches!(output_format, Some(CliOutputFormat::Plain)) {
+            emit_text_output(prompt, &command, &report.render_markdown())?;
+        } else {
+            emit_json_output(prompt, &command, &report)?;
+        }
+        return Ok(0);
+    }
     transist::validate_runtime_configuration(&resolved.effective_home)?;
     let context = transist::TransistContext::with_home(repo_root, resolved.effective_home.clone());
     let read_only_home = matches!(
@@ -413,6 +434,40 @@ pub(crate) fn dispatch(
                 unreachable!("handled before runtime initialization")
             }
             WorkflowSubcommand::Check {
+                workflow_ref: Some(workflow),
+                inputs,
+                inputs_file,
+                trusted_execution,
+                local_only,
+                execution_policy: true,
+                ..
+            } => {
+                let workflow_inputs = merge_workflow_inputs(inputs_file.as_deref(), &inputs)
+                    .map_err(|source| {
+                        wrap_usage_error("invalid workflow input arguments for check", source)
+                    })?;
+                let report = context.workflow_execution_policy(
+                    &workflow,
+                    workflow_inputs,
+                    trusted_execution,
+                    local_only,
+                )?;
+                if matches!(output_format, Some(CliOutputFormat::Json)) {
+                    emit_json_output(
+                        prompt,
+                        "transist workflows check --execution-policy",
+                        &report,
+                    )?;
+                } else {
+                    emit_text_output(
+                        prompt,
+                        "transist workflows check --execution-policy",
+                        &report.render_markdown(),
+                    )?;
+                }
+                return Ok(i32::from(!report.is_validation_passed()));
+            }
+            WorkflowSubcommand::Check {
                 path,
                 workflow_ref: workflow,
                 live,
@@ -421,6 +476,7 @@ pub(crate) fn dispatch(
                 trusted_execution,
                 local_only,
                 output,
+                execution_policy: _,
             } => match (path, workflow) {
                 (Some(path), None) => {
                     if live || output.is_some() {
@@ -1405,6 +1461,7 @@ pub(crate) fn dispatch(
                     all,
                     tui,
                     transfers,
+                    execution_policy: _,
                 } => {
                     if transfers {
                         let summary = context.run_tree_transfer_summary(&run_id)?;

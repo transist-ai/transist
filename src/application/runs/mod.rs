@@ -15,6 +15,7 @@ pub use service::RunService;
 pub use transfers::managed_egress::{
     ManagedEgressAttempt, ManagedEgressCompleteness, ManagedEgressGap, ManagedEgressSummary,
 };
+pub(super) use transfers::markdown::markdown_value;
 pub use transfers::{
     RunTransferDispatch, RunTransferGap, RunTransferRow, RunTreeTransferSummary,
     TransferCompleteness, TransferGapCode, TransferGapSource, TransferRecordingMode,

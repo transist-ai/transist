@@ -490,6 +490,9 @@ pub enum RunsSubcommand {
         /// Report recorded external dispatches for the run and its descendants.
         #[arg(long, conflicts_with_all = ["failed", "success", "all", "tui"])]
         transfers: bool,
+        /// Inspect saved execution policy for this run and its descendants.
+        #[arg(long, conflicts_with_all = ["transfers", "failed", "success", "all", "tui"])]
+        execution_policy: bool,
     },
     /// Print recent or live event output for a run.
     Tail {
@@ -695,6 +698,9 @@ pub enum WorkflowSubcommand {
         /// Select live probes and write canonical readiness evidence; stdout stays concise unless --format json.
         #[arg(long, requires = "workflow_ref", conflicts_with = "path")]
         output: Option<PathBuf>,
+        /// Inspect the installed workflow's static execution policy.
+        #[arg(long, requires = "workflow_ref", conflicts_with_all = ["path", "live", "output"])]
+        execution_policy: bool,
     },
     /// Review and install a workflow into the active home.
     Install {
@@ -1162,7 +1168,7 @@ mod tests {
             let cli = Cli::try_parse_from(args).unwrap();
             assert!(matches!(cli.command, Some(Commands::Workflow {
                 command: WorkflowSubcommand::Check { workflow_ref: Some(reference), path: None,
-                    inputs, inputs_file: Some(file), trusted_execution: true, local_only: true, live, output }
+                    inputs, inputs_file: Some(file), trusted_execution: true, local_only: true, live, output, .. }
             }) if reference == "demo@v1" && inputs == ["subject=inline"] && file == PathBuf::from("inputs.json")
                 && live == flags.contains(&"--live") && output.is_some() == flags.contains(&"--output")));
         }
@@ -2310,6 +2316,7 @@ mod tests {
                     all: false,
                     tui: false,
                     transfers: false,
+                    execution_policy: false,
                 }
             }) if run_id == "run-1"
         ));
@@ -2329,6 +2336,7 @@ mod tests {
                     all: false,
                     tui: false,
                     transfers: false,
+                    execution_policy: false,
                 }
             }) if run_id == "run-1"
         ));
@@ -2348,6 +2356,7 @@ mod tests {
                     all: false,
                     tui: false,
                     transfers: false,
+                    execution_policy: false,
                 }
             }) if run_id == "run-1"
         ));
@@ -2367,6 +2376,7 @@ mod tests {
                     all: true,
                     tui: false,
                     transfers: false,
+                    execution_policy: false,
                 }
             }) if run_id == "run-1"
         ));
@@ -2406,6 +2416,51 @@ mod tests {
                 Cli::try_parse_from(["transist", "runs", "show", "run-1", "--transfers", conflict])
                     .is_err(),
                 "--transfers must conflict with {conflict}"
+            );
+        }
+    }
+
+    #[test]
+    fn execution_policy_flags_require_reference_and_reject_conflicts() {
+        assert!(
+            Cli::try_parse_from([
+                "transist",
+                "workflows",
+                "check",
+                "demo@v1",
+                "--execution-policy"
+            ])
+            .is_ok()
+        );
+        for conflict in ["--live", "--output", "--path"] {
+            let mut args = vec![
+                "transist",
+                "workflows",
+                "check",
+                "demo@v1",
+                "--execution-policy",
+                conflict,
+            ];
+            if conflict != "--live" {
+                args.push("value");
+            }
+            assert!(Cli::try_parse_from(args).is_err(), "{conflict}");
+        }
+        assert!(
+            Cli::try_parse_from(["transist", "workflows", "check", "--execution-policy"]).is_err()
+        );
+        for conflict in ["--transfers", "--failed", "--success", "--all", "--tui"] {
+            assert!(
+                Cli::try_parse_from([
+                    "transist",
+                    "runs",
+                    "show",
+                    "run-1",
+                    "--execution-policy",
+                    conflict
+                ])
+                .is_err(),
+                "{conflict}"
             );
         }
     }

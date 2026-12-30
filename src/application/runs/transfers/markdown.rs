@@ -74,7 +74,7 @@ pub(super) fn label(value: impl Serialize) -> String {
 }
 
 /// Makes one persisted value safe inside a Markdown code span.
-pub(in crate::application::runs) fn markdown_value(value: &str) -> String {
+pub(in crate::application) fn markdown_value(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for character in value.chars() {
         match character {

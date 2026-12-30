@@ -23,6 +23,75 @@ fn check(repo: &TestRepo, flags: &[&str]) -> Output {
         .unwrap()
 }
 
+fn home_files(path: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    fn visit(
+        root: &std::path::Path,
+        path: &std::path::Path,
+        files: &mut Vec<(std::path::PathBuf, Vec<u8>)>,
+    ) {
+        for entry in std::fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                visit(root, &path, files);
+            } else {
+                files.push((
+                    path.strip_prefix(root).unwrap().to_path_buf(),
+                    std::fs::read(path).unwrap(),
+                ));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    visit(path, path, &mut files);
+    files.sort();
+    files
+}
+
+#[test]
+fn execution_policy_defaults_json_failure_and_read_only() {
+    let repo = fixture();
+    support::write_synthetic_lease(&repo, "orphan", u32::MAX, 60_000);
+    let lease = repo.lease_path("orphan");
+    let before = std::fs::read(&lease).unwrap();
+    let plain = check(&repo, &["--execution-policy"]);
+    assert!(
+        plain.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plain.stderr)
+    );
+    assert!(String::from_utf8_lossy(&plain.stdout).contains("## Execution policy"));
+    let json = check(&repo, &["--execution-policy", "--format", "json"]);
+    assert!(json.status.success());
+    let report: Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(report["view"], "prospective");
+    assert_eq!(report["run_created"], false);
+    assert_eq!(std::fs::read(&lease).unwrap(), before);
+    let missing = repo
+        .cli()
+        .current_dir(&repo.repo_root)
+        .args([
+            "workflows",
+            "check",
+            "missing@v1",
+            "--execution-policy",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&missing.stdout).unwrap()["validation_status"],
+        "failed"
+    );
+    assert!(
+        !check(&repo, &["--execution-policy", "--format", "yaml"])
+            .status
+            .success()
+    );
+}
+
 fn concise(output: &Output) {
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("Workflow: report.demo@v1"), "{text}");
@@ -340,6 +409,48 @@ capabilities:
     )
     .unwrap();
     context.install_plugin_file(&manifest).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn execution_policy_reports_invoke_and_cleanup_without_probe() {
+    let repo = TestRepo::new();
+    let workspace = repo.repo_root.join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let context = transist::TransistContext::with_home(&workspace, &repo.home_dir);
+    install_network_probe(&repo, &context);
+    let flow = repo.write_flow("policy.yaml", &format!(
+        "schema: transist.flow.v1\nid: policy.demo\nversion: v1\nplugins: {{network.probe: 0.1.0}}\nworkspace: {{path: {}, access: full}}\nsteps:\n  - id: main_invoke\n    uses: process:network.probe/echo\ncleanup:\n  - id: cleanup_invoke\n    when: [success]\n    uses: process:network.probe/echo\n",
+        workspace.display()
+    ));
+    context.install_flow_file_with_trust(&flow, false).unwrap();
+    let before = home_files(&repo.home_dir);
+    let invoke = |format: &str| {
+        repo.cli()
+            .current_dir(&workspace)
+            .args([
+                "workflows",
+                "check",
+                "policy.demo@v1",
+                "--execution-policy",
+                "--format",
+                format,
+            ])
+            .output()
+            .unwrap()
+    };
+    let json = invoke("json");
+    let report: Value = serde_json::from_slice(&json.stdout).unwrap();
+    let plain = invoke("plain");
+    assert_eq!(json.status.code(), plain.status.code());
+    let text = String::from_utf8(plain.stdout).unwrap();
+    for step in report["steps"].as_array().unwrap() {
+        assert!(text.contains(step["step_path"].as_str().unwrap()));
+        assert!(text.contains(step["phase"].as_str().unwrap()));
+    }
+    assert_eq!(report["steps"].as_array().unwrap().len(), 2);
+    assert!(!workspace.join("probe-started").exists());
+    assert_eq!(home_files(&repo.home_dir), before);
 }
 
 #[cfg(unix)]

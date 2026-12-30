@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use transist_core::ports::{ManagedBackend, ManagedDenials, ManagedDiagnostics, ManagedPairCount};
 use transist_protocol::{FilesystemPolicy, NetworkPolicy, WorkspaceAccessMode};
 
+mod markdown;
 pub(crate) mod projection;
 
 /// Wire schema for execution-policy reports.
