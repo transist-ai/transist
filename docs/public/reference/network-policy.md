@@ -19,6 +19,17 @@ network:
 
 Global home defaults live under `<home>/settings.yaml` as `network_policy:`.
 
+## Inspect effective policy
+
+Use `workflows check <id>@<version> --execution-policy` for current static
+validation and `runs show <run-id> --execution-policy` for saved attempt policy.
+The first does not prove live readiness; the second can be partial when evidence
+is missing. Evidence export masks paths in its execution policy section.
+
+For example, a plugin may succeed while a managed tunnel is denied. Inspect
+the attempt's `managed_egress` denials separately from its status. A denial
+does not prove an external dispatch or data delivery.
+
 ## Managed destinations
 
 Use `managed` when a local action needs to reach specific HTTPS destinations.

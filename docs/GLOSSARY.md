@@ -261,6 +261,12 @@ select or widen them.
 
 ## Policy
 
+### Execution policy report
+
+A `transist.execution_policy.v1` view of current static workflow validation or
+saved run attempts. It grants no authority and does not prove live readiness.
+Historical gaps are explicit; evidence export masks paths in this section.
+
 The security layer that decides whether sensitive operations—like delivering a secret to a remote server—are allowed based on the user's trust settings.
 
 ## Public Beta (Pre-1.0)

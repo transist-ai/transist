@@ -91,6 +91,11 @@ confirm delivery or measure network traffic.
   [execution records and events](storage-layout.md) for history.
   `runs preflight` repeats checks and saves the latest result.
   `runs capabilities` compares recorded requirements with current policy.
+- **Policy history has evidence limits.** `runs show --execution-policy` reads
+  saved requests and verified broker evidence, not current grants. Missing
+  evidence gives a partial report or unknown fields. Static workflow policy
+  inspection does not prove live readiness or grant authority. Evidence export
+  masks paths only in its execution policy section.
 - **Authorization is explicit.** Installation and run creation grant no
   permissions. Review missing grants with `workflows authorize` or the TUI,
   then recheck after applying them.

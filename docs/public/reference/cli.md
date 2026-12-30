@@ -748,6 +748,32 @@ context is unavailable, details show `path unavailable` and do not offer a
 relative path for opening. Companion HTTP responses retain host-independent
 relative locators and content links.
 
+### Execution policy inspection
+
+```bash
+transist workflows check demo@0.1.0 --inputs-file inputs.json --execution-policy
+transist runs show my-run --execution-policy --format json
+transist runs evidence export my-run --format json
+```
+
+The workflow check reports current static validation without creating a run,
+starting plugins, or proving live readiness. It defaults to plain text and
+exits 0 only when validation passes; otherwise it prints the report and exits 1.
+It cannot be combined with `--path`, `--live`, or `--output`.
+
+The run report uses saved evidence for the selected run and its descendants.
+It defaults to JSON and exits 0 for complete or partial reports. An unreadable
+selected run fails. Both reports accept `--format plain` (`text` is an alias)
+or `json`, not YAML. Run inspection cannot be combined with `--transfers`,
+`--failed`, `--success`, `--all`, or `--tui`.
+
+Local reports show exact paths. Evidence export includes a masked execution
+policy section in JSON and Markdown, using aliases such as `workspace-1` and
+`external-1`. Other export sections are not covered by this path masking.
+Missing or inconsistent evidence produces gaps and unknown values, not guesses.
+`runs capabilities` compares against current policy; `runs preflight` repeats
+checks and saves the result. Neither is the saved policy history.
+
 ### Run-tree transfer report
 
 `runs show <run-id> --transfers` reports recorded external-provider dispatches

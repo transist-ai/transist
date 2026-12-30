@@ -37,6 +37,16 @@ If working from a source checkout instead of an installed CLI, substitute `cargo
 6. Verify persistence boundaries and run inspection signals without printing or persisting raw secret values.
 7. Finish with the root cause, safe policy recommendation, and any workflow or plugin changes required.
 
+For policy inspection, use `workflows check <id>@<version> --execution-policy`
+for current static validation and `runs show <run-id> --execution-policy` for
+saved attempts. The former defaults to plain and exits 0 only on passed
+validation; the latter defaults to JSON and exits 0 for partial reports too.
+Both accept plain or JSON, not YAML. Neither grants authority or proves live
+readiness. `runs capabilities` compares current policy, while `runs preflight`
+saves a fresh check. Evidence export masks paths only in its execution policy
+section. A successful plugin can still have a denied managed tunnel; inspect
+attempt denials separately from plugin status and external dispatch.
+
 ## Hard Rules
 
 - Installed `check` and authorization validate without plugin probes or secret

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Inspect current static execution policy with `workflows check
+  --execution-policy` and saved attempt policy with `runs show
+  --execution-policy`. Evidence export adds a path-masked policy section;
+  incomplete history reports gaps rather than guessing.
+
 - Add opt-in [managed egress](docs/public/reference/network-policy.md#managed-destinations)
   for process and stdio MCP steps on Apple Silicon macOS and x86-64 Linux
   (GNU and musl). Each destination needs a `tunnel` grant and a client that

@@ -184,6 +184,73 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
 }
 
 #[test]
+fn execution_policy_drift_history_survives_revoked_grants_and_removed_plugin() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path();
+    runtime_test_support::init_repo(workspace);
+    runtime_test_support::install_fixture_local_process_plugin(workspace);
+    let flow = runtime_test_support::write_flow(
+        workspace,
+        "drift.yaml",
+        r#"schema: transist.flow.v1
+id: policy_drift
+version: v1
+plugins: {fixture.local: 1.0.0}
+steps:
+  - id: invoke
+    uses: process:fixture.local/emit
+    with: {}
+"#,
+    );
+    runtime_test_support::compile_prepare(
+        workspace,
+        &flow,
+        "policy_drift@v1",
+        "root",
+        BTreeMap::new(),
+    );
+    let ctx = transist::TransistContext::repo_local(workspace);
+    assert_eq!(ctx.run_started_run("root").unwrap().status, "success");
+    let home = transist::repo_local_home_dir(workspace);
+    let config = home.join("config.yaml");
+    fs::write(
+        &config,
+        "version: v1\nruntime:\n  mode: standalone\npolicy:\n  profile: allowlist\n  allow:\n    plugin_grants: [{plugin: fixture.local@1.0.0, actions: [emit]}]\n",
+    )
+    .unwrap();
+    let args = ["runs", "show", "root", "--execution-policy"];
+    let before = cli(&home, workspace, &args);
+    assert!(
+        before.status.success(),
+        "{}",
+        String::from_utf8_lossy(&before.stderr)
+    );
+    let report: Value = serde_json::from_slice(&before.stdout).unwrap();
+    assert_eq!(report["runs"][0]["steps"][0]["step_path"], "invoke");
+    assert_eq!(
+        report["runs"][0]["steps"][0]["attempts"][0]["status"],
+        "success"
+    );
+    fs::write(
+        &config,
+        "version: v1\nruntime:\n  mode: standalone\npolicy:\n  profile: allowlist\n",
+    )
+    .unwrap();
+    let plugin_dir = home.join("plugins/fixture.local/1.0.0");
+    assert!(plugin_dir.is_dir());
+    fs::remove_dir_all(plugin_dir).unwrap();
+    let state_before = snapshot(&home);
+    let after = cli(&home, workspace, &args);
+    assert!(
+        after.status.success(),
+        "{}",
+        String::from_utf8_lossy(&after.stderr)
+    );
+    assert_eq!(after.stdout, before.stdout);
+    assert_eq!(snapshot(&home), state_before);
+}
+
+#[test]
 fn execution_policy_history_partial_ignores_broken_configuration_without_writes() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
