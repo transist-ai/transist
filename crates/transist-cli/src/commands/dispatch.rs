@@ -298,28 +298,21 @@ pub(crate) fn dispatch(
 
     // Phase 2: all other commands require a resolved home.
     let resolved = transist::resolve_home(repo_root, cwd, cli.home.as_deref())?;
-    if let Some(Commands::Runs {
-        command:
-            RunsSubcommand::Show {
-                run_id,
+    // Historical reads need the installation identity, not current policy or lease repair.
+    let saved_evidence = matches!(
+        &cli.command,
+        Some(Commands::Runs {
+            command: RunsSubcommand::Show {
                 execution_policy: true,
                 ..
-            },
-    }) = &cli.command
-    {
-        let context =
-            transist::TransistContext::with_home(repo_root, resolved.effective_home.clone());
-        context.validate_installation()?;
-        let report = context.run_execution_policy(run_id)?;
-        let command = format!("transist runs show {run_id} --execution-policy");
-        if matches!(output_format, Some(CliOutputFormat::Plain)) {
-            emit_text_output(prompt, &command, &report.render_markdown())?;
-        } else {
-            emit_json_output(prompt, &command, &report)?;
-        }
-        return Ok(0);
+            } | RunsSubcommand::Evidence {
+                command: EvidenceSubcommand::Export { .. }
+            }
+        })
+    );
+    if !saved_evidence {
+        transist::validate_runtime_configuration(&resolved.effective_home)?;
     }
-    transist::validate_runtime_configuration(&resolved.effective_home)?;
     let context = transist::TransistContext::with_home(repo_root, resolved.effective_home.clone());
     let read_only_home = matches!(
         &cli.command,
@@ -327,7 +320,7 @@ pub(crate) fn dispatch(
             command: WorkflowSubcommand::Check { .. } | WorkflowSubcommand::Install { .. }
         })
     );
-    if read_only_home {
+    if saved_evidence || read_only_home {
         context.validate_installation()?;
     } else {
         context.ensure_installation()?;
@@ -965,7 +958,9 @@ pub(crate) fn dispatch(
             }
         },
         Some(Commands::Runs { command }) => {
-            reap_orphan_leases_best_effort(&context);
+            if !saved_evidence {
+                reap_orphan_leases_best_effort(&context);
+            }
             match command {
                 RunsSubcommand::Run {
                     run_id,
@@ -1171,24 +1166,17 @@ pub(crate) fn dispatch(
                     execute_runner_action(&context, prompt, &runner_action, ui_mode)?;
                     return Ok(0);
                 }
-                RunsSubcommand::Evidence { command } => match command {
-                    EvidenceSubcommand::Export { run_id } => {
-                        let exported = context.run_evidence_export(&run_id)?;
-                        if matches!(output_format, Some(CliOutputFormat::Json)) {
-                            emit_json_output(
-                                prompt,
-                                &format!("transist runs evidence export {run_id}"),
-                                &exported,
-                            )?;
-                        } else {
-                            emit_text_output(
-                                prompt,
-                                &format!("transist runs evidence export {run_id}"),
-                                &exported.markdown,
-                            )?;
-                        }
+                RunsSubcommand::Evidence {
+                    command: EvidenceSubcommand::Export { run_id },
+                } => {
+                    let exported = context.run_evidence_export(&run_id)?;
+                    let command = format!("transist runs evidence export {run_id}");
+                    if matches!(output_format, Some(CliOutputFormat::Json)) {
+                        emit_json_output(prompt, &command, &exported)?;
+                    } else {
+                        emit_text_output(prompt, &command, &exported.markdown)?;
                     }
-                },
+                }
                 RunsSubcommand::Snapshot { command } => match command {
                     SnapshotSubcommand::Export {
                         run_id,
@@ -1461,9 +1449,17 @@ pub(crate) fn dispatch(
                     all,
                     tui,
                     transfers,
-                    execution_policy: _,
+                    execution_policy,
                 } => {
-                    if transfers {
+                    if execution_policy {
+                        let report = context.run_execution_policy(&run_id)?;
+                        let command = format!("transist runs show {run_id} --execution-policy");
+                        if matches!(output_format, Some(CliOutputFormat::Plain)) {
+                            emit_text_output(prompt, &command, &report.render_markdown())?;
+                        } else {
+                            emit_json_output(prompt, &command, &report)?;
+                        }
+                    } else if transfers {
                         let summary = context.run_tree_transfer_summary(&run_id)?;
                         let command = format!("transist runs show {run_id} --transfers");
                         if matches!(output_format, Some(CliOutputFormat::Plain)) {

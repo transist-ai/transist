@@ -6,8 +6,8 @@
 //! higher-level application APIs.
 
 use super::transfers::{
-    RunTreeEvidence, RunTreeTransferSummary, managed_egress::ManagedEgressSummary,
-    markdown::markdown_value, read_run_tree,
+    RunTreeEvidence, RunTreeTransferSummary, execution_policy::build_execution_policy,
+    managed_egress::ManagedEgressSummary, markdown::markdown_value, read_run_tree,
 };
 use crate::composition::router_cache::RouterCache;
 use crate::composition::{default_runtime_kernel, default_runtime_kernel_with_modes};
@@ -131,6 +131,9 @@ pub struct RunEvidenceExport {
     /// Broker evidence for managed attempts and any gaps in the selected run tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed_egress_summary: Option<ManagedEgressSummary>,
+    /// Masked historical execution policy for the selected run tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_policy: Option<crate::execution_policy::ExecutionPolicyReport>,
     /// Markdown report suitable for operator review or attachment.
     pub markdown: String,
 }
@@ -732,6 +735,8 @@ pub fn export_run_evidence(home_dir: &Path, run_id: &str) -> Result<RunEvidenceE
     let gates = collect_run_tree_gate_evidence(&tree, &run_store, &provenance)?;
     let transfers = tree.summary();
     let managed_egress_summary = tree.managed_egress_summary();
+    let execution_policy =
+        build_execution_policy(&tree, managed_egress_summary.as_ref()).masked_for_export();
     let mut markdown = render_run_evidence_markdown(&root.state, &provenance, &gates);
     let _ = writeln!(markdown);
     markdown.push_str(&transfers.render_markdown());
@@ -739,6 +744,8 @@ pub fn export_run_evidence(home_dir: &Path, run_id: &str) -> Result<RunEvidenceE
         let _ = writeln!(markdown);
         markdown.push_str(&summary.render_markdown());
     }
+    let _ = writeln!(markdown);
+    markdown.push_str(&execution_policy.render_markdown());
     Ok(RunEvidenceExport {
         run_id: root.state.run_id.clone(),
         workflow_id: root.state.workflow_id.clone(),
@@ -747,6 +754,7 @@ pub fn export_run_evidence(home_dir: &Path, run_id: &str) -> Result<RunEvidenceE
         provenance,
         run_tree_transfer_summary: Some(transfers),
         managed_egress_summary,
+        execution_policy: Some(execution_policy),
         markdown,
     })
 }
@@ -1241,7 +1249,7 @@ mod tests {
     }
 
     #[test]
-    fn export_run_evidence_reads_provenance_and_renders_markdown() {
+    fn execution_policy_export_reads_provenance_and_renders_markdown() {
         let repo = tempfile::tempdir().expect("tempdir");
         let home_tmp = tempfile::tempdir().expect("home tempdir");
         let home_dir = home_tmp.path().to_path_buf();
@@ -1282,14 +1290,25 @@ steps:
         assert!(exported.markdown.contains("Workflow: `export_demo@v1`"));
         let summary = exported.run_tree_transfer_summary.as_ref().unwrap();
         assert!(exported.markdown.contains(&summary.render_markdown()));
+        assert!(
+            exported.markdown.contains(
+                &exported
+                    .execution_policy
+                    .as_ref()
+                    .unwrap()
+                    .render_markdown()
+            )
+        );
 
         let mut legacy = serde_json::to_value(exported).unwrap();
         legacy
             .as_object_mut()
             .unwrap()
             .remove("run_tree_transfer_summary");
+        legacy.as_object_mut().unwrap().remove("execution_policy");
         let decoded: RunEvidenceExport = serde_json::from_value(legacy).unwrap();
         assert_eq!(decoded.run_tree_transfer_summary, None);
+        assert_eq!(decoded.execution_policy, None);
         assert!(
             serde_json::to_value(decoded)
                 .unwrap()

@@ -329,6 +329,80 @@ fn execution_policy_history_markdown_contains_child_cleanup_and_escapes_paths() 
     assert_eq!(snapshot(&home), before);
 }
 
+#[test]
+fn execution_policy_export_is_masked_and_read_only() {
+    let repo = support::TestRepo::new();
+    let root = run(&repo.home_dir, "root", None);
+    let recipe = root.join("recipe.yaml");
+    edit_json(&recipe, |value| {
+        value["workspace"] = json!({"path": "/private/`<path>", "access": "read_only"});
+        value["steps"][1]["execution"] = json!({
+            "kind":"invoke", "adapter":"process", "plugin":"fixture",
+            "action":"fetch", "execution_kind":"direct"
+        });
+    });
+    let bytes = fs::read(recipe).unwrap();
+    edit_json(&root.join("state.json"), |state| {
+        state["recipe_snapshot"]["sha256"] = json!(sha256(&bytes));
+    });
+    support::write_synthetic_lease(&repo, "root", u32::MAX, 60_000);
+    fs::write(repo.home_dir.join("config.yaml"), b"invalid: [").unwrap();
+    let before = snapshot(&repo.home_dir);
+    let show: Value = serde_json::from_str(&success(
+        &repo.home_dir,
+        &repo.repo_root,
+        &["runs", "show", "root", "--execution-policy"],
+    ))
+    .unwrap();
+    let export: Value = serde_json::from_str(&success(
+        &repo.home_dir,
+        &repo.repo_root,
+        &["--format", "json", "runs", "evidence", "export", "root"],
+    ))
+    .unwrap();
+    let policy = &export["execution_policy"];
+    assert_eq!(show["path_mode"], "exact");
+    assert_eq!(policy["path_mode"], "masked");
+    assert!(show.to_string().contains("/private/"));
+    assert!(!policy.to_string().contains("/private/"));
+    assert!(policy.to_string().contains("workspace-1"));
+    let mut expected = show.clone();
+    expected["path_mode"] = json!("masked");
+    for run in expected["runs"].as_array_mut().unwrap() {
+        for step in run["steps"].as_array_mut().unwrap() {
+            step["requested"]["workspace"]["path"] = json!("workspace-1");
+        }
+    }
+    assert_eq!(*policy, expected);
+    let typed: transist::execution_policy::ExecutionPolicyReport =
+        serde_json::from_value(policy.clone()).unwrap();
+    let text = success(
+        &repo.home_dir,
+        &repo.repo_root,
+        &["runs", "evidence", "export", "root"],
+    );
+    let section = text.split("## Execution policy").nth(1).unwrap();
+    assert_eq!(
+        format!("## Execution policy{section}").trim_end(),
+        typed.render_markdown().trim_end()
+    );
+    assert!(section.contains("workspace-1"));
+    assert!(!section.contains("/private/"));
+    assert_eq!(snapshot(&repo.home_dir), before);
+    fs::remove_file(repo.home_dir.join("installation.json")).unwrap();
+    let before = snapshot(&repo.home_dir);
+    assert!(
+        !cli(
+            &repo.home_dir,
+            &repo.repo_root,
+            &["runs", "evidence", "export", "root"]
+        )
+        .status
+        .success()
+    );
+    assert_eq!(snapshot(&repo.home_dir), before);
+}
+
 fn assert_parity(home: &Path, workspace: &Path, completeness: &str, descendant: u64) {
     let before = snapshot(home);
     let show = success(home, workspace, &["runs", "show", "root", "--transfers"]);
