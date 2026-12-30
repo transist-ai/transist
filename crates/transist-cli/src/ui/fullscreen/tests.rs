@@ -855,7 +855,7 @@ fn tui_next_panel_running_run_with_lease() {
             "pid": 1,
             "hostname": "test",
             "command": "test",
-            "transist_version": "0.2.0",
+            "transist_version": env!("CARGO_PKG_VERSION"),
             "acquired_at_ms": 1,
             "last_heartbeat_ms": 1
         }))

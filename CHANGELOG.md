@@ -2,10 +2,7 @@
 
 ## [Unreleased]
 
-- Inspect current static execution policy with `workflows check
-  --execution-policy` and saved attempt policy with `runs show
-  --execution-policy`. Evidence export adds a path-masked policy section;
-  incomplete history reports gaps rather than guessing.
+## [0.3.0] — Managed HTTPS Egress and Execution Policy Inspection
 
 - Add opt-in [managed egress](docs/public/reference/network-policy.md#managed-destinations)
   for process and stdio MCP steps on Apple Silicon macOS and x86-64 Linux
@@ -17,19 +14,27 @@
   Per-attempt diagnostics show denied destinations, limits and connection errors.
   The broker now accepts 32 concurrent connections per attempt by default,
   configurable with `TRANSIST_MANAGED_EGRESS_MAX_CONNECTIONS` (1–128).
-
+- Review missing grants for managed steps before live preflight checks secrets.
 - Show recorded external dispatches and recording gaps across a run tree with
   `runs show --transfers` and `runs evidence export`.
 - New runs always record declared external dispatches, including retries and
   cleanup. Replays use the new contract; legacy runs retain their saved mode.
   Do not use an older binary to operate on marked runs.
-
-- **Breaking, next minor:** Resolved `network.mode: allowlist` is rejected for
+- **Breaking:** Resolved `network.mode: allowlist` is rejected for
   process and MCP with `network_allowlist_unsupported`, including under
   `--local-only`. Previously local sandboxes did not enforce these destinations.
   HTTP allowlists remain supported. Review a new definition and start a fresh
   run for changed pinned policy; do not edit stored recipes or widen to `any`.
   See the [migration example](docs/public/reference/network-policy.md#migration-example).
+- Inspect current static execution policy with `workflows check --execution-policy`
+  and saved run-tree policy with `runs show --execution-policy`. Evidence export
+  includes a masked execution policy section and reports missing evidence as gaps.
+- Add an offline benchmark for transfer recording time and disk usage. Pin
+  Alpine `musl-dev` to `1.2.5-r14` for CI and release builds.
+
+See the [release notes](docs/public/releases/0.3.0.md) for migration and recovery.
+
+## [0.2.0] — Feedback and Sign-off Gates
 
 - The feedback and signed sign-off demos now require `repo_path` for a read-only
   workspace. You can submit decisions from another directory. Use a fresh demo
@@ -42,9 +47,6 @@
 - Reuse wrapped Details rows when navigating or opening files from the fullscreen run screen.
 - Keep the Steps list responsive by loading extra details after navigation pauses.
 - Show openable local copies of pinned managed documents in the fullscreen review pane.
-
-## [0.2.0] — Feedback and Sign-off Gates
-
 - The fullscreen TUI Next panel now shows short action labels instead of CLI commands. Keyboard shortcuts and action behaviour remain unchanged.
 - **Breaking:** Removed the `development` runtime mode. Replace `--mode development` with `--mode standalone` in scripts. For an existing home, change only `runtime.mode` in `config.yaml` from `development` to `standalone`, then run `transist --home <path> policy validate`. `home init` does not overwrite existing configuration. Historical run records retain their original mode.
 - `control.gate.manual` records direct feedback. Actor identity is optional;

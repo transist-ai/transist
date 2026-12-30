@@ -28,7 +28,7 @@ service is required.
 Running a tool locally puts it close to your data. You still need to decide
 what it may do and how to recover if it stops halfway through a task.
 
-| Property | What Transist 0.2.0 provides in governed mode |
+| Property | What Transist 0.3.0 provides in governed mode |
 | --- | --- |
 | Signed workloads | Verify workflow and plugin signatures against trusted public keys. |
 | Bounded authority | Check declared capabilities against local policy before acting. |
@@ -91,7 +91,7 @@ run history to see whether the next step actually ran.
 
 ## Getting Started
 
-These examples use **0.2.0**. [Verify the archive][verification] before
+These examples use **0.3.0**. [Verify the archive][verification] before
 extracting it. For another version, use the guides from its release tag.
 You need Python 3 on a [supported Linux or macOS target][platforms].
 Linux also needs bubblewrap and usable user namespaces.
@@ -145,13 +145,13 @@ use the full checkout and Rust `1.88.0`; see
 
 ## Release status and compatibility
 
-Transist 0.2.0 is a public beta. Versioned public interfaces are protected
+Transist 0.3.0 is a public beta. Versioned public interfaces are protected
 within a minor line. Minor releases may introduce documented breaking changes
 until `1.0.0`. Bundled workflows and plugins still use version `0.1.0`.
 
-Keep the old home and matching binary for unfinished runs. You can inspect
-older records with 0.2.0, but you cannot resume those runs. See the
-[0.2.0 release notes][release-notes] and [Compatibility and Stability][compatibility].
+Keep the old home and matching binary for unfinished runs that need the old
+contract. See the [0.3.0 release notes][release-notes] and
+[Compatibility and Stability][compatibility] for upgrade and recovery guidance.
 
 ## Where to go next
 
@@ -246,6 +246,6 @@ until the detached runner has stopped.
 [platforms]: docs/public/reference/supported-platforms.md
 [installation]: docs/public/guides/getting-started/installation-and-local-setup.md
 [manual-gates]: docs/public/handbook/03-inspection-and-recovery/03-manual-gates.md#offline-review-on-two-machines
-[release-notes]: docs/public/releases/0.2.0.md
+[release-notes]: docs/public/releases/0.3.0.md
 [compatibility]: docs/public/reference/compatibility-and-stability.md
 [limitations]: docs/public/reference/known-limitations.md

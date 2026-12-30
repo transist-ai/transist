@@ -2,7 +2,7 @@
 
 ## Pre-1.0 (Public Beta) Policy
 
-Transist `0.2.0` is a public beta minor release. No surface is called stable or
+Transist `0.3.0` is a public beta minor release. No surface is called stable or
 production-ready before `1.0.0`.
 
 - Patch releases do not intentionally break documented surfaces except for an
@@ -11,9 +11,9 @@ production-ready before `1.0.0`.
   changelog entry, release note, migration guidance, and contract-fixture updates.
 - Versioned public surfaces are protected within the current minor line.
 - Schema and protocol `v1` identifiers are format versions, not SemVer stability
-  promises. Runtime, admin, and server use `0.2.0`; bundled plugins, workflows,
+  promises. Runtime, admin, and server use `0.3.0`; bundled plugins, workflows,
   modules, and exact catalog pins remain `0.1.0`. See the
-  [current release notes](../releases/0.2.0.md) and the
+  [current release notes](../releases/0.3.0.md) and the
   [0.1.1 release notes](../releases/0.1.1.md) for loop-routing adoption and recovery.
 
 ## Versioned Public Surfaces
@@ -95,8 +95,8 @@ contract.
 
 ## Network policy adoption
 
-The next minor release adds `network.mode: managed` as an explicit opt-in on
-process and MCP invokes. It still rejects resolved process and MCP `allowlist`
+Transist `0.3.0` adds `network.mode: managed` as an explicit opt-in on process
+and stdio MCP invokes. It rejects resolved process and MCP `allowlist`
 policies with `network_allowlist_unsupported` before local-only narrowing.
 HTTP allowlists remain supported.
 
