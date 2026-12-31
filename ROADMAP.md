@@ -2,23 +2,23 @@
 
 Transist is a public beta for governed local workflow execution. This roadmap
 sets the project's development direction toward `1.0.0`, guided by the
-[Vision](VISION.md). The areas below describe intended outcomes without assigning
-priorities, release versions, or delivery dates.
+[Vision](VISION.md).
 
-## Development Areas
+## Release Outlook
 
-- **Execution governance and isolation:** Give operators clear, enforceable
-  control over what workloads can run and which files, data, and network
-  destinations they can access.
-- **Execution evidence and data sovereignty:** Help operators understand what
-  ran and what external activity was recorded. Keep evidence useful while
-  managing storage and protecting sensitive data.
-- **Workload distribution and portability:** Make reviewed workflows and plugins
-  easier to verify, install, and run across supported platforms, including offline.
-- **Reliability and recovery:** Make execution and recovery predictable under
-  interruptions, storage failures, and resource constraints.
-- **Authoring and developer experience:** Make workflows and plugins easier to
-  write, validate, and debug through clearer diagnostics and better editor support.
+The milestones after `0.3.0` are tentative. Scope and sequence may change as
+we learn from deployments. The table sets direction without promising dates
+or individual features.
+
+| Milestone | Theme | Intended outcome |
+| --- | --- | --- |
+| [`0.3.0`](https://github.com/transist-ai/transist/releases/tag/v0.3.0) (released) | Enforcement and execution evidence | Limit where local actions can connect. Inspect current and recorded policy and external dispatches across the run tree. |
+| `0.4.0` | Workload isolation and data sovereignty | Strengthen host access boundaries, starting with filesystem read isolation on macOS. |
+| `0.5.0` | Plugin distribution and portability | Make reviewed workflows and plugins easier to verify, distribute, and install, including offline. |
+| `0.6.0` | Recovery and operational resilience | Improve recovery after interruptions and storage failures. Make execution evidence more efficient to store on edge devices. |
+| `0.7.0` | Authoring and developer experience | Make workflows and plugins easier to write, validate, and debug. |
+| `0.8.0–0.9.0` | Contract stabilization | Validate upgrades and compatibility. Establish recovery and performance baselines. |
+| `1.0.0` | Stable runtime | Establish the first long-term compatibility guarantees and publish migration guidance. |
 
 ## Path to 1.0
 
