@@ -1,28 +1,43 @@
 # Roadmap
 
-## Public Baseline
+Transist is a public beta for governed local workflow execution. This roadmap
+sets the project's development direction toward `1.0.0`, guided by the
+[Vision](VISION.md). The areas below describe intended outcomes without assigning
+priorities, release versions, or delivery dates.
 
-Transist `0.1.2` is a public beta for governed local workflow execution, with
-versioned workflow/plugin contracts, durable run history, explicit recovery,
-human review, and local inspection. See the
-[release notes](docs/public/releases/0.1.2.md) for the current patch and
-[initial release](docs/public/releases/0.1.0.md) for baseline capabilities.
+## Development Areas
 
-## Priorities
+- **Execution governance and isolation:** Give operators clear, enforceable
+  control over what workloads can run and which files, data, and network
+  destinations they can access.
+- **Execution evidence and data sovereignty:** Help operators understand what
+  ran and what external activity was recorded. Keep evidence useful while
+  managing storage and protecting sensitive data.
+- **Workload distribution and portability:** Make reviewed workflows and plugins
+  easier to verify, install, and run across supported platforms, including offline.
+- **Reliability and recovery:** Make execution and recovery predictable under
+  interruptions, storage failures, and resource constraints.
+- **Authoring and developer experience:** Make workflows and plugins easier to
+  write, validate, and debug through clearer diagnostics and better editor support.
 
-- Improve workflow and plugin authoring with editor JSON Schema validation.
-- Broaden deterministic coverage of kernel-contract behaviors and recovery.
-- Refine operator diagnostics and onboarding from reproducible user feedback.
+## Path to 1.0
 
-These priorities are directional, not delivery dates or support commitments.
-Propose improvements through [Issues](https://github.com/transist-ai/transist/issues).
+The first stable release should provide documented public contracts for workflow
+and plugin authoring, execution, recovery and replay, inspection, and the CLI.
+Operators should have clear upgrade and migration guidance, with compatibility
+and recovery verified across supported platforms.
 
-## Stability Horizon: 0.1.0 to 1.0
+Transist will preserve local execution authority, offline operation, and
+explicit trust and authorization boundaries. See
+[Compatibility and Stability](docs/public/reference/compatibility-and-stability.md)
+for the versioning policy.
 
-- Establish stable run-state, inspection-snapshot, and execution-protocol contracts.
-- Stabilize the public CLI command and flag surface.
-- Preserve explicit trust, authority, side-effect, and recovery boundaries.
+## Follow Progress
 
-Versioned public surfaces are protected within the current minor line. Minor
-releases may introduce documented breaking changes; stability begins only at
-`1.0.0`. See [Compatibility and Stability](docs/public/reference/compatibility-and-stability.md).
+- [Releases](https://github.com/transist-ai/transist/releases) — published
+  versions and upgrade guidance.
+- [Changelog](CHANGELOG.md) — implemented changes, including unreleased work.
+- [Known Limitations](docs/public/reference/known-limitations.md) — current
+  limitations and design boundaries.
+- [Issues](https://github.com/transist-ai/transist/issues) — proposals and
+  tracked work.
