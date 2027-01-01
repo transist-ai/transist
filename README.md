@@ -108,8 +108,8 @@ export TRANSIST_HOME="$(mktemp -d "$HOME/transist-demo.XXXXXX")"
 transist home init --mode standalone --home "$TRANSIST_HOME"
 ```
 
-Install the bundled shell plugin and report workflow. Review the workflow
-installation prompt and confirm:
+Install the bundled shell plugin and report workflow. Review the installation
+plan, press `q` if it opens in a pager, then confirm when prompted:
 
 ```bash
 transist plugins install --path plugins/shell/plugin.yaml
