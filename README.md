@@ -14,6 +14,7 @@ service is required.
 
 [Download a published release](https://github.com/transist-ai/transist/releases/latest) ·
 [Run your first workflow](#getting-started) ·
+[Explore more workflows](#explore-more-workflows) ·
 [Documentation](docs/public/overview.md) · [Vision](VISION.md)
 
 [![Mainline Validation](https://github.com/transist-ai/transist/actions/workflows/main-ci.yml/badge.svg?branch=main)](https://github.com/transist-ai/transist/actions/workflows/main-ci.yml)
@@ -24,6 +25,10 @@ service is required.
 [![License: MPL-2.0](https://img.shields.io/badge/license-MPL%202.0-blue.svg)](LICENSE)
 
 ## Getting Started
+
+Start with two short workflows: run a local report, then pause a run for human
+approval. For recovery, reusable steps, or AI-assisted diagnostics, jump to
+[more workflow examples](#explore-more-workflows).
 
 ### Installation and verification
 
@@ -87,6 +92,25 @@ transist workflows run demo_08_manual_gate@0.1.0 --input "repo_path=$PWD" --ui t
 When the run pauses at `review-gate`, choose **Approve** in the viewer and
 confirm. Watch `post_gate` run. If you choose **Reject** instead, the workflow
 stops before that step.
+
+## Explore more workflows
+
+The [bundled demos](workflows/demos/getting_started/README.md) run locally with
+the same shell plugin. Pick a workflow by what you want to try:
+
+- [Recover a failed run](workflows/demos/getting_started/03_resume_after_failure/README.md):
+  fix the cause, retry the failed step, and inspect both attempts under the same run ID.
+- [Repeat a step until a condition is met](workflows/demos/getting_started/06_loop_until_condition/README.md):
+  watch a counter reach three and the loop stop.
+- [Call a reusable module](workflows/demos/getting_started/07_subflow_basics/README.md):
+  pass a topic to a greeting module, then read the file it produces in the parent workflow.
+
+For examples that use models and external tools, see the companion catalogs:
+
+- **Workflow examples:** Browse the separate [transist-workflows](https://github.com/transist-ai/transist-workflows) catalog (repository access required).
+  *Edge fault advisory* lets you review diagnostics before sending them to a model.
+  *Hotfix ticket delivery* takes a Jira issue through implementation and GitHub pull request review.
+- **Plugin examples:** Browse the separate [transist-plugins](https://github.com/transist-ai/transist-plugins) catalog for integrations through the formal `adapter + plugin + action` interface.
 
 ## Why Transist?
 
@@ -165,8 +189,6 @@ run history to see whether the next step actually ran.
 
 ## Where to go next
 
-- **Bundled examples:** Explore the [Getting Started Demos](workflows/demos/getting_started/README.md).
-  The separate catalogs below are optional, not prerequisites.
 - **Extend Transist:** Read the [Workflow Schema](docs/public/reference/workflow-schema.md),
   [Plugin Manifest](docs/public/reference/plugin-manifest.md), and
   [Workflow Patterns Cookbook](docs/public/guides/authoring/workflow-patterns-cookbook.md).
@@ -174,8 +196,6 @@ run history to see whether the next step actually ran.
   complete tracked `.agents/skills/` tree as ancillary authoring guidance, not
   a runtime, API, or schema contract. See
   [AI-Assisted Authoring With Repo Skills](docs/public/guides/authoring/ai-assisted-authoring-with-repo-skills.md).
-- **Workflow examples:** Browse the separate [transist-workflows](https://github.com/transist-ai/transist-workflows) catalog (repository access required).
-- **Plugin examples:** Browse the separate [transist-plugins](https://github.com/transist-ai/transist-plugins) catalog for integrations through the formal `adapter + plugin + action` interface.
 - **Operate and inspect:** See the [Handbook](docs/public/handbook/README.md),
   [CLI Reference](docs/public/reference/cli.md), and
   [Companion Server Guide](docs/public/guides/inspection/companion-http-server-in-practice.md).
