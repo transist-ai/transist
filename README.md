@@ -96,6 +96,37 @@ extracting it. For another version, use the guides from its release tag.
 You need Python 3 on a [supported Linux or macOS target][platforms].
 Linux also needs bubblewrap and usable user namespaces.
 
+### Run your first workflow
+
+Watch Transist generate a report on your machine, with no account, API key,
+or network connection. Open a terminal in the extracted archive and create a
+separate home for this demo:
+
+```bash
+export PATH="$PWD/bin:$PATH"
+export TRANSIST_HOME="$(mktemp -d "$HOME/transist-demo.XXXXXX")"
+transist home init --mode standalone --home "$TRANSIST_HOME"
+```
+
+Install the bundled shell plugin and report workflow. Review the workflow
+installation prompt and confirm:
+
+```bash
+transist plugins install --path plugins/shell/plugin.yaml
+transist workflows install --path examples/quickstart/quickstart.workflow.yaml
+```
+
+Start the workflow and watch its steps in your terminal:
+
+```bash
+transist workflows run quickstart.demo@0.1.0 --input subject=hello --ui tui
+```
+
+When `write_report` finishes, the report and run history are saved in the demo
+home. Quit the viewer and use `transist runs list` in the same terminal to see
+your run. The [Standalone Quickstart][standalone-guide] shows how to inspect
+the report.
+
 ### Governed execution
 
 Follow the [governed walkthrough][trusted-walkthrough] to try the report
@@ -108,26 +139,6 @@ evidence export.
 To try a review with a separate reviewer key, follow the
 [sign-off demo and offline receipt verification][manual-gates].
 
-### Standalone evaluation
-
-For a quick local run, use Bash and `jq` from the extracted archive root.
-Standalone mode uses a permissive policy by default. This example needs no
-explicit grants or trust verification, even though the packages are signed.
-
-[Run the standalone example](#run-the-standalone-example). On success, the
-script prints the run status and the report:
-
-```text
-{
-  "run_id": "qs",
-  "status": "success"
-}
-subject=demo
-status=completed
-```
-
-See the [Standalone Quickstart][standalone-guide] for a longer walkthrough.
-
 ## Installation and verification
 
 Pick the archive for your platform and [verify it before extracting or
@@ -135,8 +146,8 @@ running it][verification]. Linux archives require `transist-sandbox-launcher`
 beside `transist`; macOS archives do not include it. See [Supported Platforms][platforms]
 and [Installation and Local Setup][installation] for prerequisites and setup.
 Verify against the committed `transist-release.minisign.pub`, not a key from
-an unverified download. Use an explicit `--home` per command for evaluation;
-this keeps your usual runtime home and saved preference unchanged.
+an unverified download. The demo uses its own `TRANSIST_HOME` for this terminal
+session and leaves your saved home preference unchanged.
 
 The supported distribution is the signed binary archive, not a public Rust
 library. The archive has its own distribution README. To build from source,
@@ -179,66 +190,6 @@ Transist is licensed under [MPL-2.0](LICENSE). See [Support](SUPPORT.md) for
 help, [Contributing](CONTRIBUTING.md) to participate, and
 [Security](SECURITY.md) for private vulnerability reporting. See also the
 [Maintainers](MAINTAINERS.md) and [Code of Conduct](CODE_OF_CONDUCT.md).
-
-## Run the standalone example
-
-Start in the [verified archive root](#standalone-evaluation) with Bash and `jq`.
-
-The script calls the archive binary directly and creates a temporary home.
-To inspect the successful run before cleanup, add `read -r` before `exit 0`.
-On timeout or if runner shutdown cannot be confirmed, it prints and retains
-its temporary directory. From the archive root, inspect it with
-`./bin/transist --home <directory>/home runs show qs` and do not remove it
-until the detached runner has stopped.
-
-```bash
-(
-  set -eu
-  archive=$(pwd -P)
-  scratch=$(mktemp -d "${TMPDIR:-/tmp}/transist-quickstart.XXXXXXXX") || exit 1
-  cleanup=yes
-  trap 'if [ "$cleanup" = yes ]; then rm -rf -- "$scratch"; else
-    printf "Kept for inspection: %s\n" "$scratch" >&2; fi' EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  physical=$(cd -- "$scratch" && pwd -P)
-  scratch=$physical
-  mkdir "$scratch/workspace"
-  cd -- "$scratch/workspace"
-  demo() { "$archive/bin/transist" --home "$scratch/home" "$@"; }
-
-  demo home init --mode standalone
-  demo plugins install --path "$archive/plugins/shell/plugin.yaml"
-  demo workflows install --approve \
-    --path "$archive/examples/quickstart/quickstart.workflow.yaml"
-
-  cleanup=no
-  launch=$(demo workflows run quickstart.demo@0.1.0 --run-ref qs \
-    --input subject=demo --ui plain --format json) || exit 1
-  pid=$(jq -er '.runner_pid | select(type == "number" and . > 0)' <<< "$launch") || exit 1
-  for ((i = 0; i < 60; i++)); do
-    if ! record=$(demo runs show qs --format json) ||
-       ! status=$(jq -er '.status | strings' <<< "$record"); then
-      printf 'Could not inspect run qs\n' >&2
-      exit 1
-    fi
-    case "$status" in
-      success|failed|canceled|blocked)
-        if ! kill -0 "$pid" 2>/dev/null; then
-          cleanup=yes
-          printf '%s\n' "$record" | jq '{run_id, status}'
-          [ "$status" = success ] || exit 1
-          cat "$scratch/home/runs/run_qs/artifacts/write_report/execution_001/evidence/"*summary.txt
-          exit 0
-        fi
-        ;;
-    esac
-    sleep 1
-  done
-  printf 'Timed out waiting for run qs (last status: %s)\n' "$status" >&2
-  exit 1
-)
-```
 
 [trusted-walkthrough]: docs/public/guides/trust/trusted-execution-walkthrough.md
 [standalone-guide]: docs/public/guides/getting-started/quickstart.md
