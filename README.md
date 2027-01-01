@@ -14,7 +14,7 @@ service is required.
 
 [Download a published release](https://github.com/transist-ai/transist/releases/latest) ·
 [Run your first workflow](#getting-started) ·
-[Explore more workflows](#explore-more-workflows) ·
+[Explore more examples](#explore-more-examples) ·
 [Documentation](docs/public/overview.md) · [Vision](VISION.md)
 
 [![Mainline Validation](https://github.com/transist-ai/transist/actions/workflows/main-ci.yml/badge.svg?branch=main)](https://github.com/transist-ai/transist/actions/workflows/main-ci.yml)
@@ -28,7 +28,7 @@ service is required.
 
 Start with two short workflows: run a local report, then pause a run for human
 approval. For recovery, reusable steps, or AI-assisted diagnostics, jump to
-[more workflow examples](#explore-more-workflows).
+[more examples](#explore-more-examples).
 
 ### Installation and verification
 
@@ -93,7 +93,7 @@ When the run pauses at `review-gate`, choose **Approve** in the viewer and
 confirm. Watch `post_gate` run. If you choose **Reject** instead, the workflow
 stops before that step.
 
-## Explore more workflows
+## Explore more examples
 
 The [bundled demos](workflows/demos/getting_started/README.md) run locally with
 the same shell plugin. Pick a workflow by what you want to try:
