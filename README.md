@@ -127,6 +127,27 @@ home. Quit the viewer and use `transist runs list` in the same terminal to see
 your run. The [Standalone Quickstart][standalone-guide] shows how to inspect
 the report.
 
+### Pause a workflow for approval
+
+The [manual approval workflow](workflows/demos/getting_started/08_manual_gate/workflow.yaml)
+prints a message, waits for your decision, then prints a second message only
+if you approve. Try it from the same terminal and archive directory:
+
+```bash
+transist workflows install --path workflows/demos/getting_started/08_manual_gate/workflow.yaml
+```
+
+Confirm the installation, then run it with the archive directory as its
+read-only workspace:
+
+```bash
+transist workflows run demo_08_manual_gate@0.1.0 --input "repo_path=$PWD" --ui tui
+```
+
+When the run pauses at `review-gate`, choose **Approve** in the viewer and
+confirm. Watch `post_gate` run. If you choose **Reject** instead, the workflow
+stops before that step.
+
 ### Governed execution
 
 Follow the [governed walkthrough][trusted-walkthrough] to try the report
