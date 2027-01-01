@@ -13,7 +13,8 @@ Execution, policy enforcement, inspection, and recovery stay local. No hosted
 service is required.
 
 [Download a published release](https://github.com/transist-ai/transist/releases/latest) ·
-[Governed walkthrough][trusted-walkthrough] ·
+[Run your first workflow](#getting-started) ·
+[Explore more examples](#explore-more-examples) ·
 [Documentation](docs/public/overview.md) · [Vision](VISION.md)
 
 [![Mainline Validation](https://github.com/transist-ai/transist/actions/workflows/main-ci.yml/badge.svg?branch=main)](https://github.com/transist-ai/transist/actions/workflows/main-ci.yml)
@@ -22,6 +23,94 @@ service is required.
 [![MSRV](https://img.shields.io/badge/MSRV-1.88.0-blue?logo=rust)](rust-toolchain.toml)
 [![Docs](https://img.shields.io/badge/docs-transist.ai-blue)](https://transist.ai/docs)
 [![License: MPL-2.0](https://img.shields.io/badge/license-MPL%202.0-blue.svg)](LICENSE)
+
+## Getting Started
+
+Start with two short workflows: run a local report, then pause a run for human
+approval. For recovery, reusable steps, or AI-assisted diagnostics, jump to
+[more examples](#explore-more-examples).
+
+### Installation and verification
+
+[Download Transist 0.3.0](https://github.com/transist-ai/transist/releases/tag/v0.3.0)
+for your [Linux or macOS platform][platforms]. [Verify the archive][verification]
+with the committed `transist-release.minisign.pub` before extracting it.
+For another version, use the guides from its release tag.
+
+Both demos need Python 3. On Linux, install bubblewrap, enable user namespaces,
+and keep `transist-sandbox-launcher` beside `transist`. See
+[Installation and Local Setup][installation] for platform-specific instructions.
+
+### Run your first workflow
+
+Watch Transist generate a report on your machine, with no account, API key,
+or network connection. Open a terminal in the extracted archive and create a
+separate home for this demo:
+
+```bash
+export PATH="$PWD/bin:$PATH"
+export TRANSIST_HOME="$(mktemp -d "$HOME/transist-demo.XXXXXX")"
+transist home init --mode standalone --home "$TRANSIST_HOME"
+```
+
+Install the bundled shell plugin and report workflow. Review the installation
+plan, press `q` if it opens in a pager, then confirm when prompted:
+
+```bash
+transist plugins install --path plugins/shell/plugin.yaml
+transist workflows install --path examples/quickstart/quickstart.workflow.yaml
+```
+
+Start the workflow and watch its steps in your terminal:
+
+```bash
+transist workflows run quickstart.demo@0.1.0 --input subject=hello --ui tui
+```
+
+When `write_report` finishes, the report and run history are saved in the demo
+home. Quit the viewer and use `transist runs list` in the same terminal to see
+your run. The [Standalone Quickstart][standalone-guide] shows how to inspect
+the report.
+
+### Pause a workflow for approval
+
+The [manual approval workflow](workflows/demos/getting_started/08_manual_gate/workflow.yaml)
+prints a message, waits for your decision, then prints a second message only
+if you approve. Try it from the same terminal and archive directory:
+
+```bash
+transist workflows install --path workflows/demos/getting_started/08_manual_gate/workflow.yaml
+```
+
+Confirm the installation, then run it with the archive directory as its
+read-only workspace:
+
+```bash
+transist workflows run demo_08_manual_gate@0.1.0 --input "repo_path=$PWD" --ui tui
+```
+
+When the run pauses at `review-gate`, choose **Approve** in the viewer and
+confirm. Watch `post_gate` run. If you choose **Reject** instead, the workflow
+stops before that step.
+
+## Explore more examples
+
+The [bundled demos](workflows/demos/getting_started/README.md) run locally with
+the same shell plugin. Pick a workflow by what you want to try:
+
+- [Recover a failed run](workflows/demos/getting_started/03_resume_after_failure/README.md):
+  fix the cause, retry the failed step, and inspect both attempts under the same run ID.
+- [Repeat a step until a condition is met](workflows/demos/getting_started/06_loop_until_condition/README.md):
+  watch a counter reach three and the loop stop.
+- [Call a reusable module](workflows/demos/getting_started/07_subflow_basics/README.md):
+  pass a topic to a greeting module, then read the file it produces in the parent workflow.
+
+For examples that use models and external tools, see the companion catalogs:
+
+- **Workflow examples:** Browse the separate [transist-workflows](https://github.com/transist-ai/transist-workflows) catalog (repository access required).
+  *Edge fault advisory* lets you review diagnostics before sending them to a model.
+  *Hotfix ticket delivery* takes a Jira issue through implementation and GitHub pull request review.
+- **Plugin examples:** Browse the separate [transist-plugins](https://github.com/transist-ai/transist-plugins) catalog for integrations through the formal `adapter + plugin + action` interface.
 
 ## Why Transist?
 
@@ -41,6 +130,8 @@ and an empty transfer log cannot prove that no data left the machine. See the
 [Threat Model](docs/public/security/threat-model.md) and [Known Limitations][limitations].
 
 ## How it works
+
+### Governed execution
 
 In governed mode, a workflow follows this path:
 
@@ -68,7 +159,14 @@ Transist orchestrates steps deterministically, but external results can vary.
 Before you retry, resume, or replay a run, check for effects that already
 happened. Recovery cannot undo them or guarantee they happen only once.
 
-## Who can approve the next step?
+Follow the [governed walkthrough][trusted-walkthrough] to try the report
+example offline. In a fresh governed home, import the demo public trust
+root, install the signed workflow and plugin, and grant access to one workspace.
+The signatures establish trust in the packages; the workspace grant controls
+where they may write. The walkthrough also covers cancellation, retry, and
+evidence export.
+
+### Who can approve the next step?
 
 A trusted workflow may still need a reviewer's decision. In the governed
 [sign-off demo][manual-gates], the workflow pauses at `publish-review` before
@@ -89,70 +187,6 @@ run history to see whether the next step actually ran.
   governed mode. Standalone records a skip and continues. A skip produces no
   decision receipt and cannot count as approval.
 
-## Getting Started
-
-These examples use **0.3.0**. [Verify the archive][verification] before
-extracting it. For another version, use the guides from its release tag.
-You need Python 3 on a [supported Linux or macOS target][platforms].
-Linux also needs bubblewrap and usable user namespaces.
-
-### Governed execution
-
-Follow the [governed walkthrough][trusted-walkthrough] to try the report
-example offline. In a fresh governed home, import the demo public trust
-root, install the signed workflow and plugin, and grant access to one workspace.
-The signatures establish trust in the packages; the workspace grant controls
-where they may write. The walkthrough also covers cancellation, retry, and
-evidence export.
-
-To try a review with a separate reviewer key, follow the
-[sign-off demo and offline receipt verification][manual-gates].
-
-### Standalone evaluation
-
-For a quick local run, use Bash and `jq` from the extracted archive root.
-Standalone mode uses a permissive policy by default. This example needs no
-explicit grants or trust verification, even though the packages are signed.
-
-[Run the standalone example](#run-the-standalone-example). On success, the
-script prints the run status and the report:
-
-```text
-{
-  "run_id": "qs",
-  "status": "success"
-}
-subject=demo
-status=completed
-```
-
-See the [Standalone Quickstart][standalone-guide] for a longer walkthrough.
-
-## Installation and verification
-
-Pick the archive for your platform and [verify it before extracting or
-running it][verification]. Linux archives require `transist-sandbox-launcher`
-beside `transist`; macOS archives do not include it. See [Supported Platforms][platforms]
-and [Installation and Local Setup][installation] for prerequisites and setup.
-Verify against the committed `transist-release.minisign.pub`, not a key from
-an unverified download. Use an explicit `--home` per command for evaluation;
-this keeps your usual runtime home and saved preference unchanged.
-
-The supported distribution is the signed binary archive, not a public Rust
-library. The archive has its own distribution README. To build from source,
-use the full checkout and Rust `1.88.0`; see
-[Build From Source](ARCHITECTURE.md#build-from-source).
-
-## Release status and compatibility
-
-Transist 0.3.0 is a public beta. Versioned public interfaces are protected
-within a minor line. Minor releases may introduce documented breaking changes
-until `1.0.0`. Bundled workflows and plugins still use version `0.1.0`.
-
-Keep the old home and matching binary for unfinished runs that need the old
-contract. See the [0.3.0 release notes][release-notes] and
-[Compatibility and Stability][compatibility] for upgrade and recovery guidance.
-
 ## Where to go next
 
 - **Extend Transist:** Read the [Workflow Schema](docs/public/reference/workflow-schema.md),
@@ -162,16 +196,27 @@ contract. See the [0.3.0 release notes][release-notes] and
   complete tracked `.agents/skills/` tree as ancillary authoring guidance, not
   a runtime, API, or schema contract. See
   [AI-Assisted Authoring With Repo Skills](docs/public/guides/authoring/ai-assisted-authoring-with-repo-skills.md).
-- **Bundled examples:** Explore the [Getting Started Demos](workflows/demos/getting_started/README.md).
-  The separate catalogs below are optional, not prerequisites.
-- **Workflow examples:** Browse the separate [transist-workflows](https://github.com/transist-ai/transist-workflows) catalog (repository access required).
-- **Plugin examples:** Browse the separate [transist-plugins](https://github.com/transist-ai/transist-plugins) catalog for integrations through the formal `adapter + plugin + action` interface.
 - **Operate and inspect:** See the [Handbook](docs/public/handbook/README.md),
   [CLI Reference](docs/public/reference/cli.md), and
   [Companion Server Guide](docs/public/guides/inspection/companion-http-server-in-practice.md).
 - **Understand the design:** See [Architecture](ARCHITECTURE.md),
   [Kernel Contract](docs/developer/architecture/kernel-contract.md), and
-  [Roadmap](ROADMAP.md).
+   [Roadmap](ROADMAP.md).
+
+## Release status and compatibility
+
+Transist 0.3.0 is a public beta. Versioned public interfaces are protected
+within a minor line. Minor releases may introduce documented breaking changes
+until `1.0.0`. Bundled workflows and plugins still use version `0.1.0`.
+
+The supported distribution is the signed binary archive, not a public Rust
+library. The archive has its own distribution README. To build from source,
+use the full checkout and Rust `1.88.0`; see
+[Build From Source](ARCHITECTURE.md#build-from-source).
+
+Keep the old home and matching binary for unfinished runs that need the old
+contract. See the [0.3.0 release notes][release-notes] and
+[Compatibility and Stability][compatibility] for upgrade and recovery guidance.
 
 ## License & Support
 
@@ -179,66 +224,6 @@ Transist is licensed under [MPL-2.0](LICENSE). See [Support](SUPPORT.md) for
 help, [Contributing](CONTRIBUTING.md) to participate, and
 [Security](SECURITY.md) for private vulnerability reporting. See also the
 [Maintainers](MAINTAINERS.md) and [Code of Conduct](CODE_OF_CONDUCT.md).
-
-## Run the standalone example
-
-Start in the [verified archive root](#standalone-evaluation) with Bash and `jq`.
-
-The script calls the archive binary directly and creates a temporary home.
-To inspect the successful run before cleanup, add `read -r` before `exit 0`.
-On timeout or if runner shutdown cannot be confirmed, it prints and retains
-its temporary directory. From the archive root, inspect it with
-`./bin/transist --home <directory>/home runs show qs` and do not remove it
-until the detached runner has stopped.
-
-```bash
-(
-  set -eu
-  archive=$(pwd -P)
-  scratch=$(mktemp -d "${TMPDIR:-/tmp}/transist-quickstart.XXXXXXXX") || exit 1
-  cleanup=yes
-  trap 'if [ "$cleanup" = yes ]; then rm -rf -- "$scratch"; else
-    printf "Kept for inspection: %s\n" "$scratch" >&2; fi' EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  physical=$(cd -- "$scratch" && pwd -P)
-  scratch=$physical
-  mkdir "$scratch/workspace"
-  cd -- "$scratch/workspace"
-  demo() { "$archive/bin/transist" --home "$scratch/home" "$@"; }
-
-  demo home init --mode standalone
-  demo plugins install --path "$archive/plugins/shell/plugin.yaml"
-  demo workflows install --approve \
-    --path "$archive/examples/quickstart/quickstart.workflow.yaml"
-
-  cleanup=no
-  launch=$(demo workflows run quickstart.demo@0.1.0 --run-ref qs \
-    --input subject=demo --ui plain --format json) || exit 1
-  pid=$(jq -er '.runner_pid | select(type == "number" and . > 0)' <<< "$launch") || exit 1
-  for ((i = 0; i < 60; i++)); do
-    if ! record=$(demo runs show qs --format json) ||
-       ! status=$(jq -er '.status | strings' <<< "$record"); then
-      printf 'Could not inspect run qs\n' >&2
-      exit 1
-    fi
-    case "$status" in
-      success|failed|canceled|blocked)
-        if ! kill -0 "$pid" 2>/dev/null; then
-          cleanup=yes
-          printf '%s\n' "$record" | jq '{run_id, status}'
-          [ "$status" = success ] || exit 1
-          cat "$scratch/home/runs/run_qs/artifacts/write_report/execution_001/evidence/"*summary.txt
-          exit 0
-        fi
-        ;;
-    esac
-    sleep 1
-  done
-  printf 'Timed out waiting for run qs (last status: %s)\n' "$status" >&2
-  exit 1
-)
-```
 
 [trusted-walkthrough]: docs/public/guides/trust/trusted-execution-walkthrough.md
 [standalone-guide]: docs/public/guides/getting-started/quickstart.md
