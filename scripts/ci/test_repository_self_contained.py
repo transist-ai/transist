@@ -67,6 +67,33 @@ class RepositorySelfContainedTests(unittest.TestCase):
                 self.assertTrue(check_text("docs/README.md", line))
                 self.assertTrue(check_text("README.md", line + " && checkout"))
                 self.assertTrue(check_text("README.md", line.replace("https://", "http://")))
+                self.assertTrue(check_text("README.md", line + " && curl example.com"))
+
+    def test_device_showcase_links_and_bundled_examples(self) -> None:
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        showcase = readme.split("## Explore more examples\n", 1)[1].split(
+            "\n## ", 1
+        )[0]
+        self.assertLess(showcase.index("[bundled demos]"), showcase.index("### Simulated device"))
+        self.assertIn("](docs/public/assets/device-recovery.gif)", showcase)
+        self.assertIn("[text walkthrough][device-guide]", showcase)
+        recording = ROOT / "docs/public/assets/device-recovery.gif"
+        self.assertLessEqual(recording.stat().st_size, 5 * 1024 * 1024)
+        self.assertIn(recording.read_bytes()[:6], (b"GIF87a", b"GIF89a"))
+        for label in (
+            "device-guide",
+            "device-plugin",
+            "device-health",
+            "device-diagnostics",
+            "device-approval",
+            "device-recovery",
+            "device-evidence",
+        ):
+            with self.subTest(label=label):
+                self.assertIn(f"][{label}]", showcase)
+                lines = [line for line in readme.splitlines() if line.startswith(f"[{label}]:")]
+                self.assertEqual(len(lines), 1)
+                self.assertIn(lines[0], README_LINKS)
 
     def test_repository_override_is_rejected(self) -> None:
         for kind in ("WORKFLOWS", "PLUGINS"):
