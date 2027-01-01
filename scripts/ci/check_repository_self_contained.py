@@ -4,7 +4,7 @@
 
 The plugin workspace crate is local and intentionally retains its package name.
 This is a catalog-boundary check, not a ban on normal dependency/tool downloads.
-Two exact informational links are allowed in the root README only.
+Exact informational links are allowed in the root README only.
 """
 
 from __future__ import annotations
@@ -25,6 +25,13 @@ README_LINKS = frozenset(
         f"- **Plugin examples:** Browse the separate [{PLUGIN_CATALOG}]"
         f"(https://github.com/transist-ai/{PLUGIN_CATALOG}) catalog for integrations "
         "through the formal `adapter + plugin + action` interface.",
+        f"[device-guide]: https://github.com/transist-ai/{WORKFLOW_CATALOG}/blob/main/docs/device-showcase.md",
+        f"[device-plugin]: https://github.com/transist-ai/{PLUGIN_CATALOG}/blob/main/plugins/device/README.md",
+        f"[device-health]: https://github.com/transist-ai/{WORKFLOW_CATALOG}/blob/main/examples/device_health/README.md",
+        f"[device-diagnostics]: https://github.com/transist-ai/{WORKFLOW_CATALOG}/blob/main/examples/device_diagnostics/README.md",
+        f"[device-approval]: https://github.com/transist-ai/{WORKFLOW_CATALOG}/blob/main/examples/device_approval/README.md",
+        f"[device-recovery]: https://github.com/transist-ai/{WORKFLOW_CATALOG}/blob/main/examples/device_recovery/README.md",
+        f"[device-evidence]: https://github.com/transist-ai/{WORKFLOW_CATALOG}/blob/main/examples/device_evidence/README.md",
     )
 )
 PATTERNS = (

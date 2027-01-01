@@ -105,6 +105,17 @@ the same shell plugin. Pick a workflow by what you want to try:
 - [Call a reusable module](workflows/demos/getting_started/07_subflow_basics/README.md):
   pass a topic to a greeting module, then read the file it produces in the parent workflow.
 
+### Simulated device
+
+Explore a simulated device with the [Device guide][device-guide] and
+[Device plugin][device-plugin]. Try [health][device-health],
+[diagnostics][device-diagnostics], [approval][device-approval],
+[recovery][device-recovery], and [evidence][device-evidence].
+
+![Terminal recording of device recovery: approve a restart, restore the probe, and retry the same run](docs/public/assets/device-recovery.gif)
+
+Follow the [text walkthrough][device-guide] to try the recovery yourself.
+
 For examples that use models and external tools, see the companion catalogs:
 
 - **Workflow examples:** Browse the separate [transist-workflows](https://github.com/transist-ai/transist-workflows) catalog (repository access required).
@@ -234,3 +245,10 @@ help, [Contributing](CONTRIBUTING.md) to participate, and
 [release-notes]: docs/public/releases/0.3.0.md
 [compatibility]: docs/public/reference/compatibility-and-stability.md
 [limitations]: docs/public/reference/known-limitations.md
+[device-guide]: https://github.com/transist-ai/transist-workflows/blob/main/docs/device-showcase.md
+[device-plugin]: https://github.com/transist-ai/transist-plugins/blob/main/plugins/device/README.md
+[device-health]: https://github.com/transist-ai/transist-workflows/blob/main/examples/device_health/README.md
+[device-diagnostics]: https://github.com/transist-ai/transist-workflows/blob/main/examples/device_diagnostics/README.md
+[device-approval]: https://github.com/transist-ai/transist-workflows/blob/main/examples/device_approval/README.md
+[device-recovery]: https://github.com/transist-ai/transist-workflows/blob/main/examples/device_recovery/README.md
+[device-evidence]: https://github.com/transist-ai/transist-workflows/blob/main/examples/device_evidence/README.md
