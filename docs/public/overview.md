@@ -1,77 +1,114 @@
 # Transist: Governed Execution for AI and Tool Workflows
 
-Transist is the execution layer for engineering teams building multi-step AI-assisted workflows. It turns ad-hoc AI usage into repeatable, inspectable, verifiable, and recoverable execution that stays under your control.
+Transist is an open-source runtime that governs explicit workflows. You
+define the steps, the tools they can call and where human review is required.
+If you use AI, you choose which decisions a model can influence.
 
 ## Why Governed Execution?
 
-AI-assisted work is moving from single prompts to multi-step execution. A single workflow run might call an LLM, run a shell command, read a file, and query an API — all while handling retries and errors.
+You can review which steps may act on a model's recommendation before the
+workflow runs. Predictable execution means the allowed paths, permission
+checks and recovery rules are explicit. Model responses and tool results
+can vary.
 
-Most AI runtimes let an agent decide what to run next and write the "workflow" at execution time. That model is convenient, but it collapses the definition and the execution logic into the same object. There is no stable content to review, sign, or verify. When something goes wrong later, you cannot prove what was allowed to run.
-
-**Transist makes workflow execution inspectable, verifiable, and repeatable by default.** The workflow is a declarative artifact you author once and can sign; the runtime compiles it into a frozen recipe and executes only from that recipe. The default home posture is [governed](./reference/runtime-modes.md): trust and exact policy authority are enforced before dispatch.
+Transist defaults to [governed mode](./reference/runtime-modes.md). It
+verifies workflow and plugin signatures and separately checks each step's
+permissions against local policy. Standalone mode is for local evaluation
+and allows unsigned packages with a permissive policy by default.
 
 ## What Sets Transist Apart
 
-These are the capabilities other AI runtimes and agent frameworks generally do not offer, and cannot easily add without breaking their own architecture.
-
 ### 1. The workflow is data, not code
 
-A Transist workflow is an explicit declarative definition. When a run is prepared, that definition is compiled into an immutable recipe snapshot; the runtime always executes from the snapshot. This is what makes the definition diffable, reviewable, signable, and independently attestable.
+You can review, version and sign a workflow before running it. When Transist
+prepares a run, it saves an immutable execution plan called a **recipe**.
+The runtime follows that recipe even if the source file changes.
 
 ### 2. The runtime verifies trust; it never creates it
 
-Signing, key generation, and approval live outside the runtime, in a separate administrative surface. The runtime imports trust roots, verifies detached signatures over the full authored artifact — definition, referenced subflows, prompt files, and script references — and refuses unsigned or modified executable inputs under `--trusted-execution`. Trust decisions are persisted as durable evidence on the run.
+Use `transist-admin` on an administrative machine to create keys and sign
+packages. The runtime imports public trust roots, verifies signatures and
+records trust decisions. A trusted signature grants no permissions.
 
 ### 3. Plugins are content-immutable; runs pin their assets
 
-A `<plugin, version>` is byte-immutable: reinstalling different bytes under the same version is rejected. Each run records asset locks (plugin digests, prompt-file digests) and refuses re-entry when anything drifts. Snapshot-backed fresh runs retain private captures of resolved prompt and shell `source://` assets and consume those captures for dispatch, preflight, cleanup, resume, and replay without requiring the authored workflow source directory. A run's executable surface is therefore identifiable, while external tool behavior remains nondeterministic.
+Transist rejects changed plugin files under the same installed version.
+Before resuming or replaying a run, it checks the saved plugin and asset
+digests. Snapshot-backed runs use private copies of prompts and shell
+`source://` files, so they can continue without the original source directory.
 
 ### 4. The LLM is an untrusted participant
 
-Model outputs and plugin results are data. They flow through the workflow, are validated, persisted, and audited. They never redefine kernel execution logic, extend the runtime, or open hidden loops. This is enforced by architecture — the kernel exposes no interface through which model output can alter control flow.
+Model outputs and plugin results are inputs to the workflow. A condition can
+use a result to select a declared branch. The result cannot add steps, change
+the recipe or grant access to more resources.
 
 ### 5. Determinism is a contract
 
-The kernel's orchestration semantics are covered by dedicated contract-protecting tests. Prepared runs execute from the frozen recipe. The execution history is append-only. Failed runs enter a recoverable state the operator resolves explicitly. Retries scope artifacts and evidence per execution. Transist does not claim external tools are deterministic; it guarantees that the runtime layer around them is.
+The kernel follows defined rules for state transitions, retries and recovery.
+It keeps an append-only execution history and tracks available artifacts
+and evidence by attempt. A retry can produce a different result.
 
-### 6. Data locality is enforceable, not just documented
+### 6. Limit access to external services
 
-`--local-only` refuses to dispatch any step whose declared provider is external, before execution begins. Provenance records the producing workflow and plugin identities, external transfers, and approver identity for gated decisions. Runtime-resolved secrets are never persisted in events, artifacts, evidence, metrics, or inspection exports.
+`--local-only` blocks steps that declare an external provider and limits
+applicable network access to loopback. Isolation depends on the adapter and
+platform. An empty transfer record does not prove that no data left the
+machine. See [Known Limitations](./reference/known-limitations.md).
 
 ### 7. The kernel is small on purpose
 
-Provider-specific behavior, planning heuristics, autonomous loops, and vendor integrations live in plugins and adapters, behind a versioned public `adapter + plugin + action` boundary — never in the kernel. This is what keeps the trust, determinism, and immutability guarantees credible over time.
+The kernel controls workflow execution and recovery. External work goes
+through the versioned `adapter + plugin + action` interface. Provider
+integrations and model behavior stay outside the kernel.
 
 ## Core Foundations
 
 ### Local-First Execution
 
-Workflows run close to your context — your source code, local tools, and controlled environments. Execution and secrets stay under your control.
+Local state is authoritative for execution and recovery. No hosted service
+is required. A workflow can run offline when all its dependencies are
+available locally.
 
 ### Evidence Over Trust
 
-Transist does not trust AI output because it looks plausible. Concrete evidence — logs, diffs, command outputs, structured tool responses — is preserved as part of the run, so every generated result is reviewable and audit-ready.
+Inspect the recorded decisions, step results and available artifacts to
+understand what the runtime observed. These records are not tamper-proof
+and may not show whether an external action took effect.
 
 ### Inspection & Recovery
 
-Every run is a first-class object with an append-only execution history. When a workflow fails, you can inspect the exact step, see the error, and resume or replay with explicit lineage.
+Check the failed step and the affected system before retrying. Retry continues
+an eligible failed run. Replay starts a new run from the saved recipe and
+inputs. Neither undoes changes already made by an external tool.
 
 ### Shared Visibility
 
-Local execution does not mean isolated execution. A read-only companion server exposes structured inspection and Prometheus metrics; team-level aggregation lives above the single-runtime boundary and is optional.
+The read-only companion server exposes run details and Prometheus metrics.
+You can collect these records without taking control of local runs.
 
 ### Explicit Control Boundaries
 
-Risky actions are not autonomous. Manual gates record actor identity and reason; policy governs destructive operations, external writes, and costly execution. Approvals are part of the run record, not out-of-band chat messages.
+Manual feedback can include a self-reported reviewer name. For signed
+approval, use a sign-off gate in governed mode. Transist verifies the
+reviewer's signature and checks that the reviewer can approve this gate.
+
+Approval lets the workflow continue without granting new permissions.
+Standalone mode skips sign-off and records the skip, which does not count
+as approval.
 
 ## Get Started
 
-- **[Quickstart](./guides/getting-started/quickstart.md)**: Install the CLI and run your first workflow in 5 minutes.
+- **[See how permissions work](./guides/trust/trusted-execution-walkthrough.md)**.
+  Run a signed workflow and plugin in governed mode with an explicit grant
+  for one workspace.
+- **[Try a local workflow](./guides/getting-started/quickstart.md)**.
+  Generate a report in a temporary standalone home with a permissive policy.
+  This quickstart requires no package signature verification or explicit grants.
+
+For more detail:
+
 - **[Governed Runtime Setup and Delivery](./guides/trust/governed-runtime-setup-and-delivery.md)**: Set up regular controlled plugin and workflow delivery.
-- **[Runtime Modes](./reference/runtime-modes.md)**: Choose governed or standalone posture.
+- **[Runtime Modes](./reference/runtime-modes.md)**: Compare governed and standalone modes.
 - **[Handbook](./handbook/README.md)**: Learn the mental model, runtime behavior, and extension boundaries.
 - **[Workflow Schema](./reference/workflow-schema.md)**: Details of authoring `transist.flow.v1` files.
-
----
-
-> Run AI-assisted workflows under control. Sign what you approve, verify what you run, inspect what happened, and recover when it did not finish cleanly.

@@ -177,6 +177,23 @@ The signatures establish trust in the packages; the workspace grant controls
 where they may write. The walkthrough also covers cancellation, retry, and
 evidence export.
 
+### What can a workflow access?
+
+In governed mode, workflows declare what they need. Local policy controls
+which requests the runtime allows.
+
+| Capability | What you control |
+| --- | --- |
+| Workflows | Which workflow versions may run. |
+| Plugins | Which actions a workflow may call on each pinned plugin version. |
+| Filesystem | Which workspace a workflow may use and whether it is read-only or writable. |
+| Network | Which destinations a step may reach, subject to [adapter and platform support](docs/public/reference/network-policy.md). |
+| Secrets | Which credentials the runtime may deliver to a step. |
+| Approvals | Who can sign which decisions for a workflow version and gate. |
+
+A grant to call an action does not grant access to the credentials it needs.
+See [Secrets and Runtime Policy in Practice](docs/public/guides/trust/secrets-and-runtime-policy-in-practice.md).
+
 ### Who can approve the next step?
 
 A trusted workflow may still need a reviewer's decision. In the governed
@@ -197,6 +214,18 @@ run history to see whether the next step actually ran.
 - **Sign-off** (`control.gate.signoff`) requires a signed decision in
   governed mode. Standalone records a skip and continues. A skip produces no
   decision receipt and cannot count as approval.
+
+### What if an approved script changes?
+
+Suppose you approve an AI-generated SQL script that keeps **90 days** of
+audit logs. Before it runs, a model produces a new revision that keeps only
+**9 days**.
+
+If the workflow stores the script as a managed document and requires
+[review of the exact revision](docs/public/handbook/03-inspection-and-recovery/03-manual-gates.md#review-exact-document-revisions),
+Transist blocks the database step until the new revision is approved. The
+database step still needs a separate grant to receive production credentials.
+The run history shows which revision you approved and whether the step ran.
 
 ## Where to go next
 
